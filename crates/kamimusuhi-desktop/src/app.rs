@@ -8,20 +8,11 @@ use kamimusuhi_runtime::llm_jev::{
     ConversationCoreState, ConversationTrace, GeneratedLanguageCandidate,
 };
 
+use crate::palette as pal;
 use crate::ui_helpers::{
     Toast, apply_theme_base, handle_zoom_shortcuts, nav_item, render_markdown, show_toast,
 };
 use crate::worker::{ConnectionSummary, ReadyState, WorkerCommand, WorkerEvent};
-
-pub(crate) const BG: Color32 = Color32::from_rgb(8, 15, 24);
-pub(crate) const PANEL: Color32 = Color32::from_rgb(13, 24, 36);
-pub(crate) const PANEL_RAISED: Color32 = Color32::from_rgb(19, 32, 47);
-pub(crate) const BORDER: Color32 = Color32::from_rgb(44, 67, 92);
-pub(crate) const TEXT: Color32 = Color32::from_rgb(224, 233, 244);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(156, 176, 200);
-pub(crate) const BLUE: Color32 = Color32::from_rgb(49, 129, 235);
-pub(crate) const GREEN: Color32 = Color32::from_rgb(47, 206, 132);
-pub(crate) const AMBER: Color32 = Color32::from_rgb(243, 181, 62);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -42,7 +33,11 @@ struct GenerationReport {
     elapsed_ms: u64,
 }
 
-pub fn run(commands: Sender<WorkerCommand>, events: Receiver<WorkerEvent>) -> Result<(), String> {
+pub fn run(
+    commands: Sender<WorkerCommand>,
+    events: Receiver<WorkerEvent>,
+    theme: egui::ThemePreference,
+) -> Result<(), String> {
     let options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
@@ -53,7 +48,7 @@ pub fn run(commands: Sender<WorkerCommand>, events: Receiver<WorkerEvent>) -> Re
     eframe::run_native(
         "Kamimusuhi",
         options,
-        Box::new(move |cc| Ok(Box::new(NativeApp::new(cc, commands, events)))),
+        Box::new(move |cc| Ok(Box::new(NativeApp::new(cc, commands, events, theme)))),
     )
     .map_err(|error| error.to_string())
 }
@@ -93,8 +88,9 @@ impl NativeApp {
         cc: &CreationContext<'_>,
         commands: Sender<WorkerCommand>,
         events: Receiver<WorkerEvent>,
+        theme: egui::ThemePreference,
     ) -> Self {
-        configure_theme(&cc.egui_ctx);
+        configure_theme(&cc.egui_ctx, theme);
         Self::with_channels(commands, events)
     }
 
@@ -279,21 +275,21 @@ impl NativeApp {
 
     fn top_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("澪").strong().size(19.0).color(TEXT));
-            ui.label(RichText::new("会話側 K-CORE").small().color(MUTED));
+            ui.label(RichText::new("澪").strong().size(19.0).color(pal::text()));
+            ui.label(RichText::new("会話側 K-CORE").small().color(pal::muted()));
             ui.add_space(16.0);
             ui.label(
                 RichText::new(format!("subject: {}", self.subject))
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, color) = if self.busy {
-                    ("処理中", AMBER)
+                    ("処理中", pal::amber())
                 } else if self.connection.is_some() {
-                    ("● オンライン", GREEN)
+                    ("● オンライン", pal::green())
                 } else {
-                    ("○ 起動待ち", MUTED)
+                    ("○ 起動待ち", pal::muted())
                 };
                 ui.label(RichText::new(label).small().color(color));
             });
@@ -302,8 +298,17 @@ impl NativeApp {
 
     fn nav(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        ui.label(RichText::new("KAMIMUSUHI").small().strong().color(MUTED));
-        ui.label(RichText::new("対話と状態の観測面").small().color(MUTED));
+        ui.label(
+            RichText::new("KAMIMUSUHI")
+                .small()
+                .strong()
+                .color(pal::muted()),
+        );
+        ui.label(
+            RichText::new("対話と状態の観測面")
+                .small()
+                .color(pal::muted()),
+        );
         ui.add_space(20.0);
         for (icon, label, shortcut, view) in [
             ("▣", "チャット", "⌘1", View::Chat),
@@ -321,15 +326,15 @@ impl NativeApp {
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(10.0);
-        ui.label(RichText::new("会話").small().color(MUTED));
-        ui.label(RichText::new("現在のセッション").color(TEXT));
+        ui.label(RichText::new("会話").small().color(pal::muted()));
+        ui.label(RichText::new("現在のセッション").color(pal::text()));
         ui.label(
             RichText::new(format!("{} turn", self.turn_count))
                 .small()
-                .color(MUTED),
+                .color(pal::muted()),
         );
         ui.add_space(16.0);
-        ui.label(RichText::new("準備中").small().color(MUTED));
+        ui.label(RichText::new("準備中").small().color(pal::muted()));
         for label in ["メモリ", "エージェント", "音声入出力"] {
             ui.add_enabled(
                 false,
@@ -339,22 +344,26 @@ impl NativeApp {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.separator();
             ui.add_space(8.0);
-            ui.label(RichText::new("Runtime / SQLite").small().color(MUTED));
+            ui.label(
+                RichText::new("Runtime / SQLite")
+                    .small()
+                    .color(pal::muted()),
+            );
             ui.label(
                 RichText::new(short_id(&self.individual_id))
                     .small()
-                    .color(TEXT),
+                    .color(pal::text()),
             );
         });
     }
 
     fn chat_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("対話").heading().color(TEXT));
+            ui.label(RichText::new("対話").heading().color(pal::text()));
             ui.label(
                 RichText::new(format!("session {}", short_id(&self.session_id)))
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
         });
         ui.separator();
@@ -362,25 +371,27 @@ impl NativeApp {
         // input and dismissible error banners never clip messages or overflow.
         let mut do_send = false;
         egui::TopBottomPanel::bottom("local-chat-composer")
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin {
-                left: 0,
-                right: 0,
-                top: 8,
-                bottom: 0,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal::bg())
+                    .inner_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 8,
+                        bottom: 0,
+                    }),
+            )
             .show_inside(ui, |ui| {
                 if let Some(error) = self.last_error.clone() {
                     let mut clear_err = false;
                     egui::Frame::new()
-                        .fill(Color32::from_rgb(66, 28, 37))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(145, 53, 69)))
+                        .fill(pal::danger())
+                        .stroke(Stroke::new(1.0, pal::danger_stroke()))
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(8.0)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(&error).color(Color32::from_rgb(255, 191, 196)),
-                                );
+                                ui.label(RichText::new(&error).color(pal::danger_text()));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -398,8 +409,8 @@ impl NativeApp {
                 }
 
                 egui::Frame::new()
-                    .fill(PANEL_RAISED)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(pal::panel_raised())
+                    .stroke(Stroke::new(1.0, pal::border()))
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(8.0)
                     .show(ui, |ui| {
@@ -452,20 +463,18 @@ impl NativeApp {
                                 "⌘/Ctrl+Enter: 送信 / Enter: 改行"
                             };
                             if ui
-                                .small_button(RichText::new(mode_label).small().color(MUTED))
+                                .small_button(RichText::new(mode_label).small().color(pal::muted()))
                                 .on_hover_text("クリックで送信キーを切り替え")
                                 .clicked()
                             {
                                 self.send_on_enter = !self.send_on_enter;
                             }
                             ui.add_space(6.0);
-                            ui.label(RichText::new(format!("{bytes} / {limit} B")).small().color(
-                                if over {
-                                    Color32::from_rgb(235, 96, 110)
-                                } else {
-                                    MUTED
-                                },
-                            ));
+                            ui.label(
+                                RichText::new(format!("{bytes} / {limit} B"))
+                                    .small()
+                                    .color(if over { pal::red() } else { pal::muted() }),
+                            );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -475,9 +484,9 @@ impl NativeApp {
                                             egui::Button::new(
                                                 RichText::new("送信  ➤")
                                                     .strong()
-                                                    .color(Color32::WHITE),
+                                                    .color(pal::on_accent()),
                                             )
-                                            .fill(BLUE),
+                                            .fill(pal::blue()),
                                         )
                                         .clicked()
                                     {
@@ -505,9 +514,14 @@ impl NativeApp {
                 if self.messages.is_empty() {
                     ui.add_space(90.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("まだ会話はありません").size(20.0).color(TEXT));
                         ui.label(
-                            RichText::new("下の入力欄から日本語で話しかけてください").color(MUTED),
+                            RichText::new("まだ会話はありません")
+                                .size(20.0)
+                                .color(pal::text()),
+                        );
+                        ui.label(
+                            RichText::new("下の入力欄から日本語で話しかけてください")
+                                .color(pal::muted()),
                         );
                     });
                 }
@@ -525,7 +539,7 @@ impl NativeApp {
                                 "発話・記憶・不足情報の判定 → 言語器官race → 匿名候補の品質判定",
                             )
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                         );
                     });
                 }
@@ -536,7 +550,7 @@ impl NativeApp {
     }
 
     fn status_view(&self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("使用量・状態").color(TEXT));
+        ui.heading(RichText::new("使用量・状態").color(pal::text()));
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             stat_card(
@@ -544,14 +558,14 @@ impl NativeApp {
                 "TURN",
                 &self.turn_count.to_string(),
                 "会話側K-CORE",
-                BLUE,
+                pal::blue(),
             );
             stat_card(
                 ui,
                 "履歴",
                 &self.history_messages.to_string(),
                 "subject-scoped",
-                GREEN,
+                pal::green(),
             );
             stat_card(
                 ui,
@@ -560,7 +574,7 @@ impl NativeApp {
                     .last_elapsed_ms
                     .map_or_else(|| "—".to_owned(), |value| format!("{value} ms")),
                 "直近の成功ターン",
-                AMBER,
+                pal::amber(),
             );
         });
         ui.add_space(16.0);
@@ -578,30 +592,30 @@ impl NativeApp {
                     state.last_action.as_deref().unwrap_or("—"),
                 );
             } else {
-                ui.label(RichText::new("最初の対話を待っています。").color(MUTED));
+                ui.label(RichText::new("最初の対話を待っています。").color(pal::muted()));
             }
         });
     }
 
     fn trace_view(&self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("内部トレース").color(TEXT));
+        ui.heading(RichText::new("内部トレース").color(pal::text()));
         ui.label(
             RichText::new(
                 "モデルの内部思考ではなく、公開された境界イベントとtyped choiceだけを表示します。",
             )
             .small()
-            .color(MUTED),
+            .color(pal::muted()),
         );
         ui.separator();
         if self.busy {
             ui.label(
                 RichText::new("処理中。生成レポートはターン終了時にまとめて表示します。")
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
         }
         if let Some(error) = &self.last_error {
-            ui.label(RichText::new(error).color(AMBER));
+            ui.label(RichText::new(error).color(pal::amber()));
         }
         if let Some(trace) = &self.trace {
             gate_card(
@@ -673,7 +687,7 @@ impl NativeApp {
             ui.label(
                 RichText::new("Jevの選択とresponse gateは同じ一括判定です。遅延は合算しません。confidenceは元のJev判定の分布由来の値で、実効判定の正答率ではありません。")
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
             if let Some(assessment) = trace.assessments.last() {
                 card(ui, "候補の根拠確認", |ui| {
@@ -698,10 +712,10 @@ impl NativeApp {
             ui.label(
                 RichText::new("成功トレースなし。生成レポートのみ表示し、採用マークは付けません。")
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
         } else if !self.busy {
-            ui.label(RichText::new("このターンのトレースはありません。").color(MUTED));
+            ui.label(RichText::new("このターンのトレースはありません。").color(pal::muted()));
         }
     }
 
@@ -722,11 +736,11 @@ impl NativeApp {
     }
 
     fn connections_view(&self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("接続設定").color(TEXT));
+        ui.heading(RichText::new("接続設定").color(pal::text()));
         ui.label(
             RichText::new("認証値は表示・保存せず、プロセス環境からのみ読み取ります。")
                 .small()
-                .color(MUTED),
+                .color(pal::muted()),
         );
         ui.separator();
         if let Some(connection) = &self.connection {
@@ -749,13 +763,20 @@ impl NativeApp {
             );
             ui.add_space(14.0);
             card(ui, "経路", |ui| {
-                ui.label(RichText::new("DialogueSession").color(TEXT));
-                ui.label(RichText::new("↓ 会話用 K-CORE state").color(MUTED));
-                ui.label(RichText::new("↓ Jev : 発話・記憶・不足情報を一括判定").color(BLUE));
-                ui.label(RichText::new("↓ 全対象器官 /chat/completions をrace開始").color(GREEN));
-                ui.label(RichText::new("↓ 最速候補 + 同着1件までを匿名化して判定").color(MUTED));
+                ui.label(RichText::new("DialogueSession").color(pal::text()));
+                ui.label(RichText::new("↓ 会話用 K-CORE state").color(pal::muted()));
                 ui.label(
-                    RichText::new("↓ Jev : 候補選択・根拠・帰属・適合・gateを一括判定").color(BLUE),
+                    RichText::new("↓ Jev : 発話・記憶・不足情報を一括判定").color(pal::blue()),
+                );
+                ui.label(
+                    RichText::new("↓ 全対象器官 /chat/completions をrace開始").color(pal::green()),
+                );
+                ui.label(
+                    RichText::new("↓ 最速候補 + 同着1件までを匿名化して判定").color(pal::muted()),
+                );
+                ui.label(
+                    RichText::new("↓ Jev : 候補選択・根拠・帰属・適合・gateを一括判定")
+                        .color(pal::blue()),
                 );
             });
             ui.add_space(10.0);
@@ -768,7 +789,7 @@ impl NativeApp {
                     "設定済みJevの失敗を自動ACCEPTに置き換えません。Jevのキーが未設定ならrule-basedで動作し、Mockにも対応します。",
                     "遅延は各呼出しの計測値、統計はこのセッション内だけの観測値です。実運用のスループットやtokens/sを示す値ではありません。",
                 ] {
-                    ui.label(RichText::new(note).small().color(MUTED));
+                    ui.label(RichText::new(note).small().color(pal::muted()));
                     ui.add_space(4.0);
                 }
             });
@@ -788,13 +809,14 @@ impl NativeApp {
                 });
             }
         } else {
-            ui.label(RichText::new("ワーカーを起動しています…").color(MUTED));
+            ui.label(RichText::new("ワーカーを起動しています…").color(pal::muted()));
         }
     }
 }
 
 impl App for NativeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
+        pal::sync(ctx);
         self.poll_events(ctx);
         if let Some(msg) = handle_zoom_shortcuts(ctx, &mut self.ui_zoom) {
             self.toast = Some(Toast::info(msg));
@@ -813,15 +835,15 @@ impl App for NativeApp {
             }
         });
         egui::TopBottomPanel::top("topbar")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(12.0))
+            .frame(egui::Frame::new().fill(pal::panel()).inner_margin(12.0))
             .show(ctx, |ui| self.top_bar(ui));
         egui::SidePanel::left("navigation")
-            .frame(egui::Frame::new().fill(BG).inner_margin(12.0))
+            .frame(egui::Frame::new().fill(pal::bg()).inner_margin(12.0))
             .resizable(false)
             .exact_width(214.0)
             .show(ctx, |ui| self.nav(ui));
         egui::SidePanel::right("inspector")
-            .frame(egui::Frame::new().fill(BG).inner_margin(10.0))
+            .frame(egui::Frame::new().fill(pal::bg()).inner_margin(10.0))
             .default_width(320.0)
             .min_width(270.0)
             .show(ctx, |ui| {
@@ -830,7 +852,7 @@ impl App for NativeApp {
                     .show(ui, |ui| self.inspector(ui));
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(16.0))
+            .frame(egui::Frame::new().fill(pal::bg()).inner_margin(16.0))
             .show(ctx, |ui| match self.view {
                 View::Chat => self.chat_view(ui, ctx),
                 View::Status => self.status_view(ui),
@@ -857,8 +879,8 @@ impl Drop for NativeApp {
     }
 }
 
-pub(crate) fn configure_theme(ctx: &egui::Context) {
-    apply_theme_base(ctx);
+pub(crate) fn configure_theme(ctx: &egui::Context, preference: egui::ThemePreference) {
+    apply_theme_base(ctx, preference);
 
     let mut fonts = FontDefinitions::default();
     for (name, path) in [
@@ -892,6 +914,7 @@ pub(crate) fn configure_theme(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    // Sizes and spacing are the same in both themes.
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
@@ -919,11 +942,17 @@ impl NativeApp {
             RichText::new("状態 / SESSION")
                 .small()
                 .strong()
-                .color(MUTED),
+                .color(pal::muted()),
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            stat_card(ui, "TURN", &self.turn_count.to_string(), "会話", BLUE);
+            stat_card(
+                ui,
+                "TURN",
+                &self.turn_count.to_string(),
+                "会話",
+                pal::blue(),
+            );
             stat_card(
                 ui,
                 "LATENCY",
@@ -931,7 +960,7 @@ impl NativeApp {
                     .last_elapsed_ms
                     .map_or_else(|| "—".to_owned(), |ms| format!("{ms}ms")),
                 "成功ターン",
-                AMBER,
+                pal::amber(),
             );
         });
         ui.add_space(8.0);
@@ -945,7 +974,7 @@ impl NativeApp {
                 key_value(ui, "goal", state.active_goal.as_deref().unwrap_or("—"));
                 key_value(ui, "uncertainty", &format!("{:.2}", state.uncertainty));
             } else {
-                ui.label(RichText::new("未観測").color(MUTED));
+                ui.label(RichText::new("未観測").color(pal::muted()));
             }
         });
         ui.add_space(8.0);
@@ -957,9 +986,9 @@ impl NativeApp {
                 key_value(ui, "response", trace.response_gate.decision.as_str());
                 key_value(ui, "retry", &trace.retry_count.to_string());
             } else if self.generation_report.is_some() {
-                ui.label(RichText::new("成功トレースなし / 生成レポートあり").color(AMBER));
+                ui.label(RichText::new("成功トレースなし / 生成レポートあり").color(pal::amber()));
             } else {
-                ui.label(RichText::new("ターン終了後に表示").color(MUTED));
+                ui.label(RichText::new("ターン終了後に表示").color(pal::muted()));
             }
             if let Some((candidates, elapsed_ms)) = self.generation_details() {
                 key_value(
@@ -981,24 +1010,24 @@ impl NativeApp {
             ui.label(
                 RichText::new("OpenAI-compatible /chat/completions を追加登録")
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
             ui.add_enabled_ui(!self.busy, |ui| {
-                ui.label(RichText::new("API ID").small().color(MUTED));
+                ui.label(RichText::new("API ID").small().color(pal::muted()));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_provider_id).hint_text("assistant-2"),
                 );
-                ui.label(RichText::new("Base URL").small().color(MUTED));
+                ui.label(RichText::new("Base URL").small().color(pal::muted()));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_provider_base_url)
                         .hint_text("http://127.0.0.1:11434/v1"),
                 );
-                ui.label(RichText::new("モデル").small().color(MUTED));
+                ui.label(RichText::new("モデル").small().color(pal::muted()));
                 ui.add(egui::TextEdit::singleline(&mut self.new_provider_model).hint_text("model"));
                 ui.label(
                     RichText::new("認証環境変数名（値は入力しない）")
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_provider_auth_env)
@@ -1007,8 +1036,8 @@ impl NativeApp {
                 if ui
                     .add_enabled(
                         self.connection.is_some(),
-                        egui::Button::new(RichText::new("＋ APIを登録").color(Color32::WHITE))
-                            .fill(BLUE),
+                        egui::Button::new(RichText::new("＋ APIを登録").color(pal::on_accent()))
+                            .fill(pal::blue()),
                     )
                     .clicked()
                 {
@@ -1025,7 +1054,7 @@ impl NativeApp {
                 ui.label(
                     RichText::new("追加登録なし。primaryを使用します。")
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             } else {
                 let mut remove_id = None;
@@ -1037,12 +1066,12 @@ impl NativeApp {
                             "○ inactive"
                         };
                         ui.label(RichText::new(status).small().color(if provider.active {
-                            GREEN
+                            pal::green()
                         } else {
-                            AMBER
+                            pal::amber()
                         }));
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&provider.id).strong().color(TEXT));
+                            ui.label(RichText::new(&provider.id).strong().color(pal::text()));
                             ui.label(
                                 RichText::new(format!(
                                     "{} · {} · {} · {}",
@@ -1052,7 +1081,7 @@ impl NativeApp {
                                     provider_telemetry_label(&provider.telemetry),
                                 ))
                                 .small()
-                                .color(MUTED),
+                                .color(pal::muted()),
                             );
                         });
                         if ui
@@ -1071,7 +1100,7 @@ impl NativeApp {
                         "許可された全APIをrace開始し、最速の十分な品質の応答を採用します。Jevには匿名候補だけを渡し、遅延・成功率は補助情報です。",
                     )
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
                 );
             }
         });
@@ -1082,14 +1111,14 @@ fn message_bubble(ui: &mut egui::Ui, idx: usize, message: &UiMessage) -> Option<
     let mut copied = None;
     let user = message.role == ConversationRole::User;
     let fill = if user {
-        Color32::from_rgb(22, 66, 126)
+        pal::bubble()
     } else {
-        PANEL_RAISED
+        pal::panel_raised()
     };
     let stroke = if user {
-        Color32::from_rgb(45, 121, 222)
+        pal::bubble_stroke()
     } else {
-        BORDER
+        pal::border()
     };
     ui.with_layout(
         if user {
@@ -1112,13 +1141,15 @@ fn message_bubble(ui: &mut egui::Ui, idx: usize, message: &UiMessage) -> Option<
                                     .small()
                                     .strong()
                                     .color(if user {
-                                        Color32::from_rgb(183, 218, 255)
+                                        pal::bubble_label()
                                     } else {
-                                        Color32::from_rgb(133, 219, 184)
+                                        pal::reply_label()
                                     }),
                             );
                             if ui
-                                .small_button(RichText::new("📋 コピー").small().color(MUTED))
+                                .small_button(
+                                    RichText::new("📋 コピー").small().color(pal::muted()),
+                                )
                                 .on_hover_text("メッセージをクリップボードにコピー")
                                 .clicked()
                             {
@@ -1129,7 +1160,7 @@ fn message_bubble(ui: &mut egui::Ui, idx: usize, message: &UiMessage) -> Option<
                         ui.add_space(4.0);
                         if user {
                             ui.add(
-                                egui::Label::new(RichText::new(&message.text).color(TEXT))
+                                egui::Label::new(RichText::new(&message.text).color(pal::text()))
                                     .wrap()
                                     .selectable(true),
                             );
@@ -1147,29 +1178,29 @@ fn message_bubble(ui: &mut egui::Ui, idx: usize, message: &UiMessage) -> Option<
 
 fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: Color32) {
     egui::Frame::new()
-        .fill(PANEL_RAISED)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal::panel_raised())
+        .stroke(Stroke::new(1.0, pal::border()))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_min_width(96.0);
-                ui.label(RichText::new(label).small().color(MUTED));
+                ui.label(RichText::new(label).small().color(pal::muted()));
                 ui.label(RichText::new(value).strong().size(20.0).color(color));
-                ui.label(RichText::new(note).small().color(MUTED));
+                ui.label(RichText::new(note).small().color(pal::muted()));
             });
         });
 }
 
 pub(crate) fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal::panel())
+        .stroke(Stroke::new(1.0, pal::border()))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(12.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).strong().color(TEXT));
+            ui.label(RichText::new(title).strong().color(pal::text()));
             ui.add_space(6.0);
             content(ui);
         });
@@ -1213,16 +1244,16 @@ fn generated_candidates_card(
             ui.label(
             RichText::new("race開始から採用または候補枯渇までの時間です。途中のJev判定を含み、採用後に遅れて完了した器官やretry生成は含みません。")
                 .small()
-                .color(MUTED),
+                .color(pal::muted()),
         );
             if candidates.is_empty() {
-                ui.label(RichText::new("生成試行なし（生成前の中断を含む）。").color(MUTED));
+                ui.label(RichText::new("生成試行なし（生成前の中断を含む）。").color(pal::muted()));
             }
             for (index, candidate) in candidates.iter().enumerate() {
                 ui.add_space(6.0);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&candidate.id).strong().color(TEXT));
+                    ui.label(RichText::new(&candidate.id).strong().color(pal::text()));
                     ui.label(
                         RichText::new(format!(
                             "attempt={} ({})",
@@ -1234,10 +1265,10 @@ fn generated_candidates_card(
                             },
                         ))
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                     );
                     if selected_index == Some(index) {
-                        ui.label(RichText::new("✓ 採用").strong().color(GREEN));
+                        ui.label(RichText::new("✓ 採用").strong().color(pal::green()));
                     }
                 });
                 key_value(
@@ -1286,15 +1317,15 @@ fn gate_card(
                 RichText::new(decision)
                     .strong()
                     .size(17.0)
-                    .color(if fallback { AMBER } else { GREEN }),
+                    .color(if fallback { pal::amber() } else { pal::green() }),
             );
             ui.label(
                 RichText::new(format!("confidence {:.2}", confidence))
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
             if fallback {
-                ui.label(RichText::new("fallback").small().color(AMBER));
+                ui.label(RichText::new("fallback").small().color(pal::amber()));
             }
         });
         key_value(ui, "call latency", &format!("{latency_ms} ms"));
@@ -1313,9 +1344,9 @@ fn provider_card(
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(if configured { "●" } else { "○" }).color(if configured {
-                    GREEN
+                    pal::green()
                 } else {
-                    MUTED
+                    pal::muted()
                 }),
             );
             ui.label(
@@ -1324,7 +1355,11 @@ fn provider_card(
                 } else {
                     "外部設定なし / ローカル動作"
                 })
-                .color(if configured { GREEN } else { MUTED }),
+                .color(if configured {
+                    pal::green()
+                } else {
+                    pal::muted()
+                }),
             );
         });
         key_value(ui, "model", model);
@@ -1356,8 +1391,12 @@ fn provider_telemetry_label(
 
 fn key_value(ui: &mut egui::Ui, key: &str, value: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("{key}: ")).small().color(MUTED));
-        ui.label(RichText::new(value).small().color(TEXT));
+        ui.label(
+            RichText::new(format!("{key}: "))
+                .small()
+                .color(pal::muted()),
+        );
+        ui.label(RichText::new(value).small().color(pal::text()));
     });
 }
 
