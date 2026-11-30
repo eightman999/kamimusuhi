@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Stroke};
 
-use crate::app::{AMBER, BG, BLUE, BORDER, GREEN, MUTED, PANEL, PANEL_RAISED, TEXT};
+use crate::palette as pal;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Toast {
@@ -20,7 +20,7 @@ impl Toast {
     pub(crate) fn info(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            color: GREEN,
+            color: pal::green(),
             until: Instant::now() + Duration::from_millis(1800),
         }
     }
@@ -28,7 +28,7 @@ impl Toast {
     pub(crate) fn warn(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            color: AMBER,
+            color: pal::amber(),
             until: Instant::now() + Duration::from_millis(2400),
         }
     }
@@ -50,14 +50,14 @@ pub(crate) fn show_toast(ctx: &egui::Context, slot: &mut Option<Toast>) {
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(PANEL_RAISED)
+                .fill(pal::panel_raised())
                 .stroke(Stroke::new(1.0, color))
                 .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(12, 7))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("●").small().color(color));
-                        ui.label(RichText::new(msg).small().strong().color(TEXT));
+                        ui.label(RichText::new(msg).small().strong().color(pal::text()));
                     });
                 });
         });
@@ -189,7 +189,7 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
                     _ => 14.5,
                 };
                 ui.add(
-                    egui::Label::new(RichText::new(title).strong().size(size).color(TEXT))
+                    egui::Label::new(RichText::new(title).strong().size(size).color(pal::text()))
                         .wrap()
                         .selectable(true),
                 );
@@ -197,9 +197,9 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
             MdBlock::Bullet(item) => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("•").strong().color(BLUE));
+                    ui.label(RichText::new("•").strong().color(pal::blue()));
                     ui.add(
-                        egui::Label::new(RichText::new(item).color(TEXT))
+                        egui::Label::new(RichText::new(item).color(pal::text()))
                             .wrap()
                             .selectable(true),
                     );
@@ -207,15 +207,15 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
             }
             MdBlock::Paragraph(p) => {
                 ui.add(
-                    egui::Label::new(RichText::new(p).color(TEXT))
+                    egui::Label::new(RichText::new(p).color(pal::text()))
                         .wrap()
                         .selectable(true),
                 );
             }
             MdBlock::Code { lang, body } => {
                 egui::Frame::new()
-                    .fill(BG)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(pal::bg())
+                    .stroke(Stroke::new(1.0, pal::border()))
                     .corner_radius(egui::CornerRadius::same(7))
                     .inner_margin(8.0)
                     .show(ui, |ui| {
@@ -225,14 +225,14 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
                                 RichText::new(lang.as_deref().unwrap_or("code"))
                                     .small()
                                     .monospace()
-                                    .color(MUTED),
+                                    .color(pal::muted()),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
                                         .small_button(
-                                            RichText::new("📋 コピー").small().color(MUTED),
+                                            RichText::new("📋 コピー").small().color(pal::muted()),
                                         )
                                         .on_hover_text("コードをコピー")
                                         .clicked()
@@ -249,7 +249,7 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&body).monospace().small().color(TEXT),
+                                        RichText::new(&body).monospace().small().color(pal::text()),
                                     )
                                     .selectable(true),
                                 );
@@ -273,7 +273,7 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
                 } else {
                     format!("🔗 {url}")
                 };
-                ui.hyperlink_to(RichText::new(label).small().color(BLUE), &url);
+                ui.hyperlink_to(RichText::new(label).small().color(pal::blue()), &url);
             }
         });
     }
@@ -311,14 +311,14 @@ pub(crate) fn nav_item(
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
     let fill = if selected {
-        Color32::from_rgb(24, 62, 111)
+        pal::selected()
     } else if resp.hovered() {
-        Color32::from_rgb(19, 36, 56)
+        pal::hover()
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if selected {
-        Stroke::new(1.0, Color32::from_rgb(46, 108, 185))
+        Stroke::new(1.0, pal::selected_stroke())
     } else {
         Stroke::NONE
     };
@@ -326,18 +326,18 @@ pub(crate) fn nav_item(
     painter.rect(rect, 7.0, fill, stroke, egui::StrokeKind::Inside);
     if selected {
         let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(3.0, 24.0));
-        painter.rect_filled(bar, 2.0, BLUE);
+        painter.rect_filled(bar, 2.0, pal::blue());
     }
 
     let text_color = if let Some((_, b_col)) = &badge
-        && *b_col == AMBER
+        && *b_col == pal::amber()
         && !selected
     {
-        AMBER
+        pal::amber()
     } else if selected || resp.hovered() {
-        TEXT
+        pal::text()
     } else {
-        MUTED
+        pal::muted()
     };
 
     if compact {
@@ -423,54 +423,61 @@ pub(crate) fn handle_zoom_shortcuts(ctx: &egui::Context, zoom: &mut f32) -> Opti
     None
 }
 
-pub(crate) fn apply_theme_base(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::Dark);
-
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL;
-    visuals.window_fill = PANEL;
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
-    visuals.faint_bg_color = Color32::from_rgb(15, 27, 41);
-    visuals.extreme_bg_color = Color32::from_rgb(10, 18, 28);
-    let radius = egui::CornerRadius::same(6);
-
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.noninteractive.fg_stroke.color = TEXT;
-    visuals.widgets.noninteractive.corner_radius = radius;
-
-    visuals.widgets.inactive.bg_fill = PANEL_RAISED;
-    visuals.widgets.inactive.weak_bg_fill = PANEL_RAISED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(200, 214, 232);
-    visuals.widgets.inactive.corner_radius = radius;
-
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(26, 51, 79);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(26, 51, 79);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(70, 118, 178));
-    visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
-    visuals.widgets.hovered.corner_radius = radius;
-
-    visuals.widgets.active.bg_fill = Color32::from_rgb(29, 79, 138);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 79, 138);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, BLUE);
-    visuals.widgets.active.fg_stroke.color = Color32::WHITE;
-    visuals.widgets.active.corner_radius = radius;
-
-    visuals.widgets.open.bg_fill = PANEL_RAISED;
-    visuals.widgets.open.weak_bg_fill = PANEL_RAISED;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BLUE);
-    visuals.widgets.open.fg_stroke.color = TEXT;
-    visuals.widgets.open.corner_radius = radius;
-
-    visuals.selection.bg_fill = BLUE;
-    visuals.selection.stroke.color = Color32::WHITE;
-
-    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
-    ctx.set_visuals_of(egui::Theme::Light, visuals);
+/// Installs the palette's widget style for both themes and selects the
+/// one to start in. Styling only the active theme would leave the other
+/// with egui's defaults the moment the preference (or the system) changes.
+pub(crate) fn apply_theme_base(ctx: &egui::Context, preference: egui::ThemePreference) {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.set_visuals_of(theme, visuals_of(theme));
+    }
+    ctx.set_theme(preference);
+    pal::sync(ctx);
     // Avoid double-scaling alongside `handle_zoom_shortcuts`.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
+}
+
+fn visuals_of(theme: egui::Theme) -> egui::Visuals {
+    let p = pal::of(theme);
+    let mut visuals = match theme {
+        egui::Theme::Dark => egui::Visuals::dark(),
+        egui::Theme::Light => egui::Visuals::light(),
+    };
+    visuals.panel_fill = p.panel;
+    visuals.window_fill = p.panel;
+    visuals.window_stroke = Stroke::new(1.0, p.border);
+    visuals.faint_bg_color = p.faint;
+    visuals.extreme_bg_color = p.input;
+    visuals.hyperlink_color = p.blue;
+    let radius = egui::CornerRadius::same(6);
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.bg_fill = p.panel;
+    widgets.noninteractive.weak_bg_fill = p.panel;
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    widgets.noninteractive.fg_stroke.color = p.text;
+    widgets.noninteractive.corner_radius = radius;
+    widgets.inactive.bg_fill = p.panel_raised;
+    widgets.inactive.weak_bg_fill = p.button;
+    widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+    widgets.inactive.fg_stroke.color = p.button_text;
+    widgets.inactive.corner_radius = radius;
+    widgets.hovered.bg_fill = p.widget_hover;
+    widgets.hovered.weak_bg_fill = p.widget_hover;
+    widgets.hovered.bg_stroke = Stroke::new(1.0, p.widget_hover_stroke);
+    widgets.hovered.fg_stroke.color = p.button_text_hot;
+    widgets.hovered.corner_radius = radius;
+    widgets.active.bg_fill = p.widget_active;
+    widgets.active.weak_bg_fill = p.widget_active;
+    widgets.active.bg_stroke = Stroke::new(1.0, p.blue);
+    widgets.active.fg_stroke.color = p.button_text_hot;
+    widgets.active.corner_radius = radius;
+    widgets.open.bg_fill = p.panel_raised;
+    widgets.open.weak_bg_fill = p.button;
+    widgets.open.bg_stroke = Stroke::new(1.0, p.blue);
+    widgets.open.fg_stroke.color = p.text;
+    widgets.open.corner_radius = radius;
+    visuals.selection.bg_fill = p.selection;
+    visuals.selection.stroke.color = p.on_selection;
+    visuals
 }
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
 mod app;
+mod coding_panel;
+mod palette;
 mod remote_app;
 mod task_panel;
 mod ui_helpers;
@@ -35,6 +37,7 @@ fn run() -> Result<(), String> {
             subject,
             options.url,
             options.view.as_deref(),
+            options.theme,
         );
     }
     let (commands, events) = worker::spawn(worker::WorkerConfig {
@@ -42,7 +45,7 @@ fn run() -> Result<(), String> {
         subject: options.subject,
         privacy: options.privacy,
     });
-    app::run(commands, events)
+    app::run(commands, events, options.theme)
 }
 
 #[derive(Debug)]
@@ -56,8 +59,10 @@ struct DesktopOptions {
     /// Resident URL for the default (resident) mode.
     url: Option<String>,
     /// Initial view in resident mode:
-    /// chat | tasks | map | agents | approvals | memory | status | tools.
+    /// chat | tasks | map | agents | approvals | memory | status | tools | coding.
     view: Option<String>,
+    /// `--theme light|dark|system`; light unless asked otherwise.
+    theme: eframe::egui::ThemePreference,
 }
 
 impl DesktopOptions {
@@ -69,6 +74,7 @@ impl DesktopOptions {
         let mut local = false;
         let mut url = None;
         let mut view = None;
+        let mut theme = eframe::egui::ThemePreference::Light;
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
             let mut value = || {
@@ -83,6 +89,14 @@ impl DesktopOptions {
                 "--local" => local = true,
                 "--url" => url = Some(value()?),
                 "--view" => view = Some(value()?),
+                "--theme" => {
+                    theme = match value()?.as_str() {
+                        "light" => eframe::egui::ThemePreference::Light,
+                        "dark" => eframe::egui::ThemePreference::Dark,
+                        "system" => eframe::egui::ThemePreference::System,
+                        _ => return Err("--theme must be light, dark or system".to_owned()),
+                    };
+                }
                 "--subject" => {
                     subject = value()?;
                     if subject.is_empty()
@@ -107,7 +121,7 @@ impl DesktopOptions {
                 }
                 "--help" | "-h" => {
                     println!(
-                        "kamimusuhi-desktop [--url <resident-url>] [--subject <id>] [--view chat|tasks|map|agents|approvals|memory|status|tools]\n       kamimusuhi-desktop --local [--dir <path>] [--subject <id>] [--privacy <scope>]\n\nDefault: dialogue with the always-on individual through its resident (--url, $KAMIMUSUHI_URL or ~/.config/kamimusuhi/nodes; token from ~/.config/kamimusuhi/node_token).\n--local: the Jev test surface against a local runtime. Its default privacy scope is local-only; use --privacy unconstrained explicitly for Jev/Grokbot external calls."
+                        "kamimusuhi-desktop [--url <resident-url>] [--subject <id>] [--view chat|tasks|map|agents|approvals|memory|status|tools|coding] [--theme light|dark|system]\n       kamimusuhi-desktop --local [--dir <path>] [--subject <id>] [--privacy <scope>] [--theme light|dark|system]\n\nDefault: dialogue with the always-on individual through its resident (--url, $KAMIMUSUHI_URL or ~/.config/kamimusuhi/nodes; token from ~/.config/kamimusuhi/node_token).\n--local: the Jev test surface against a local runtime. Its default privacy scope is local-only; use --privacy unconstrained explicitly for Jev/Grokbot external calls."
                     );
                     std::process::exit(0);
                 }
@@ -125,6 +139,7 @@ impl DesktopOptions {
             local,
             url,
             view,
+            theme,
         })
     }
 }

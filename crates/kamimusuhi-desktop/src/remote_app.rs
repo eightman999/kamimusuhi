@@ -9,19 +9,25 @@ use eframe::egui::{self, Color32, RichText, Stroke};
 use eframe::{App, Frame, NativeOptions};
 use serde_json::Value;
 
-use crate::app::{
-    AMBER, BG, BLUE, BORDER, GREEN, MUTED, PANEL, PANEL_RAISED, TEXT, card, configure_theme,
-};
+use crate::app::{card, configure_theme};
+use crate::coding_panel::CodingPanel;
+use crate::palette as pal;
 use crate::task_panel::AgentsPanel;
 use crate::ui_helpers::{
     Toast, fmt_ts_compact, handle_zoom_shortcuts, nav_item, render_markdown, show_toast,
 };
 use kamimusuhi_resident::remote::{RemoteCommand, RemoteConfig, RemoteEvent};
 
-pub(crate) const RED: Color32 = Color32::from_rgb(235, 96, 110);
-pub(crate) const VIOLET: Color32 = Color32::from_rgb(166, 138, 255);
 /// The individual accepts at most this much per turn (runtime contract).
 const MAX_INPUT_BYTES: usize = kamimusuhi_runtime::dialogue::MAX_INPUT_BYTES;
+
+/// The two faces of the window: conversation with the individual, or
+/// Codex-style project work on the task plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Dialogue,
+    Coding,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -74,6 +80,7 @@ pub fn run(
     subject: String,
     initial_url: Option<String>,
     initial_view: Option<&str>,
+    theme: egui::ThemePreference,
 ) -> Result<(), String> {
     let view = match initial_view {
         Some("tasks" | "map") => View::Tasks,
@@ -95,13 +102,16 @@ pub fn run(
         "Kamimusuhi Resident",
         options,
         Box::new(move |cc| {
-            configure_theme(&cc.egui_ctx);
+            configure_theme(&cc.egui_ctx, theme);
             let mut app = RemoteApp::new(commands, events, subject, initial_url);
             app.view = view;
             if initial_view == Some("map") {
                 app.task_view = TaskViewMode::Map;
             }
-            app.focus_chat_input = view == View::Chat;
+            if matches!(initial_view, Some("coding" | "code" | "project")) {
+                app.mode = Mode::Coding;
+            }
+            app.focus_chat_input = view == View::Chat && app.mode == Mode::Dialogue;
             Ok(Box::new(app))
         }),
     )
@@ -118,6 +128,7 @@ struct RemoteApp {
     configured_url: Option<String>,
     url_draft: String,
     url: Option<String>,
+    mode: Mode,
     view: View,
     entries: Vec<Entry>,
     input: String,
@@ -164,6 +175,7 @@ struct RemoteApp {
     task_view: TaskViewMode,
     map_zoom: f32,
     agents: AgentsPanel,
+    coding: CodingPanel,
     memory: Option<Value>,
     self_notes: Option<Value>,
     memory_domain: &'static str,
@@ -188,6 +200,7 @@ impl RemoteApp {
             configured_url: initial_url,
             url_draft,
             url: None,
+            mode: Mode::Dialogue,
             view: View::Chat,
             entries: Vec::new(),
             input: String::new(),
@@ -232,6 +245,7 @@ impl RemoteApp {
             task_view: TaskViewMode::List,
             map_zoom: 1.0,
             agents: AgentsPanel::default(),
+            coding: CodingPanel::default(),
             memory: None,
             self_notes: None,
             memory_domain: "all",
@@ -283,7 +297,7 @@ impl RemoteApp {
         if !self.entries.is_empty() {
             self.entries.push(Entry::Notice {
                 text: "── ここまでが保存済みの会話です ──".to_owned(),
-                color: MUTED,
+                color: pal::muted(),
             });
         }
     }
@@ -313,6 +327,7 @@ impl RemoteApp {
         self.history_subject = None;
         self.busy_since = None;
         self.error = None;
+        self.coding.reset_connection();
         self.toast = Some(Toast::info("再接続を開始しました…"));
     }
 
@@ -367,7 +382,7 @@ impl RemoteApp {
                         if self.announced.insert(id) && !first_load {
                             self.entries.push(Entry::Notice {
                                 text: format!("⚠ 承認待ちが追加されました: {}", approval_title(a)),
-                                color: AMBER,
+                                color: pal::amber(),
                             });
                             os_notify("澪: 承認待ち", &approval_title(a));
                         }
@@ -385,7 +400,7 @@ impl RemoteApp {
                             let text = commitment_line(t);
                             self.entries.push(Entry::Notice {
                                 text: format!("⚠ 判断が必要です: {text}"),
-                                color: AMBER,
+                                color: pal::amber(),
                             });
                             os_notify("澪: 判断が必要です", &text);
                         }
@@ -403,14 +418,19 @@ impl RemoteApp {
                             let text = ended_line(t);
                             self.entries.push(Entry::Notice {
                                 text: text.clone(),
-                                color: GREEN,
+                                color: pal::green(),
                             });
                             os_notify("澪: 委譲タスク", &text);
                         }
                     }
                     self.agents.set_panel(panel);
                 }
-                RemoteEvent::AgentsReply(reply) => self.agents.set_reply(reply),
+                RemoteEvent::AgentsReply(reply) => {
+                    // Replies to the coding surface's own requests stay there.
+                    if !self.coding.on_reply(&reply) {
+                        self.agents.set_reply(reply);
+                    }
+                }
                 RemoteEvent::Decision { id, reply } => {
                     self.deciding.remove(&id);
                     let ok = reply["ok"].as_bool().unwrap_or(false);
@@ -423,7 +443,7 @@ impl RemoteApp {
                                 .or_else(|| reply["approval"]["state"].as_str())
                                 .unwrap_or("?")
                         ),
-                        color: if ok { GREEN } else { RED },
+                        color: if ok { pal::green() } else { pal::red() },
                     });
                     self.last_decisions.insert(0, (id, reply));
                     self.last_decisions.truncate(10);
@@ -432,10 +452,13 @@ impl RemoteApp {
                     if message.starts_with("応答") {
                         self.busy_since = None;
                     }
-                    if self.view != View::Chat {
-                        self.toast = Some(Toast::warn(message.clone()));
+                    // A failed request of the coding surface is shown there.
+                    if !self.coding.on_error(&message) {
+                        if self.mode == Mode::Coding || self.view != View::Chat {
+                            self.toast = Some(Toast::warn(message.clone()));
+                        }
+                        self.error = Some(message);
                     }
-                    self.error = Some(message);
                 }
             }
         }
@@ -526,7 +549,7 @@ impl RemoteApp {
             {
                 self.sidebar_compact = !self.sidebar_compact;
             }
-            ui.label(RichText::new("澪").strong().size(18.0).color(TEXT));
+            ui.label(RichText::new("澪").strong().size(18.0).color(pal::text()));
             if let Some(s) = &self.status {
                 let node = s["node"]["node"].as_str().unwrap_or("?");
                 let role = s["node"]["role"].as_str().unwrap_or("");
@@ -536,25 +559,34 @@ impl RemoteApp {
                     .as_f64()
                     .map(|v| format!(" · 今日 ${v:.3}"))
                     .unwrap_or_default();
-                let color = if primary == "なし" { AMBER } else { GREEN };
+                let color = if primary == "なし" { pal::amber() } else { pal::green() };
                 let hover = format!("ノード: {node} ({role})\n経路: {primary}\n思考: {cog_state}{day_usd}\nクリックで状態画面へ");
                 if ui
                     .add(
                         egui::Button::new(RichText::new(format!("{node} · {primary}")).small().color(color))
-                            .fill(PANEL_RAISED)
-                            .stroke(Stroke::new(1.0, BORDER))
+                            .fill(pal::panel_raised())
+                            .stroke(Stroke::new(1.0, pal::border()))
                             .corner_radius(egui::CornerRadius::same(4)),
                     )
                     .on_hover_text(hover)
                     .clicked()
                 {
+                    self.mode = Mode::Dialogue;
                     self.view = View::Status;
                 }
             } else {
-                ui.label(RichText::new("接続中…").small().color(MUTED));
+                ui.label(RichText::new("接続中…").small().color(pal::muted()));
             }
             ui.separator();
-            ui.label(RichText::new("subject").small().color(MUTED));
+            if self.mode == Mode::Coding {
+                chip(ui, "</> Coding", pal::blue());
+                ui.label(
+                    RichText::new("プロジェクトで外部エージェントと作業")
+                        .small()
+                        .color(pal::muted()),
+                );
+            } else {
+            ui.label(RichText::new("subject").small().color(pal::muted()));
             if let Some((badge, color)) = channel_badge(&self.subject) {
                 chip(ui, badge, color);
             }
@@ -591,6 +623,7 @@ impl RemoteApp {
                         self.show_settings = true;
                     }
                 });
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -609,9 +642,12 @@ impl RemoteApp {
                     do_reconnect = true;
                 }
                 let (label, color) = match (&self.url, self.busy_since) {
-                    (None, _) => ("○ 未接続".to_owned(), MUTED),
-                    (Some(_), Some(t)) => (format!("考え中 {}s", t.elapsed().as_secs()), AMBER),
-                    (Some(_), None) => ("● オンライン".to_owned(), GREEN),
+                    (None, _) => ("○ 未接続".to_owned(), pal::muted()),
+                    (Some(_), Some(t)) if self.mode == Mode::Dialogue => {
+                        (format!("考え中 {}s", t.elapsed().as_secs()), pal::amber())
+                    }
+                    (Some(_), Some(_)) => ("● オンライン".to_owned(), pal::green()),
+                    (Some(_), None) => ("● オンライン".to_owned(), pal::green()),
                 };
                 ui.label(RichText::new(label).small().strong().color(color));
                 let pending = self.pending().len();
@@ -622,12 +658,13 @@ impl RemoteApp {
                                 RichText::new(format!("✋ 承認待ち {pending}"))
                                     .small()
                                     .strong()
-                                    .color(Color32::BLACK),
+                                    .color(pal::on_bright()),
                             )
-                            .fill(AMBER),
+                            .fill(pal::amber()),
                         )
                         .clicked()
                 {
+                    self.mode = Mode::Dialogue;
                     self.view = View::Approvals;
                 }
                 let need_dec = self.tasks.iter().filter(|t| needs_decision(t)).count();
@@ -638,12 +675,13 @@ impl RemoteApp {
                                 RichText::new(format!("⚠ 判断待ち {need_dec}"))
                                     .small()
                                     .strong()
-                                    .color(AMBER),
+                                    .color(pal::amber()),
                             )
-                            .stroke(Stroke::new(1.0, AMBER)),
+                            .stroke(Stroke::new(1.0, pal::amber())),
                         )
                         .clicked()
                 {
+                    self.mode = Mode::Dialogue;
                     self.view = View::Tasks;
                     self.task_status_filter = TaskStatusFilter::Attention;
                 }
@@ -658,17 +696,128 @@ impl RemoteApp {
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
+        // The footer is laid out first so a scrolling body never covers it.
+        egui::TopBottomPanel::bottom("remote-nav-footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(pal::bg())
+                    .inner_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 6,
+                        bottom: 0,
+                    }),
+            )
+            .show_separator_line(false)
+            .show_inside(ui, |ui| self.nav_footer(ui));
         ui.add_space(4.0);
         if self.sidebar_compact {
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("澪").strong().size(18.0).color(TEXT));
+                ui.label(RichText::new("澪").strong().size(18.0).color(pal::text()));
             });
-            ui.add_space(10.0);
+            ui.add_space(6.0);
         } else {
-            ui.label(RichText::new("KAMIMUSUHI").small().strong().color(TEXT));
-            ui.label(RichText::new("Pi / llm_master 常駐").small().color(MUTED));
-            ui.add_space(12.0);
+            ui.label(
+                RichText::new("KAMIMUSUHI")
+                    .small()
+                    .strong()
+                    .color(pal::text()),
+            );
+            ui.label(
+                RichText::new("Pi / llm_master 常駐")
+                    .small()
+                    .color(pal::muted()),
+            );
+            ui.add_space(8.0);
         }
+        self.mode_switch(ui);
+        ui.add_space(8.0);
+        match self.mode {
+            Mode::Dialogue => self.nav_dialogue(ui),
+            Mode::Coding => {
+                self.coding
+                    .sidebar(ui, self.agents.panel(), self.sidebar_compact);
+            }
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        match mode {
+            Mode::Dialogue => self.focus_chat_input = self.view == View::Chat,
+            Mode::Coding => self.coding.focus(),
+        }
+    }
+
+    /// 対話 / Coding segmented switch at the top of the sidebar.
+    fn mode_switch(&mut self, ui: &mut egui::Ui) {
+        let open_changes = CodingPanel::open_changes(self.agents.panel());
+        let coding_label = if open_changes > 0 {
+            format!("</> Coding ±{open_changes}")
+        } else {
+            "</> Coding".to_owned()
+        };
+        let coding_hint = if open_changes > 0 {
+            format!("プロジェクトで外部エージェントと作業 (⌘8) — 未反映の変更 {open_changes} 件")
+        } else {
+            "プロジェクトで外部エージェントと作業 (⌘8)".to_owned()
+        };
+        let mut next = None;
+        let mut segment = |ui: &mut egui::Ui, mode: Mode, label: &str, hint: &str| {
+            let selected = self.mode == mode;
+            let button =
+                egui::Button::new(RichText::new(label).small().strong().color(if selected {
+                    pal::text()
+                } else {
+                    pal::muted()
+                }))
+                .fill(if selected {
+                    pal::selected()
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if selected {
+                    Stroke::new(1.0, pal::selected_stroke())
+                } else {
+                    Stroke::NONE
+                })
+                .wrap_mode(egui::TextWrapMode::Extend);
+            // Two segments share a narrow sidebar: keep the label on one line.
+            let clicked = ui
+                .scope(|ui| {
+                    ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
+                    ui.add_sized([ui.available_width(), 26.0], button)
+                        .on_hover_text(hint)
+                        .clicked()
+                })
+                .inner;
+            if clicked {
+                next = Some(mode);
+            }
+        };
+        if self.sidebar_compact {
+            segment(ui, Mode::Dialogue, "▣", "澪と対話 (⌘1)");
+            segment(ui, Mode::Coding, "</>", &coding_hint);
+        } else {
+            egui::Frame::new()
+                .fill(pal::panel())
+                .stroke(Stroke::new(1.0, pal::border()))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(3.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.columns(2, |cols| {
+                        segment(&mut cols[0], Mode::Dialogue, "▣ 対話", "澪と対話 (⌘1)");
+                        segment(&mut cols[1], Mode::Coding, &coding_label, &coding_hint);
+                    });
+                });
+        }
+        if let Some(mode) = next {
+            self.set_mode(mode);
+        }
+    }
+
+    fn nav_dialogue(&mut self, ui: &mut egui::Ui) {
         let pending = self.pending().len();
         let proposals = self.pending_proposals_count();
         let running_tasks = self
@@ -682,28 +831,28 @@ impl RemoteApp {
             (
                 "☰",
                 "タスク",
-                (running_tasks > 0).then(|| (running_tasks.to_string(), BLUE)),
+                (running_tasks > 0).then(|| (running_tasks.to_string(), pal::blue())),
                 "⌘2",
                 View::Tasks,
             ),
             (
                 "⇄",
                 "外部エージェント",
-                (running_agents > 0).then(|| (running_agents.to_string(), BLUE)),
+                (running_agents > 0).then(|| (running_agents.to_string(), pal::blue())),
                 "⌘3",
                 View::Agents,
             ),
             (
                 "✋",
                 "承認",
-                (pending > 0).then(|| (pending.to_string(), AMBER)),
+                (pending > 0).then(|| (pending.to_string(), pal::amber())),
                 "⌘4",
                 View::Approvals,
             ),
             (
                 "◈",
                 "記憶・自己",
-                (proposals > 0).then(|| (proposals.to_string(), AMBER)),
+                (proposals > 0).then(|| (proposals.to_string(), pal::amber())),
                 "⌘5",
                 View::Memory,
             ),
@@ -731,7 +880,12 @@ impl RemoteApp {
             ui.separator();
             if let Some(s) = &self.status {
                 ui.add_space(8.0);
-                ui.label(RichText::new("インフラ状態").small().strong().color(MUTED));
+                ui.label(
+                    RichText::new("インフラ状態")
+                        .small()
+                        .strong()
+                        .color(pal::muted()),
+                );
                 ui.add_space(4.0);
                 health_line(ui, "Pi", true);
                 for (id, peer) in s["peers"].as_object().into_iter().flatten() {
@@ -760,47 +914,48 @@ impl RemoteApp {
                 }
             }
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            let btn_label = if self.sidebar_compact {
-                "↻"
-            } else if self.url.is_none() {
-                "↻ 再接続 (⌘R)"
-            } else {
-                "↻ 更新 (⌘R)"
-            };
-            let resp = if self.sidebar_compact {
-                ui.button("↻")
-            } else {
-                ui.add_sized([ui.available_width(), 28.0], egui::Button::new(btn_label))
-            };
-            if resp
-                .on_hover_text("更新（未接続時は再接続） (⌘R)")
-                .clicked()
-            {
-                if self.url.is_none() {
-                    self.reconnect(self.configured_url.clone());
-                } else {
-                    let _ = self.commands.send(RemoteCommand::Refresh);
-                }
-            }
-            if !self.sidebar_compact {
-                if let Some(t) = self.status_at {
-                    ui.label(
-                        RichText::new(format!("{}秒前に取得", t.elapsed().as_secs()))
-                            .small()
-                            .color(MUTED),
-                    );
-                }
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(self.url.clone().unwrap_or_default())
-                            .small()
-                            .color(MUTED),
-                    )
-                    .truncate(),
+    }
+
+    fn nav_footer(&mut self, ui: &mut egui::Ui) {
+        if !self.sidebar_compact {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(self.url.clone().unwrap_or_default())
+                        .small()
+                        .color(pal::muted()),
+                )
+                .truncate(),
+            );
+            if let Some(t) = self.status_at {
+                ui.label(
+                    RichText::new(format!("{}秒前に取得", t.elapsed().as_secs()))
+                        .small()
+                        .color(pal::muted()),
                 );
             }
-        });
+        }
+        let btn_label = if self.sidebar_compact {
+            "↻"
+        } else if self.url.is_none() {
+            "↻ 再接続 (⌘R)"
+        } else {
+            "↻ 更新 (⌘R)"
+        };
+        let resp = if self.sidebar_compact {
+            ui.button("↻")
+        } else {
+            ui.add_sized([ui.available_width(), 28.0], egui::Button::new(btn_label))
+        };
+        if resp
+            .on_hover_text("更新（未接続時は再接続） (⌘R)")
+            .clicked()
+        {
+            if self.url.is_none() {
+                self.reconnect(self.configured_url.clone());
+            } else {
+                let _ = self.commands.send(RemoteCommand::Refresh);
+            }
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -816,7 +971,22 @@ impl RemoteApp {
             .resizable(false)
             .default_width(440.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("操作・表示").strong().color(TEXT));
+                ui.label(RichText::new("操作・表示").strong().color(pal::text()));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("テーマ").small().color(pal::muted()));
+                    let current = ui.ctx().options(|o| o.theme_preference);
+                    for (preference, label) in [
+                        (egui::ThemePreference::Light, "ライト"),
+                        (egui::ThemePreference::Dark, "ダーク"),
+                        (egui::ThemePreference::System, "OS に合わせる"),
+                    ] {
+                        if ui.selectable_label(current == preference, label).clicked() {
+                            ui.ctx().set_theme(preference);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("起動時の既定はライト（--theme dark / system で変更）");
                 ui.checkbox(
                     &mut self.send_on_enter,
                     "Enter で送信（Shift+Enter / Alt+Enter で改行）",
@@ -830,7 +1000,7 @@ impl RemoteApp {
                     "左メニューをアイコンのみに折りたたむ (⌘B)",
                 );
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("UI 拡大率").small().color(MUTED));
+                    ui.label(RichText::new("UI 拡大率").small().color(pal::muted()));
                     if ui.small_button("－").clicked() {
                         next_zoom =
                             Some(((self.ui_zoom - 0.1).clamp(0.8, 1.4) * 10.0).round() / 10.0);
@@ -838,7 +1008,7 @@ impl RemoteApp {
                     ui.label(
                         RichText::new(format!("{:.0}%", self.ui_zoom * 100.0))
                             .monospace()
-                            .color(TEXT),
+                            .color(pal::text()),
                     );
                     if ui.small_button("＋").clicked() {
                         next_zoom =
@@ -849,14 +1019,14 @@ impl RemoteApp {
                     }
                 });
                 ui.separator();
-                ui.label(RichText::new("接続先・Subject").strong().color(TEXT));
+                ui.label(RichText::new("接続先・Subject").strong().color(pal::text()));
                 ui.label(
                     RichText::new(format!(
                         "現在の接続: {}",
                         self.url.as_deref().unwrap_or("未接続")
                     ))
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
                 );
                 ui.horizontal(|ui| {
                     ui.add(
@@ -889,14 +1059,16 @@ impl RemoteApp {
                 ui.label(
                     RichText::new("キーボードショートカット")
                         .strong()
-                        .color(TEXT),
+                        .color(pal::text()),
                 );
                 egui::Grid::new("shortcut-help-grid")
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         for (keys, desc) in [
-                            ("⌘/Ctrl + 1..7 / F1..F7", "画面を切り替え"),
+                            ("⌘/Ctrl + 1..7 / F1..F7", "対話モードの画面を切り替え"),
+                            ("⌘/Ctrl + 8 / F8", "Coding モード（プロジェクト）へ切り替え"),
+                            ("⌘/Ctrl + N", "Coding モードで新しいスレッド"),
                             ("⌘/Ctrl + L  /  i", "対話入力欄へ移動"),
                             ("⌘/Ctrl + K  /  /", "現在の画面の検索欄へフォーカス"),
                             ("⌘/Ctrl + B", "左メニュー折りたたみ"),
@@ -907,8 +1079,8 @@ impl RemoteApp {
                             ("↑ / ↓", "送信履歴を呼び出し（入力欄が空のとき）"),
                             ("Esc", "モーダル・詳細パネル・検索を閉じる"),
                         ] {
-                            ui.label(RichText::new(keys).small().monospace().color(BLUE));
-                            ui.label(RichText::new(desc).small().color(TEXT));
+                            ui.label(RichText::new(keys).small().monospace().color(pal::blue()));
+                            ui.label(RichText::new(desc).small().color(pal::text()));
                             ui.end_row();
                         }
                     });
@@ -951,7 +1123,7 @@ impl RemoteApp {
                 ui.label(
                     RichText::new(format!("{turn_count} ターン"))
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             } else {
                 let matched = self
@@ -962,7 +1134,7 @@ impl RemoteApp {
                 ui.label(
                     RichText::new(format!("一致 {matched} 件"))
                         .small()
-                        .color(BLUE),
+                        .color(pal::blue()),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -991,7 +1163,7 @@ impl RemoteApp {
         let mut do_reconnect = false;
         let mut do_send = false;
         egui::TopBottomPanel::bottom("remote-chat-composer")
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin {
+            .frame(egui::Frame::new().fill(pal::bg()).inner_margin(egui::Margin {
                 left: 0,
                 right: 0,
                 top: 8,
@@ -1001,13 +1173,13 @@ impl RemoteApp {
                 if let Some(error) = self.error.clone() {
                     let mut clear_err = false;
                     egui::Frame::new()
-                        .fill(Color32::from_rgb(66, 28, 37))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(145, 53, 69)))
+                        .fill(pal::danger())
+                        .stroke(Stroke::new(1.0, pal::danger_stroke()))
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(8.0)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(&error).color(Color32::from_rgb(255, 191, 196)));
+                                ui.label(RichText::new(&error).color(pal::danger_text()));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1042,8 +1214,8 @@ impl RemoteApp {
                 }
 
                 egui::Frame::new()
-                    .fill(PANEL_RAISED)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(pal::panel_raised())
+                    .stroke(Stroke::new(1.0, pal::border()))
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(8.0)
                     .show(ui, |ui| {
@@ -1142,7 +1314,7 @@ impl RemoteApp {
                                 "⌘+Enter: 送信 / Enter: 改行"
                             };
                             if ui
-                                .small_button(RichText::new(mode_label).small().color(MUTED))
+                                .small_button(RichText::new(mode_label).small().color(pal::muted()))
                                 .on_hover_text("クリックで送信キーを切り替え")
                                 .clicked()
                             {
@@ -1152,7 +1324,7 @@ impl RemoteApp {
                             ui.label(
                                 RichText::new(format!("{bytes} / {MAX_INPUT_BYTES} B"))
                                     .small()
-                                    .color(if over { RED } else { MUTED }),
+                                    .color(if over { pal::red() } else { pal::muted() }),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -1163,9 +1335,9 @@ impl RemoteApp {
                                             egui::Button::new(
                                                 RichText::new("送信  ➤")
                                                     .strong()
-                                                    .color(Color32::WHITE),
+                                                    .color(pal::on_accent()),
                                             )
-                                            .fill(BLUE),
+                                            .fill(pal::blue()),
                                         )
                                         .clicked()
                                     {
@@ -1208,14 +1380,14 @@ impl RemoteApp {
                 if self.entries.is_empty() {
                     ui.add_space(56.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("澪と話す").size(22.0).color(TEXT));
+                        ui.label(RichText::new("澪と話す").size(22.0).color(pal::text()));
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("Pi の常駐個体が記憶と連続性を持って応答します。必要に応じて参照データや MCP ツールを使います。")
-                                .color(MUTED),
+                                .color(pal::muted()),
                         );
                         ui.add_space(16.0);
-                        ui.label(RichText::new("よく使う質問を挿入:").small().color(MUTED));
+                        ui.label(RichText::new("よく使う質問を挿入:").small().color(pal::muted()));
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             for prompt in [
@@ -1225,9 +1397,9 @@ impl RemoteApp {
                             ] {
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new(prompt).small().color(TEXT))
-                                            .fill(PANEL_RAISED)
-                                            .stroke(Stroke::new(1.0, BORDER))
+                                        egui::Button::new(RichText::new(prompt).small().color(pal::text()))
+                                            .fill(pal::panel_raised())
+                                            .stroke(Stroke::new(1.0, pal::border()))
                                             .corner_radius(egui::CornerRadius::same(6)),
                                     )
                                     .on_hover_text("入力欄に挿入")
@@ -1316,7 +1488,7 @@ impl RemoteApp {
                                 t.elapsed().as_secs()
                             ))
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                         );
                     });
                 }
@@ -1339,11 +1511,11 @@ impl RemoteApp {
     }
 
     fn approvals_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("承認").color(TEXT));
+        ui.heading(RichText::new("承認").color(pal::text()));
         ui.label(
             RichText::new("個体が要求した書き換え操作です。承認するとその内容のまま実行され、Obsidian の場合は commit/push されます。")
                 .small()
-                .color(MUTED),
+                .color(pal::muted()),
         );
         ui.separator();
         let mut decisions = Vec::new();
@@ -1353,7 +1525,7 @@ impl RemoteApp {
             .show(ui, |ui| {
                 let pending = self.pending();
                 if pending.is_empty() {
-                    ui.label(RichText::new("承認待ちはありません。").color(MUTED));
+                    ui.label(RichText::new("承認待ちはありません。").color(pal::muted()));
                 }
                 for a in pending {
                     let id = a["id"].as_str().unwrap_or("").to_owned();
@@ -1367,7 +1539,7 @@ impl RemoteApp {
                     ui.add_space(10.0);
                 }
                 ui.add_space(12.0);
-                ui.label(RichText::new("最近の決定").strong().color(TEXT));
+                ui.label(RichText::new("最近の決定").strong().color(pal::text()));
                 for a in self
                     .approvals
                     .iter()
@@ -1375,23 +1547,27 @@ impl RemoteApp {
                     .take(20)
                 {
                     let (state_label, color) = match a["state"].as_str() {
-                        Some("done") => ("承認・実行済", GREEN),
-                        Some("rejected") => ("却下", MUTED),
-                        Some("failed") => ("失敗", RED),
-                        Some(other) => (other, MUTED),
-                        None => ("?", MUTED),
+                        Some("done") => ("承認・実行済", pal::green()),
+                        Some("rejected") => ("却下", pal::muted()),
+                        Some("failed") => ("失敗", pal::red()),
+                        Some(other) => (other, pal::muted()),
+                        None => ("?", pal::muted()),
                     };
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(state_label).small().strong().color(color));
-                        ui.label(RichText::new(approval_title(a)).small().color(TEXT));
+                        ui.label(RichText::new(approval_title(a)).small().color(pal::text()));
                         ui.label(
                             RichText::new(fmt_ts_compact(a["decided"].as_str().unwrap_or("")))
                                 .small()
-                                .color(MUTED),
+                                .color(pal::muted()),
                         );
                     });
                     if let Some(err) = a["result"].get("error") {
-                        ui.label(RichText::new(format!("   error: {err}")).small().color(RED));
+                        ui.label(
+                            RichText::new(format!("   error: {err}"))
+                                .small()
+                                .color(pal::red()),
+                        );
                     }
                     if let Some(hook) = a["result"].get("after_approved") {
                         let line = hook["stdout"]
@@ -1408,7 +1584,7 @@ impl RemoteApp {
                         ui.label(
                             RichText::new(format!("   after_approved: {line}"))
                                 .small()
-                                .color(MUTED),
+                                .color(pal::muted()),
                         );
                     }
                 }
@@ -1423,14 +1599,14 @@ impl RemoteApp {
 
     fn memory_view(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("記憶・自己改善").color(TEXT));
+            ui.heading(RichText::new("記憶・自己改善").color(pal::text()));
             if let Some(mem) = &self.memory
                 && let Some(ttl) = mem["cached_for_secs"].as_u64()
             {
                 ui.label(
                     RichText::new(format!("キャッシュ {ttl}s · subject: {}", self.subject))
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1444,7 +1620,7 @@ impl RemoteApp {
                 "個体のエピソード記憶・関係性記憶、C0自己モデル、未承認の改善提案、自己ノート、および自律思考 (Cognition) の状態を表示します。",
             )
             .small()
-            .color(MUTED),
+            .color(pal::muted()),
         );
         ui.separator();
 
@@ -1498,7 +1674,7 @@ impl RemoteApp {
                             })
                             .map(short_str)
                             .unwrap_or_else(|| "読み込み中".to_owned()),
-                        BLUE,
+                        pal::blue(),
                     );
                     kpi_tile(
                         ui,
@@ -1508,7 +1684,7 @@ impl RemoteApp {
                             _ => "—".to_owned(),
                         },
                         "active / total",
-                        GREEN,
+                        pal::green(),
                     );
                     kpi_tile(
                         ui,
@@ -1518,7 +1694,7 @@ impl RemoteApp {
                             _ => "—".to_owned(),
                         },
                         "active / total",
-                        VIOLET,
+                        pal::violet(),
                     );
                     kpi_tile(
                         ui,
@@ -1529,7 +1705,7 @@ impl RemoteApp {
                             "—".to_owned()
                         },
                         "entries",
-                        TEXT,
+                        pal::text(),
                     );
                     kpi_tile(
                         ui,
@@ -1540,7 +1716,11 @@ impl RemoteApp {
                             "—".to_owned()
                         },
                         "pending",
-                        if proposals_n > 0 { AMBER } else { MUTED },
+                        if proposals_n > 0 {
+                            pal::amber()
+                        } else {
+                            pal::muted()
+                        },
                     );
                     kpi_tile(
                         ui,
@@ -1551,7 +1731,7 @@ impl RemoteApp {
                             "—".to_owned()
                         },
                         "recent scratch",
-                        BLUE,
+                        pal::blue(),
                     );
                 });
                 ui.add_space(8.0);
@@ -1560,27 +1740,27 @@ impl RemoteApp {
                     card(ui, "自律思考 (Idle / API Cognition)", |ui| {
                         let st = cog["state"].as_str().unwrap_or("disabled");
                         let color = match st {
-                            "completed" | "idle" => GREEN,
-                            "busy" => AMBER,
-                            "failed" => RED,
-                            _ => MUTED,
+                            "completed" | "idle" => pal::green(),
+                            "busy" => pal::amber(),
+                            "failed" => pal::red(),
+                            _ => pal::muted(),
                         };
                         ui.horizontal_wrapped(|ui| {
                             chip(ui, st, color);
                             if let Some(subj) = cog["subject"].as_str().filter(|x| !x.is_empty()) {
-                                chip(ui, &format!("subject: {subj}"), BLUE);
+                                chip(ui, &format!("subject: {subj}"), pal::blue());
                             }
                             if let Some(ms) = cog["latency_ms"].as_u64() {
-                                chip(ui, &format!("{ms} ms"), MUTED);
+                                chip(ui, &format!("{ms} ms"), pal::muted());
                             }
                             if let Some(reason) = cog["reason"].as_str().filter(|x| !x.is_empty()) {
-                                ui.label(RichText::new(reason).small().color(TEXT));
+                                ui.label(RichText::new(reason).small().color(pal::text()));
                             }
                             if let Some(at) = cog["last_run"].as_str().filter(|x| !x.is_empty()) {
                                 ui.label(
                                     RichText::new(format!("最終実行 {}", fmt_ts(at)))
                                         .small()
-                                        .color(MUTED),
+                                        .color(pal::muted()),
                                 );
                             }
                         });
@@ -1591,7 +1771,11 @@ impl RemoteApp {
                 let Some(mem) = &mem else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("記憶レポートを取得中…").small().color(MUTED));
+                        ui.label(
+                            RichText::new("記憶レポートを取得中…")
+                                .small()
+                                .color(pal::muted()),
+                        );
                     });
                     return;
                 };
@@ -1666,8 +1850,8 @@ impl RemoteApp {
                                 }
                                 shown += 1;
                                 egui::Frame::new()
-                                    .fill(PANEL_RAISED)
-                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .fill(pal::panel_raised())
+                                    .stroke(Stroke::new(1.0, pal::border()))
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(8.0)
                                     .show(ui, |ui| {
@@ -1677,12 +1861,12 @@ impl RemoteApp {
                                                 ui,
                                                 dom_name,
                                                 if *dom_name == "episodic" {
-                                                    GREEN
+                                                    pal::green()
                                                 } else {
-                                                    VIOLET
+                                                    pal::violet()
                                                 },
                                             );
-                                            chip(ui, subj_key, BLUE);
+                                            chip(ui, subj_key, pal::blue());
                                             if let Some((ch, c)) = channel_badge(subj_key) {
                                                 chip(ui, ch, c);
                                             }
@@ -1690,19 +1874,21 @@ impl RemoteApp {
                                                 ui.label(
                                                     RichText::new(format!("×{u}"))
                                                         .small()
-                                                        .color(MUTED),
+                                                        .color(pal::muted()),
                                                 );
                                             }
                                             if let Some(at) = r["created_at"].as_str() {
                                                 ui.label(
-                                                    RichText::new(fmt_ts(at)).small().color(MUTED),
+                                                    RichText::new(fmt_ts(at))
+                                                        .small()
+                                                        .color(pal::muted()),
                                                 );
                                             }
                                         });
                                         ui.add_space(4.0);
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(&body).small().color(TEXT),
+                                                RichText::new(&body).small().color(pal::text()),
                                             )
                                             .wrap()
                                             .selectable(true),
@@ -1714,7 +1900,7 @@ impl RemoteApp {
                                             ui.horizontal_wrapped(|ui| {
                                                 for t in tags {
                                                     if let Some(ts) = t.as_str() {
-                                                        chip(ui, ts, MUTED);
+                                                        chip(ui, ts, pal::muted());
                                                     }
                                                 }
                                             });
@@ -1726,7 +1912,7 @@ impl RemoteApp {
                                 ui.label(
                                     RichText::new("一致する記憶レコードはありません。")
                                         .small()
-                                        .color(MUTED),
+                                        .color(pal::muted()),
                                 );
                             }
                         });
@@ -1742,30 +1928,34 @@ impl RemoteApp {
                                 ui.label(
                                     RichText::new("保留中の改善提案はありません。")
                                         .small()
-                                        .color(MUTED),
+                                        .color(pal::muted()),
                                 );
                             } else {
                                 for p in pending {
                                     egui::Frame::new()
-                                        .fill(PANEL_RAISED)
-                                        .stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.7)))
+                                        .fill(pal::panel_raised())
+                                        .stroke(Stroke::new(1.0, pal::amber().gamma_multiply(0.7)))
                                         .corner_radius(egui::CornerRadius::same(8))
                                         .inner_margin(8.0)
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal_wrapped(|ui| {
-                                                chip(ui, p["kind"].as_str().unwrap_or("?"), AMBER);
+                                                chip(
+                                                    ui,
+                                                    p["kind"].as_str().unwrap_or("?"),
+                                                    pal::amber(),
+                                                );
                                                 chip(
                                                     ui,
                                                     p["status"].as_str().unwrap_or("?"),
-                                                    MUTED,
+                                                    pal::muted(),
                                                 );
                                                 if let Some(pid) = p["proposal_id"].as_str() {
                                                     ui.label(
                                                         RichText::new(pid)
                                                             .small()
                                                             .monospace()
-                                                            .color(MUTED),
+                                                            .color(pal::muted()),
                                                     );
                                                 }
                                             });
@@ -1782,7 +1972,7 @@ impl RemoteApp {
                                                         p["proposed_value"]
                                                     ))
                                                     .small()
-                                                    .color(TEXT),
+                                                    .color(pal::text()),
                                                 )
                                                 .wrap()
                                                 .selectable(true),
@@ -1794,7 +1984,7 @@ impl RemoteApp {
                                                 ui.label(
                                                     RichText::new(format!("期待効果: {eff}"))
                                                         .small()
-                                                        .color(MUTED),
+                                                        .color(pal::muted()),
                                                 );
                                             }
                                         });
@@ -1812,13 +2002,13 @@ impl RemoteApp {
                                 ui.label(
                                     RichText::new("self_notes はまだありません。")
                                         .small()
-                                        .color(MUTED),
+                                        .color(pal::muted()),
                                 );
                             } else {
                                 for n in notes.iter().rev() {
                                     egui::Frame::new()
-                                        .fill(PANEL_RAISED)
-                                        .stroke(Stroke::new(1.0, BORDER))
+                                        .fill(pal::panel_raised())
+                                        .stroke(Stroke::new(1.0, pal::border()))
                                         .corner_radius(egui::CornerRadius::same(8))
                                         .inner_margin(8.0)
                                         .show(ui, |ui| {
@@ -1827,7 +2017,7 @@ impl RemoteApp {
                                                 chip(
                                                     ui,
                                                     n["kind"].as_str().unwrap_or("note"),
-                                                    BLUE,
+                                                    pal::blue(),
                                                 );
                                                 let nid = n["note_id"]
                                                     .as_str()
@@ -1842,13 +2032,13 @@ impl RemoteApp {
                                                     RichText::new(nid)
                                                         .small()
                                                         .monospace()
-                                                        .color(MUTED),
+                                                        .color(pal::muted()),
                                                 );
                                                 if let Some(at) = n["created_at"].as_str() {
                                                     ui.label(
                                                         RichText::new(fmt_ts(at))
                                                             .small()
-                                                            .color(MUTED),
+                                                            .color(pal::muted()),
                                                     );
                                                 }
                                             });
@@ -1857,7 +2047,7 @@ impl RemoteApp {
                                                 egui::Label::new(
                                                     RichText::new(n["text"].as_str().unwrap_or(""))
                                                         .small()
-                                                        .color(TEXT),
+                                                        .color(pal::text()),
                                                 )
                                                 .wrap()
                                                 .selectable(true),
@@ -1874,7 +2064,7 @@ impl RemoteApp {
                                                 ui.label(
                                                     RichText::new(format!("refs: {joined}"))
                                                         .small()
-                                                        .color(MUTED),
+                                                        .color(pal::muted()),
                                                 );
                                             }
                                         });
@@ -1909,7 +2099,7 @@ impl RemoteApp {
                                         proj["excluded_count"]
                                     ))
                                     .small()
-                                    .color(MUTED),
+                                    .color(pal::muted()),
                                 );
                             }
                             ui.add_space(4.0);
@@ -1922,7 +2112,7 @@ impl RemoteApp {
                                     egui::CollapsingHeader::new(
                                         RichText::new(format!("{field} ({})", arr.len()))
                                             .small()
-                                            .color(TEXT),
+                                            .color(pal::text()),
                                     )
                                     .id_salt(("self-field", field))
                                     .show(ui, |ui| {
@@ -1942,7 +2132,7 @@ impl RemoteApp {
                                                         e["value"]
                                                     ))
                                                     .small()
-                                                    .color(MUTED),
+                                                    .color(pal::muted()),
                                                 )
                                                 .wrap()
                                                 .selectable(true),
@@ -1960,12 +2150,12 @@ impl RemoteApp {
     fn status_view(&mut self, ui: &mut egui::Ui) {
         let mut copied_report = false;
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("状態").color(TEXT));
+            ui.heading(RichText::new("状態").color(pal::text()));
             if let Some(t) = self.status_at {
                 ui.label(
                     RichText::new(format!("{}秒前に更新", t.elapsed().as_secs()))
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             }
             if let Some(s) = &self.status {
@@ -2013,7 +2203,7 @@ impl RemoteApp {
                                 .as_str()
                                 .unwrap_or(n["mode"].as_str().unwrap_or("?"))
                         ),
-                        if ns["status"] == "busy" { AMBER } else { GREEN },
+                        if ns["status"] == "busy" { pal::amber() } else { pal::green() },
                     );
                     kpi_tile(
                         ui,
@@ -2021,9 +2211,9 @@ impl RemoteApp {
                         r["active_primary"].as_str().unwrap_or("なし"),
                         &format!("総リクエスト {}", r["requests"]),
                         if r["active_primary"].is_null() {
-                            RED
+                            pal::red()
                         } else {
-                            BLUE
+                            pal::blue()
                         },
                     );
                     let day_usd = cg["daily_usd"]
@@ -2040,7 +2230,7 @@ impl RemoteApp {
                             "今月 {month_usd} · session {}",
                             fmt_opt_usd(&cg["session_usd"])
                         ),
-                        AMBER,
+                        pal::amber(),
                     );
                     let rss = proc_m["rss_bytes"]
                         .as_u64()
@@ -2053,7 +2243,7 @@ impl RemoteApp {
                         "PROCESS / HOSTS",
                         &rss,
                         &format!("CPU {cpu} · hosts {}", n["dialogue_hosts"]),
-                        VIOLET,
+                        pal::violet(),
                     );
                     let cog_st = cog["state"].as_str().unwrap_or("disabled");
                     kpi_tile(
@@ -2062,10 +2252,10 @@ impl RemoteApp {
                         cog_st,
                         cog["subject"].as_str().unwrap_or("—"),
                         match cog_st {
-                            "completed" | "idle" => GREEN,
-                            "busy" => AMBER,
-                            "failed" => RED,
-                            _ => MUTED,
+                            "completed" | "idle" => pal::green(),
+                            "busy" => pal::amber(),
+                            "failed" => pal::red(),
+                            _ => pal::muted(),
                         },
                     );
                 });
@@ -2094,7 +2284,7 @@ impl RemoteApp {
                             ui.label(
                                 RichText::new(format!("稼働目標: {goal}"))
                                     .small()
-                                    .color(BLUE),
+                                    .color(pal::blue()),
                             );
                         }
                         if let Some(sess) = ns["active_sessions"]
@@ -2105,7 +2295,7 @@ impl RemoteApp {
                             ui.label(
                                 RichText::new(format!("実行中セッション: {}", list.join(", ")))
                                     .small()
-                                    .color(AMBER),
+                                    .color(pal::amber()),
                             );
                         }
                         for (id, p) in s["peers"].as_object().into_iter().flatten() {
@@ -2161,7 +2351,7 @@ impl RemoteApp {
                                 "Primary: {}  (order: {order})",
                                 r["active_primary"].as_str().unwrap_or("なし")
                             ))
-                            .color(TEXT),
+                            .color(pal::text()),
                         );
                         ui.label(
                             RichText::new(format!(
@@ -2173,7 +2363,7 @@ impl RemoteApp {
                                 cg["unpriced_requests"],
                             ))
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                         );
                         ui.add_space(4.0);
                         for (name, t) in r["tiers"].as_object().into_iter().flatten() {
@@ -2209,7 +2399,7 @@ impl RemoteApp {
                                     last["latency_ms"],
                                 ))
                                 .small()
-                                .color(MUTED),
+                                .color(pal::muted()),
                             );
                         }
                     });
@@ -2217,7 +2407,7 @@ impl RemoteApp {
                     card(ui, "Light / Heavy 委譲 (Delegations)", |ui| {
                         let del = &s["delegations"];
                         if !del["enabled"].as_bool().unwrap_or(false) {
-                            ui.label(RichText::new("無効").small().color(MUTED));
+                            ui.label(RichText::new("無効").small().color(pal::muted()));
                         } else {
                             ui.label(
                                 RichText::new(format!(
@@ -2230,10 +2420,10 @@ impl RemoteApp {
                                     del["last_latency_ms"],
                                 ))
                                 .small()
-                                .color(TEXT),
+                                .color(pal::text()),
                             );
                             if let Some(err) = del["last_error"].as_str().filter(|e| !e.is_empty()) {
-                                ui.label(RichText::new(format!("last_error: {err}")).small().color(RED));
+                                ui.label(RichText::new(format!("last_error: {err}")).small().color(pal::red()));
                             }
                             for item in del["recent"].as_array().into_iter().flatten().take(5) {
                                 let st = item["state"].as_str().unwrap_or("?");
@@ -2296,7 +2486,7 @@ impl RemoteApp {
                                     tot["escalated_now"],
                                 ))
                                 .small()
-                                .color(TEXT),
+                                .color(pal::text()),
                             );
                             for esc in cm["escalated"].as_array().into_iter().flatten() {
                                 ui.label(
@@ -2309,11 +2499,11 @@ impl RemoteApp {
                                             .unwrap_or("")
                                     ))
                                     .small()
-                                    .color(AMBER),
+                                    .color(pal::amber()),
                                 );
                             }
                         } else {
-                            ui.label(RichText::new("Commitments: 無効").small().color(MUTED));
+                            ui.label(RichText::new("Commitments: 無効").small().color(pal::muted()));
                         }
                         ui.add_space(4.0);
                         let ic = &s["intercom"];
@@ -2326,10 +2516,10 @@ impl RemoteApp {
                                     ic["inbound_queued"], ob["queued"], ob["dead"]
                                 ))
                                 .small()
-                                .color(TEXT),
+                                .color(pal::text()),
                             );
                         } else {
-                            ui.label(RichText::new("Intercom: 無効").small().color(MUTED));
+                            ui.label(RichText::new("Intercom: 無効").small().color(pal::muted()));
                         }
                     });
                     ui.add_space(8.0);
@@ -2415,11 +2605,11 @@ impl RemoteApp {
     }
 
     fn tools_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("ツール").color(TEXT));
+        ui.heading(RichText::new("ツール").color(pal::text()));
         ui.label(
             RichText::new("個体が使える参照ライブラリと MCP サーバー（Pi と llm_master の合計）")
                 .small()
-                .color(MUTED),
+                .color(pal::muted()),
         );
         ui.separator();
         let Some(tools) = self.tools.clone() else {
@@ -2439,12 +2629,12 @@ impl RemoteApp {
                                 l["node"].as_str().unwrap_or("?")
                             ))
                             .strong()
-                            .color(TEXT),
+                            .color(pal::text()),
                         );
                         ui.label(
                             RichText::new(l["description"].as_str().unwrap_or(""))
                                 .small()
-                                .color(MUTED),
+                                .color(pal::muted()),
                         );
                     }
                 });
@@ -2491,7 +2681,7 @@ impl RemoteApp {
                             all_tools.len()
                         ))
                         .strong()
-                        .color(TEXT),
+                        .color(pal::text()),
                     );
                     let search_resp = ui.add(
                         egui::TextEdit::singleline(&mut self.tool_filter)
@@ -2513,17 +2703,17 @@ impl RemoteApp {
                     let gated = desc.contains("要承認");
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(name).monospace().color(if gated {
-                            AMBER
+                            pal::amber()
                         } else {
-                            VIOLET
+                            pal::violet()
                         }));
                         if gated {
-                            chip(ui, "要承認", AMBER);
+                            chip(ui, "要承認", pal::amber());
                         }
                         ui.label(
                             RichText::new(desc.chars().take(160).collect::<String>())
                                 .small()
-                                .color(MUTED),
+                                .color(pal::muted()),
                         );
                     });
                 }
@@ -2533,6 +2723,7 @@ impl RemoteApp {
 
 impl App for RemoteApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
+        pal::sync(ctx);
         self.poll(ctx);
         if let Some(msg) = handle_zoom_shortcuts(ctx, &mut self.ui_zoom) {
             self.toast = Some(Toast::info(msg));
@@ -2541,24 +2732,31 @@ impl App for RemoteApp {
         let mut trigger_refresh = false;
         ctx.input(|i| {
             let cmd = i.modifiers.ctrl || i.modifiers.command;
-            if (cmd && i.key_pressed(egui::Key::Num1)) || i.key_pressed(egui::Key::F1) {
-                self.view = View::Chat;
-                self.focus_chat_input = true;
-            } else if (cmd && i.key_pressed(egui::Key::Num2)) || i.key_pressed(egui::Key::F2) {
-                self.view = View::Tasks;
-            } else if (cmd && i.key_pressed(egui::Key::Num3)) || i.key_pressed(egui::Key::F3) {
-                self.view = View::Agents;
-            } else if (cmd && i.key_pressed(egui::Key::Num4)) || i.key_pressed(egui::Key::F4) {
-                self.view = View::Approvals;
-            } else if (cmd && i.key_pressed(egui::Key::Num5)) || i.key_pressed(egui::Key::F5) {
-                self.view = View::Memory;
-            } else if (cmd && i.key_pressed(egui::Key::Num6)) || i.key_pressed(egui::Key::F6) {
-                self.view = View::Status;
-            } else if (cmd && i.key_pressed(egui::Key::Num7)) || i.key_pressed(egui::Key::F7) {
-                self.view = View::Tools;
+            let dialogue_view = [
+                (egui::Key::Num1, egui::Key::F1, View::Chat),
+                (egui::Key::Num2, egui::Key::F2, View::Tasks),
+                (egui::Key::Num3, egui::Key::F3, View::Agents),
+                (egui::Key::Num4, egui::Key::F4, View::Approvals),
+                (egui::Key::Num5, egui::Key::F5, View::Memory),
+                (egui::Key::Num6, egui::Key::F6, View::Status),
+                (egui::Key::Num7, egui::Key::F7, View::Tools),
+            ]
+            .into_iter()
+            .find(|(num, f, _)| (cmd && i.key_pressed(*num)) || i.key_pressed(*f))
+            .map(|(_, _, view)| view);
+            if let Some(view) = dialogue_view {
+                self.mode = Mode::Dialogue;
+                self.view = view;
+                self.focus_chat_input = view == View::Chat;
+            } else if (cmd && i.key_pressed(egui::Key::Num8)) || i.key_pressed(egui::Key::F8) {
+                self.mode = Mode::Coding;
+                self.coding.focus();
+            } else if cmd && i.key_pressed(egui::Key::N) && self.mode == Mode::Coding {
+                self.coding.new_thread(None);
             } else if cmd && i.key_pressed(egui::Key::K) {
                 self.focus_search = true;
             } else if cmd && i.key_pressed(egui::Key::L) {
+                self.mode = Mode::Dialogue;
                 self.view = View::Chat;
                 self.focus_chat_input = true;
             } else if cmd && i.key_pressed(egui::Key::B) {
@@ -2576,6 +2774,8 @@ impl App for RemoteApp {
             } else if i.key_pressed(egui::Key::Escape) {
                 if self.show_settings {
                     self.show_settings = false;
+                } else if self.mode == Mode::Coding {
+                    self.coding.dismiss();
                 } else if self.view == View::Tasks && self.selected_task.is_some() {
                     self.selected_task = None;
                 } else if self.view == View::Agents && self.agents.has_selection() {
@@ -2602,8 +2802,12 @@ impl App for RemoteApp {
                 } else if i.key_pressed(egui::Key::Slash) && !cmd {
                     self.focus_search = true;
                 } else if i.key_pressed(egui::Key::I) && !cmd {
-                    self.view = View::Chat;
-                    self.focus_chat_input = true;
+                    if self.mode == Mode::Coding {
+                        self.coding.focus();
+                    } else {
+                        self.view = View::Chat;
+                        self.focus_chat_input = true;
+                    }
                 }
             }
         });
@@ -2616,20 +2820,38 @@ impl App for RemoteApp {
             }
         }
         egui::TopBottomPanel::top("remote-top")
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(10.0))
+            .frame(egui::Frame::new().fill(pal::panel()).inner_margin(10.0))
             .show(ctx, |ui| self.top_bar(ui));
         egui::SidePanel::left("remote-nav")
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(pal::bg())
                     .inner_margin(if self.sidebar_compact { 6.0 } else { 10.0 }),
             )
             .resizable(false)
-            .exact_width(if self.sidebar_compact { 56.0 } else { 226.0 })
+            .exact_width(match (self.sidebar_compact, self.mode) {
+                (true, _) => 56.0,
+                (false, Mode::Dialogue) => 226.0,
+                (false, Mode::Coding) => 268.0,
+            })
             .show(ctx, |ui| self.nav(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(16.0))
+            .frame(egui::Frame::new().fill(pal::bg()).inner_margin(16.0))
             .show(ctx, |ui| match self.view {
+                _ if self.mode == Mode::Coding => {
+                    let connected = self.url.is_some();
+                    if let Some(msg) = self.coding.show(
+                        ui,
+                        ctx,
+                        self.agents.panel(),
+                        self.agents.absent(),
+                        &self.commands,
+                        connected,
+                        self.send_on_enter,
+                    ) {
+                        self.toast = Some(Toast::info(msg));
+                    }
+                }
                 View::Chat => self.chat(ui, ctx),
                 View::Tasks => self.tasks_view(ui),
                 View::Agents => {
@@ -2658,11 +2880,11 @@ impl Drop for RemoteApp {
 
 fn channel_badge(subject: &str) -> Option<(&'static str, Color32)> {
     if matches!(subject, "*" | "all") {
-        Some(("横断", VIOLET))
+        Some(("横断", pal::violet()))
     } else if subject.starts_with("slack-") {
-        Some(("Slack", Color32::from_rgb(74, 185, 232)))
+        Some(("Slack", pal::teal()))
     } else if subject.starts_with("discord-") {
-        Some(("Discord", Color32::from_rgb(120, 140, 245)))
+        Some(("Discord", pal::indigo()))
     } else {
         None
     }
@@ -2742,36 +2964,36 @@ fn fmt_opt_usd(v: &Value) -> String {
 
 fn kpi_tile(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: Color32) {
     egui::Frame::new()
-        .fill(PANEL_RAISED)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal::panel_raised())
+        .stroke(Stroke::new(1.0, pal::border()))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_min_width(136.0);
-                ui.label(RichText::new(label).small().color(MUTED));
+                ui.label(RichText::new(label).small().color(pal::muted()));
                 ui.label(RichText::new(value).strong().size(18.0).color(color));
-                ui.label(RichText::new(note).small().color(MUTED));
+                ui.label(RichText::new(note).small().color(pal::muted()));
             });
         });
 }
 
 fn health_line(ui: &mut egui::Ui, label: &str, ok: bool) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("●").color(if ok { GREEN } else { RED }));
+        ui.label(RichText::new("●").color(if ok { pal::green() } else { pal::red() }));
         ui.label(
             RichText::new(label)
                 .small()
-                .color(if ok { TEXT } else { RED }),
+                .color(if ok { pal::text() } else { pal::red() }),
         );
     });
 }
 
 fn node_row(ui: &mut egui::Ui, name: &str, ok: bool, detail: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("●").color(if ok { GREEN } else { RED }));
-        ui.label(RichText::new(name).strong().color(TEXT));
-        ui.add(egui::Label::new(RichText::new(detail).small().color(MUTED)).wrap());
+        ui.label(RichText::new("●").color(if ok { pal::green() } else { pal::red() }));
+        ui.label(RichText::new(name).strong().color(pal::text()));
+        ui.add(egui::Label::new(RichText::new(detail).small().color(pal::muted())).wrap());
     });
 }
 
@@ -2821,12 +3043,9 @@ fn bubble(
 ) -> Option<String> {
     let mut copied = None;
     let (fill, stroke) = if user {
-        (
-            Color32::from_rgb(22, 66, 126),
-            Color32::from_rgb(45, 121, 222),
-        )
+        (pal::bubble(), pal::bubble_stroke())
     } else {
-        (PANEL_RAISED, BORDER)
+        (pal::panel_raised(), pal::border())
     };
     ui.with_layout(
         if user {
@@ -2851,24 +3070,28 @@ fn bubble(
                                     .small()
                                     .strong()
                                     .color(if user {
-                                        Color32::from_rgb(183, 218, 255)
+                                        pal::bubble_label()
                                     } else {
-                                        Color32::from_rgb(133, 219, 184)
+                                        pal::reply_label()
                                     }),
                             );
                             if let Some(subj) = subject.filter(|s| !s.is_empty()) {
                                 if let Some((ch, color)) = channel_badge(subj) {
                                     chip(ui, ch, color);
                                 } else {
-                                    ui.label(RichText::new(subj).small().color(MUTED));
+                                    ui.label(RichText::new(subj).small().color(pal::muted()));
                                 }
                             }
                             if let Some(ts) = at.or_else(|| meta.and_then(|m| m["ts"].as_str())) {
-                                ui.label(RichText::new(fmt_ts_compact(ts)).small().color(MUTED))
-                                    .on_hover_text(fmt_ts(ts));
+                                ui.label(
+                                    RichText::new(fmt_ts_compact(ts))
+                                        .small()
+                                        .color(pal::muted()),
+                                )
+                                .on_hover_text(fmt_ts(ts));
                             }
                             if ui
-                                .small_button(RichText::new("📋").small().color(MUTED))
+                                .small_button(RichText::new("📋").small().color(pal::muted()))
                                 .on_hover_text("本文をコピー")
                                 .clicked()
                             {
@@ -2879,7 +3102,7 @@ fn bubble(
                         ui.add_space(4.0);
                         if user {
                             ui.add(
-                                egui::Label::new(RichText::new(text).color(TEXT))
+                                egui::Label::new(RichText::new(text).color(pal::text()))
                                     .wrap()
                                     .selectable(true),
                             );
@@ -2911,9 +3134,9 @@ fn bubble(
                                                     ui,
                                                     &target,
                                                     if route["tier"].as_str() == Some("hai") {
-                                                        AMBER
+                                                        pal::amber()
                                                     } else {
-                                                        GREEN
+                                                        pal::green()
                                                     },
                                                 );
                                             }
@@ -2921,28 +3144,36 @@ fn bubble(
                                                 kamimusuhi_resident::status::route_cost_label(route)
                                             {
                                                 let color = match route["billing"].as_str() {
-                                                    Some("metered") => AMBER,
-                                                    _ => GREEN,
+                                                    Some("metered") => pal::amber(),
+                                                    _ => pal::green(),
                                                 };
                                                 chip(ui, &cost, color);
                                             }
                                             if let Some(cached) =
                                                 route["cached_tokens"].as_u64().filter(|c| *c > 0)
                                             {
-                                                chip(ui, &format!("cache {cached}"), MUTED);
+                                                chip(ui, &format!("cache {cached}"), pal::muted());
                                             }
                                         } else if let Some(tier) = tier {
                                             chip(
                                                 ui,
                                                 &format!("via {tier}"),
-                                                if tier == "hai" { AMBER } else { GREEN },
+                                                if tier == "hai" {
+                                                    pal::amber()
+                                                } else {
+                                                    pal::green()
+                                                },
                                             );
                                         }
                                         if let Some(ms) = latency {
-                                            chip(ui, &format!("{:.1}s", ms as f64 / 1000.0), MUTED);
+                                            chip(
+                                                ui,
+                                                &format!("{:.1}s", ms as f64 / 1000.0),
+                                                pal::muted(),
+                                            );
                                         }
                                         if lookups > 0 {
-                                            chip(ui, &format!("参照 {lookups}"), BLUE);
+                                            chip(ui, &format!("参照 {lookups}"), pal::blue());
                                         }
                                         let mut counts: Vec<(String, usize, bool)> = Vec::new();
                                         for t in &tools {
@@ -2967,7 +3198,11 @@ fn bubble(
                                             } else {
                                                 format!("🔧 {name}")
                                             };
-                                            chip(ui, &label, if ok { VIOLET } else { RED });
+                                            chip(
+                                                ui,
+                                                &label,
+                                                if ok { pal::violet() } else { pal::red() },
+                                            );
                                         }
                                     });
                                     if !tools.is_empty() {
@@ -2978,7 +3213,7 @@ fn bubble(
                                                 tools.len()
                                             ))
                                             .small()
-                                            .color(MUTED),
+                                            .color(pal::muted()),
                                         )
                                         .id_salt(("tool-details", idx))
                                         .show(ui, |ui| {
@@ -3008,7 +3243,11 @@ fn bubble(
                                                     ))
                                                     .small()
                                                     .monospace()
-                                                    .color(if ok { TEXT } else { RED }),
+                                                    .color(if ok {
+                                                        pal::text()
+                                                    } else {
+                                                        pal::red()
+                                                    }),
                                                 );
                                             }
                                         });
@@ -3027,7 +3266,7 @@ fn bubble(
                                         }
                                     );
                                     egui::CollapsingHeader::new(
-                                        RichText::new(summary).small().color(MUTED),
+                                        RichText::new(summary).small().color(pal::muted()),
                                     )
                                     .id_salt(("meta-compact", idx))
                                     .show(ui, render_meta);
@@ -3101,18 +3340,18 @@ fn background_strip(ui: &mut egui::Ui, background: &Background) -> Option<(Strin
         match background {
             Background::Started(tasks) => {
                 for task in tasks {
-                    chip(ui, &format!("▶ 裏で実行中 {task}"), GREEN);
+                    chip(ui, &format!("▶ 裏で実行中 {task}"), pal::green());
                 }
                 ui.label(
                     RichText::new("進捗は「外部エージェント」で確認できます")
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             }
             Background::Unstarted { id } => {
-                chip(ui, "⚠ 引き受けたが未着手（タスク未作成）", AMBER);
+                chip(ui, "⚠ 引き受けたが未着手（タスク未作成）", pal::amber());
                 if ui
-                    .small_button(RichText::new("▶ タスクとして開始").color(GREEN))
+                    .small_button(RichText::new("▶ タスクとして開始").color(pal::green()))
                     .on_hover_text("この依頼を外部エージェントに委譲し、裏で実行します")
                     .clicked()
                 {
@@ -3122,8 +3361,8 @@ fn background_strip(ui: &mut egui::Ui, background: &Background) -> Option<(Strin
                     action = Some((id.clone(), false));
                 }
             }
-            Background::Delegated(task) => chip(ui, &format!("▶ 委譲済み {task}"), GREEN),
-            Background::Cancelled => chip(ui, "✕ 未着手のまま取り消し", MUTED),
+            Background::Delegated(task) => chip(ui, &format!("▶ 委譲済み {task}"), pal::green()),
+            Background::Cancelled => chip(ui, "✕ 未着手のまま取り消し", pal::muted()),
         }
     });
     action
@@ -3201,13 +3440,13 @@ fn commitment_card(ui: &mut egui::Ui, task: &Value) -> Option<(String, bool)> {
                     ui.label(
                         RichText::new(format!("{label}: {}", clip_line(text, 200)))
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                     );
                 }
             }
             ui.horizontal_wrapped(|ui| {
             if ui
-                .button(RichText::new("▶ タスクとして開始").color(GREEN))
+                .button(RichText::new("▶ タスクとして開始").color(pal::green()))
                 .on_hover_text("外部エージェントに委譲して裏で実行します（依頼文に実行者名があればそれを使います）")
                 .clicked()
             {
@@ -3282,19 +3521,19 @@ fn approval_card(ui: &mut egui::Ui, a: &Value, deciding: bool, compact: bool) ->
         toast: None,
     };
     egui::Frame::new()
-        .fill(Color32::from_rgb(40, 34, 18))
-        .stroke(Stroke::new(1.0, AMBER))
+        .fill(pal::caution())
+        .stroke(Stroke::new(1.0, pal::amber()))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(820.0));
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("✋ 承認待ち").strong().color(AMBER));
-                ui.label(RichText::new(approval_title(a)).strong().color(TEXT));
+                ui.label(RichText::new("✋ 承認待ち").strong().color(pal::amber()));
+                ui.label(RichText::new(approval_title(a)).strong().color(pal::text()));
                 ui.label(
                     RichText::new(fmt_ts_compact(a["created"].as_str().unwrap_or("")))
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             });
             let args = &a["arguments"];
@@ -3306,30 +3545,32 @@ fn approval_card(ui: &mut egui::Ui, a: &Value, deciding: bool, compact: bool) ->
                     .id_salt(("approval-content", a["id"].as_str().unwrap_or("")))
                     .max_height(if compact { 120.0 } else { 260.0 })
                     .show(ui, |ui| {
-                        ui.label(RichText::new(content).monospace().color(TEXT));
+                        ui.label(RichText::new(content).monospace().color(pal::text()));
                     });
             }
-            egui::CollapsingHeader::new(RichText::new("引数（JSON）").small().color(MUTED))
+            egui::CollapsingHeader::new(RichText::new("引数（JSON）").small().color(pal::muted()))
                 .id_salt(("approval-args", a["id"].as_str().unwrap_or("")))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new(serde_json::to_string_pretty(args).unwrap_or_default())
                             .monospace()
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                     );
                 });
             ui.horizontal_wrapped(|ui| {
                 if deciding {
                     ui.spinner();
-                    ui.label(RichText::new("実行中…").small().color(MUTED));
+                    ui.label(RichText::new("実行中…").small().color(pal::muted()));
                 } else {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("承認して実行").strong().color(Color32::BLACK),
+                                RichText::new("承認して実行")
+                                    .strong()
+                                    .color(pal::on_bright()),
                             )
-                            .fill(GREEN),
+                            .fill(pal::green()),
                         )
                         .clicked()
                     {
@@ -3337,7 +3578,8 @@ fn approval_card(ui: &mut egui::Ui, a: &Value, deciding: bool, compact: bool) ->
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("却下").color(TEXT)).fill(PANEL_RAISED),
+                            egui::Button::new(RichText::new("却下").color(pal::text()))
+                                .fill(pal::panel_raised()),
                         )
                         .clicked()
                     {
@@ -3356,7 +3598,7 @@ fn approval_card(ui: &mut egui::Ui, a: &Value, deciding: bool, compact: bool) ->
                 ui.label(
                     RichText::new(format!("ID {}", a["id"].as_str().unwrap_or("")))
                         .small()
-                        .color(MUTED),
+                        .color(pal::muted()),
                 );
             });
         });
@@ -3365,14 +3607,16 @@ fn approval_card(ui: &mut egui::Ui, a: &Value, deciding: bool, compact: bool) ->
 
 // ── task board ──────────────────────────────────────────────────────────────
 
-const LANES: [(&str, &str, Color32); 6] = [
-    ("in_progress", "進行中", BLUE),
-    ("awaiting_operator", "あなたの判断待ち", AMBER),
-    ("waiting", "待機", VIOLET),
-    ("on_hold", "保留", MUTED),
-    ("failed", "失敗", RED),
-    ("done", "完了・取消", GREEN),
-];
+fn lanes() -> [(&'static str, &'static str, Color32); 6] {
+    [
+        ("in_progress", "進行中", pal::blue()),
+        ("awaiting_operator", "あなたの判断待ち", pal::amber()),
+        ("waiting", "待機", pal::violet()),
+        ("on_hold", "保留", pal::muted()),
+        ("failed", "失敗", pal::red()),
+        ("done", "完了・取消", pal::green()),
+    ]
+}
 
 const CARD_W: f32 = 286.0;
 const CARD_H: f32 = 104.0;
@@ -3387,17 +3631,17 @@ fn lane_of(task: &Value) -> &str {
 
 fn kind_tile(kind: &str) -> (&'static str, Color32) {
     match kind {
-        "dialogue" => ("話", Color32::from_rgb(49, 129, 235)),
-        "tool" => ("具", Color32::from_rgb(140, 110, 240)),
-        "approval" => ("承", AMBER),
-        "commit" => ("反", GREEN),
-        "job" => ("定", Color32::from_rgb(80, 180, 200)),
-        "manual" => ("手", Color32::from_rgb(200, 150, 90)),
-        "commitment" => ("目", AMBER),
-        "promise" => ("約", AMBER),
-        "delegated" => ("委", GREEN),
-        "agent" => ("自", Color32::from_rgb(90, 200, 165)),
-        _ => ("澪", Color32::from_rgb(230, 120, 170)),
+        "dialogue" => ("話", pal::blue()),
+        "tool" => ("具", pal::violet()),
+        "approval" => ("承", pal::amber()),
+        "commit" => ("反", pal::green()),
+        "job" => ("定", pal::teal()),
+        "manual" => ("手", pal::sand()),
+        "commitment" => ("目", pal::amber()),
+        "promise" => ("約", pal::amber()),
+        "delegated" => ("委", pal::green()),
+        "agent" => ("自", pal::mint()),
+        _ => ("澪", pal::rose()),
     }
 }
 
@@ -3439,13 +3683,17 @@ fn task_latest_note(t: &Value) -> Option<&str> {
         .find(|s| !s.is_empty())
 }
 
-fn now_unix_secs() -> u64 {
+pub(crate) fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
-fn fmt_relative_age_at(ts_unix: u64, now_unix: u64, fallback_iso: Option<&str>) -> String {
+pub(crate) fn fmt_relative_age_at(
+    ts_unix: u64,
+    now_unix: u64,
+    fallback_iso: Option<&str>,
+) -> String {
     if ts_unix > 0 && now_unix >= ts_unix {
         let diff = now_unix - ts_unix;
         if diff < 60 {
@@ -3481,9 +3729,9 @@ fn task_age_label(t: &Value, now_unix: u64) -> String {
 
 fn node_color(node: &str) -> Color32 {
     if node == "pi" {
-        Color32::from_rgb(120, 200, 150)
+        pal::mint()
     } else {
-        Color32::from_rgb(120, 170, 240)
+        pal::sky()
     }
 }
 
@@ -3601,14 +3849,14 @@ impl RemoteApp {
             .count();
 
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("タスク").color(TEXT));
+            ui.heading(RichText::new("タスク").color(pal::text()));
             ui.label(
                 RichText::new(format!(
                     "進行中 {cnt_active} · 表示 {visible_total} / 全 {} 件",
                     self.tasks.len()
                 ))
                 .small()
-                .color(MUTED),
+                .color(pal::muted()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let show_done_enabled = self.task_status_filter != TaskStatusFilter::Done;
@@ -3616,7 +3864,7 @@ impl RemoteApp {
                     show_done_enabled,
                     egui::Checkbox::new(
                         &mut self.show_done,
-                        RichText::new("完了を表示").small().color(MUTED),
+                        RichText::new("完了を表示").small().color(pal::muted()),
                     ),
                 );
                 ui.add_space(8.0);
@@ -3629,48 +3877,63 @@ impl RemoteApp {
 
         // Status & Scope summary strip.
         egui::Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(pal::panel())
+            .stroke(Stroke::new(1.0, pal::border()))
             .corner_radius(egui::CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let status_pills = [
-                        (TaskStatusFilter::All, format!("すべて {scope_total}"), TEXT),
+                        (
+                            TaskStatusFilter::All,
+                            format!("すべて {scope_total}"),
+                            pal::text(),
+                        ),
                         (
                             TaskStatusFilter::Active,
                             format!("● 進行中 {cnt_active}"),
-                            BLUE,
+                            pal::blue(),
                         ),
                         (
                             TaskStatusFilter::Attention,
                             format!("● 判断待ち {cnt_attention}"),
-                            AMBER,
+                            pal::amber(),
                         ),
                         (
                             TaskStatusFilter::Waiting,
                             format!("● 待機・保留 {cnt_waiting}"),
-                            VIOLET,
+                            pal::violet(),
                         ),
                         (
                             TaskStatusFilter::Failed,
                             format!("● 失敗 {cnt_failed}"),
-                            RED,
+                            pal::red(),
                         ),
-                        (TaskStatusFilter::Done, format!("● 完了 {cnt_done}"), GREEN),
+                        (
+                            TaskStatusFilter::Done,
+                            format!("● 完了 {cnt_done}"),
+                            pal::green(),
+                        ),
                     ];
                     for (mode, label, color) in status_pills {
                         let selected = self.task_status_filter == mode;
                         let text = RichText::new(label).small().color(if selected {
-                            Color32::WHITE
+                            pal::on_accent()
                         } else {
                             color
                         });
                         if ui
                             .add(
                                 egui::Button::new(text)
-                                    .fill(if selected { BLUE } else { PANEL_RAISED })
-                                    .stroke(Stroke::new(1.0, if selected { BLUE } else { BORDER }))
+                                    .fill(if selected {
+                                        pal::blue()
+                                    } else {
+                                        pal::panel_raised()
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if selected { pal::blue() } else { pal::border() },
+                                    ))
                                     .corner_radius(egui::CornerRadius::same(12)),
                             )
                             .clicked()
@@ -3750,12 +4013,17 @@ impl RemoteApp {
             if self.selected_task.is_some() {
                 ui.checkbox(
                     &mut self.new_task_after_selected,
-                    RichText::new("選択中の後に続ける").small().color(MUTED),
+                    RichText::new("選択中の後に続ける")
+                        .small()
+                        .color(pal::muted()),
                 );
             }
             let enter = title_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui
-                .add(egui::Button::new(RichText::new("＋ 追加").color(Color32::WHITE)).fill(BLUE))
+                .add(
+                    egui::Button::new(RichText::new("＋ 追加").color(pal::on_accent()))
+                        .fill(pal::blue()),
+                )
                 .clicked()
                 || enter)
                 && !self.new_task_title.trim().is_empty()
@@ -3780,12 +4048,16 @@ impl RemoteApp {
                 .default_width(360.0)
                 .min_width(280.0)
                 .max_width(560.0)
-                .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin {
-                    left: 10,
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                }))
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal::bg())
+                        .inner_margin(egui::Margin {
+                            left: 10,
+                            right: 0,
+                            top: 0,
+                            bottom: 0,
+                        }),
+                )
                 .show_inside(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("task-detail")
@@ -3825,7 +4097,7 @@ impl RemoteApp {
             .show(ui, |ui| {
                 let mut total_rows = 0usize;
                 let mut empty_lanes: Vec<&str> = Vec::new();
-                for (key, label, color) in LANES {
+                for (key, label, color) in lanes() {
                     if key == "done" && !show_done_lane {
                         continue;
                     }
@@ -3856,7 +4128,7 @@ impl RemoteApp {
                                     RichText::new(format!("{arrow}  {label}"))
                                         .strong()
                                         .size(14.5)
-                                        .color(TEXT),
+                                        .color(pal::text()),
                                 )
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE),
@@ -3915,7 +4187,7 @@ impl RemoteApp {
                                 RichText::new(format!(
                                     "該当する作業タスクはありません（対話・ツールログ {hidden_logs} 件は非表示）"
                                 ))
-                                .color(MUTED),
+                                .color(pal::muted()),
                             );
                             ui.add_space(8.0);
                             if ui.button("対話・ツールログも表示").clicked() {
@@ -3923,7 +4195,7 @@ impl RemoteApp {
                             }
                         } else {
                             ui.label(
-                                RichText::new("条件に一致するタスクはありません。").color(MUTED),
+                                RichText::new("条件に一致するタスクはありません。").color(pal::muted()),
                             );
                             if !self.task_filter.is_empty()
                                 || self.task_kind_filter != "all"
@@ -3942,7 +4214,7 @@ impl RemoteApp {
                     ui.label(
                         RichText::new(format!("該当なし: {}", empty_lanes.join(" · ")))
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                     );
                 }
             });
@@ -3971,20 +4243,20 @@ impl RemoteApp {
         let notes_n = t["notes"].as_array().map_or(0, Vec::len);
 
         let border = if selected {
-            Stroke::new(2.0, BLUE)
+            Stroke::new(2.0, pal::blue())
         } else if linked {
-            Stroke::new(1.5, AMBER)
+            Stroke::new(1.5, pal::amber())
         } else if failed {
-            Stroke::new(1.0, RED.gamma_multiply(0.75))
+            Stroke::new(1.0, pal::red().gamma_multiply(0.75))
         } else {
-            Stroke::new(1.0, BORDER)
+            Stroke::new(1.0, pal::border())
         };
 
         let frame_resp = egui::Frame::new()
             .fill(if selected {
-                Color32::from_rgb(20, 44, 74)
+                pal::selected()
             } else {
-                PANEL_RAISED
+                pal::panel_raised()
             })
             .stroke(border)
             .corner_radius(egui::CornerRadius::same(8))
@@ -3997,9 +4269,9 @@ impl RemoteApp {
                     ui.painter().rect_filled(bar, 2.0, st_color);
                     chip(ui, kind_ja, kind_col);
                     if status == "on_hold" {
-                        chip(ui, "保留", MUTED);
+                        chip(ui, "保留", pal::muted());
                     } else if status == "cancelled" {
-                        chip(ui, "取消", MUTED);
+                        chip(ui, "取消", pal::muted());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mut meta_parts = Vec::new();
@@ -4016,15 +4288,19 @@ impl RemoteApp {
                         if !age.is_empty() {
                             meta_parts.push(age.clone());
                         }
-                        ui.label(RichText::new(meta_parts.join(" · ")).small().color(MUTED));
+                        ui.label(
+                            RichText::new(meta_parts.join(" · "))
+                                .small()
+                                .color(pal::muted()),
+                        );
                     });
                 });
                 ui.add_space(3.0);
                 ui.add(
                     egui::Label::new(RichText::new(&title).strong().size(13.5).color(if failed {
-                        Color32::from_rgb(255, 198, 204)
+                        pal::danger_text()
                     } else {
-                        TEXT
+                        pal::text()
                     }))
                     .wrap(),
                 );
@@ -4033,7 +4309,7 @@ impl RemoteApp {
                     ui.label(
                         RichText::new(format!("↳ {}", clip_line(note, 110)))
                             .small()
-                            .color(if failed { RED } else { MUTED }),
+                            .color(if failed { pal::red() } else { pal::muted() }),
                     );
                 }
             })
@@ -4048,7 +4324,7 @@ impl RemoteApp {
             ui.painter().rect_stroke(
                 frame_resp.rect,
                 8.0,
-                Stroke::new(1.2, Color32::from_rgb(90, 140, 200)),
+                Stroke::new(1.2, pal::widget_hover_stroke()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -4074,7 +4350,7 @@ impl RemoteApp {
             .show(ui, |ui| {
                 let mut rects: std::collections::HashMap<String, egui::Rect> =
                     std::collections::HashMap::new();
-                for (key, label, color) in LANES {
+                for (key, label, color) in lanes() {
                     if key == "done" && !show_done_lane {
                         continue;
                     }
@@ -4097,8 +4373,8 @@ impl RemoteApp {
                     let collapsed = self.collapsed_lanes.contains(key);
                     let mut toggle_collapse = false;
                     egui::Frame::new()
-                        .fill(PANEL)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .fill(pal::panel())
+                        .stroke(Stroke::new(1.0, pal::border()))
                         .corner_radius(egui::CornerRadius::same(12))
                         .inner_margin(if is_empty || collapsed {
                             egui::Margin::symmetric(10, 6)
@@ -4124,7 +4400,9 @@ impl RemoteApp {
                                             })
                                             .strong()
                                             .size(if is_empty { 14.0 } else { 15.5 })
-                                            .color(if is_empty { MUTED } else { TEXT }),
+                                            .color(
+                                                if is_empty { pal::muted() } else { pal::text() },
+                                            ),
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE),
@@ -4135,7 +4413,7 @@ impl RemoteApp {
                                     toggle_collapse = true;
                                 }
                                 if is_empty {
-                                    ui.label(RichText::new("— なし").small().color(MUTED));
+                                    ui.label(RichText::new("— なし").small().color(pal::muted()));
                                 }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -4205,9 +4483,9 @@ impl RemoteApp {
                                 (egui::pos2(a.x + dx, a.y), egui::pos2(b.x - dx, b.y))
                             };
                             let stroke = if hot {
-                                Stroke::new(2.4, AMBER)
+                                Stroke::new(2.4, pal::amber())
                             } else {
-                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 160, 190, 55))
+                                Stroke::new(1.0, pal::muted().gamma_multiply(0.3))
                             };
                             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                                 [a, c1, c2, b],
@@ -4244,17 +4522,23 @@ impl RemoteApp {
             ui.allocate_exact_size(egui::vec2(CARD_W, CARD_H), egui::Sense::click());
         let painter = ui.painter_at(rect.expand(2.0));
         let border = if selected {
-            Stroke::new(2.0, BLUE)
+            Stroke::new(2.0, pal::blue())
         } else if linked {
-            Stroke::new(1.6, AMBER)
+            Stroke::new(1.6, pal::amber())
         } else if failed {
-            Stroke::new(1.0, RED)
+            Stroke::new(1.0, pal::red())
         } else if response.hovered() {
-            Stroke::new(1.0, Color32::from_rgb(80, 110, 150))
+            Stroke::new(1.0, pal::widget_hover_stroke())
         } else {
-            Stroke::new(1.0, BORDER)
+            Stroke::new(1.0, pal::border())
         };
-        painter.rect(rect, 10.0, PANEL_RAISED, border, egui::StrokeKind::Inside);
+        painter.rect(
+            rect,
+            10.0,
+            pal::panel_raised(),
+            border,
+            egui::StrokeKind::Inside,
+        );
         let bar = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, CARD_H));
         painter.rect_filled(
             bar,
@@ -4284,9 +4568,9 @@ impl RemoteApp {
             title.clone(),
             egui::FontId::proportional(13.0),
             if failed {
-                Color32::from_rgb(255, 190, 196)
+                pal::danger_text()
             } else {
-                TEXT
+                pal::text()
             },
             CARD_W - 88.0,
         );
@@ -4294,14 +4578,14 @@ impl RemoteApp {
             rect.min + egui::vec2(54.0, 10.0),
             egui::vec2(CARD_W - 88.0, 62.0),
         );
-        ui.painter_at(clip).galley(clip.min, galley, TEXT);
+        ui.painter_at(clip).galley(clip.min, galley, pal::text());
         // Number badge.
         painter.text(
             rect.right_top() + egui::vec2(-10.0, 10.0),
             egui::Align2::RIGHT_TOP,
             number.to_string(),
             egui::FontId::proportional(11.0),
-            MUTED,
+            pal::muted(),
         );
         // Footer: node, kind, badges, owner, relative age.
         let node = t["node"].as_str().unwrap_or("?");
@@ -4328,7 +4612,7 @@ impl RemoteApp {
                 egui::Align2::LEFT_CENTER,
                 badges.trim_end(),
                 egui::FontId::proportional(10.5),
-                MUTED,
+                pal::muted(),
             );
         }
         let owner = match t["owner"].as_str().unwrap_or("") {
@@ -4344,7 +4628,7 @@ impl RemoteApp {
             egui::Align2::RIGHT_CENTER,
             format!("{owner} · {when}"),
             egui::FontId::proportional(11.0),
-            MUTED,
+            pal::muted(),
         );
         if failed {
             painter.text(
@@ -4352,7 +4636,7 @@ impl RemoteApp {
                 egui::Align2::RIGHT_TOP,
                 "失敗",
                 egui::FontId::proportional(10.5),
-                RED,
+                pal::red(),
             );
         }
         (rect, response.on_hover_text(title))
@@ -4360,7 +4644,7 @@ impl RemoteApp {
 
     fn task_detail(&mut self, ui: &mut egui::Ui, id: &str) {
         let Some(t) = self.task(id).cloned() else {
-            ui.label(RichText::new("タスクが見つかりません").color(MUTED));
+            ui.label(RichText::new("タスクが見つかりません").color(pal::muted()));
             return;
         };
         let now = now_unix_secs();
@@ -4368,8 +4652,8 @@ impl RemoteApp {
         let mut close = false;
         let mut copied_id = false;
         egui::Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, BORDER))
+            .fill(pal::panel())
+            .stroke(Stroke::new(1.0, pal::border()))
             .corner_radius(egui::CornerRadius::same(12))
             .inner_margin(12.0)
             .show(ui, |ui| {
@@ -4398,7 +4682,7 @@ impl RemoteApp {
                 });
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(id).small().monospace().color(MUTED))
+                        egui::Label::new(RichText::new(id).small().monospace().color(pal::muted()))
                             .selectable(true),
                     );
                     if ui
@@ -4416,7 +4700,7 @@ impl RemoteApp {
                         RichText::new(task_display_title(&t))
                             .strong()
                             .size(15.5)
-                            .color(TEXT),
+                            .color(pal::text()),
                     )
                     .wrap()
                     .selectable(true),
@@ -4447,32 +4731,41 @@ impl RemoteApp {
                             ("作成", created_s),
                             ("更新", updated_s),
                         ] {
-                            ui.label(RichText::new(k).small().color(MUTED));
-                            ui.label(RichText::new(v).small().color(TEXT));
+                            ui.label(RichText::new(k).small().color(pal::muted()));
+                            ui.label(RichText::new(v).small().color(pal::text()));
                             ui.end_row();
                         }
                         if let Some(subj) = t["detail"]["subject"].as_str() {
-                            ui.label(RichText::new("subject").small().color(MUTED));
-                            ui.label(RichText::new(subj).small().color(TEXT));
+                            ui.label(RichText::new("subject").small().color(pal::muted()));
+                            ui.label(RichText::new(subj).small().color(pal::text()));
                             ui.end_row();
                         }
                         if let Some(exec) = t["detail"]["executor"].as_str() {
-                            ui.label(RichText::new("実行者").small().color(MUTED));
-                            ui.label(RichText::new(exec).small().color(TEXT));
+                            ui.label(RichText::new("実行者").small().color(pal::muted()));
+                            ui.label(RichText::new(exec).small().color(pal::text()));
                             ui.end_row();
                         }
                     });
                 if let Some(msg) = t["detail"]["message"].as_str().filter(|s| !s.is_empty()) {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("依頼文").small().strong().color(MUTED));
+                    ui.label(RichText::new("依頼文").small().strong().color(pal::muted()));
                     ui.add(
-                        egui::Label::new(RichText::new(clip_line(msg, 240)).small().color(TEXT))
-                            .wrap()
-                            .selectable(true),
+                        egui::Label::new(
+                            RichText::new(clip_line(msg, 240))
+                                .small()
+                                .color(pal::text()),
+                        )
+                        .wrap()
+                        .selectable(true),
                     );
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("前タスク").small().strong().color(MUTED));
+                ui.label(
+                    RichText::new("前タスク")
+                        .small()
+                        .strong()
+                        .color(pal::muted()),
+                );
                 let deps: Vec<String> = t["depends_on"]
                     .as_array()
                     .into_iter()
@@ -4480,7 +4773,7 @@ impl RemoteApp {
                     .filter_map(|x| x.as_str().map(str::to_owned))
                     .collect();
                 if deps.is_empty() {
-                    ui.label(RichText::new("なし").small().color(MUTED));
+                    ui.label(RichText::new("なし").small().color(pal::muted()));
                 }
                 for dep in deps {
                     let label = self
@@ -4495,7 +4788,12 @@ impl RemoteApp {
                     }
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("次タスク").small().strong().color(MUTED));
+                ui.label(
+                    RichText::new("次タスク")
+                        .small()
+                        .strong()
+                        .color(pal::muted()),
+                );
                 let next: Vec<(String, String)> = self
                     .successors(id)
                     .iter()
@@ -4507,7 +4805,7 @@ impl RemoteApp {
                     })
                     .collect();
                 if next.is_empty() {
-                    ui.label(RichText::new("なし").small().color(MUTED));
+                    ui.label(RichText::new("なし").small().color(pal::muted()));
                 }
                 for (nid, title) in next {
                     if ui
@@ -4526,9 +4824,9 @@ impl RemoteApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("承認して実行").color(Color32::BLACK),
+                                    RichText::new("承認して実行").color(pal::on_bright()),
                                 )
-                                .fill(GREEN),
+                                .fill(pal::green()),
                             )
                             .clicked()
                         {
@@ -4554,7 +4852,7 @@ impl RemoteApp {
                         RichText::new(format!("メモ・経過 ({}件)", notes.len()))
                             .small()
                             .strong()
-                            .color(MUTED),
+                            .color(pal::muted()),
                     );
                     if notes.len() > 6 {
                         let lbl = if all_notes {
@@ -4583,7 +4881,7 @@ impl RemoteApp {
                                 n["text"].as_str().unwrap_or("")
                             ))
                             .small()
-                            .color(TEXT),
+                            .color(pal::text()),
                         )
                         .wrap()
                         .selectable(true),
@@ -4594,11 +4892,11 @@ impl RemoteApp {
                     ui.label(
                         RichText::new("澪が引き受けたが、タスクは作成されていません。")
                             .small()
-                            .color(AMBER),
+                            .color(pal::amber()),
                     );
                     ui.horizontal_wrapped(|ui| {
                         if ui
-                            .button(RichText::new("▶ タスクとして開始").color(GREEN))
+                            .button(RichText::new("▶ タスクとして開始").color(pal::green()))
                             .clicked()
                         {
                             self.commitment_action(id, true);
@@ -4647,7 +4945,7 @@ impl RemoteApp {
                     ui.label(
                         RichText::new("自動記録されたタスクは状態を変更できません（メモは可）")
                             .small()
-                            .color(MUTED),
+                            .color(pal::muted()),
                     );
                 }
             });
@@ -4698,13 +4996,13 @@ const GROUP_GAP: f32 = 34.0;
 
 fn status_color(status: &str) -> Color32 {
     match status {
-        "in_progress" => BLUE,
-        "awaiting_operator" => AMBER,
-        "waiting" => VIOLET,
-        "on_hold" => MUTED,
-        "failed" => RED,
-        "cancelled" => MUTED,
-        _ => GREEN,
+        "in_progress" => pal::blue(),
+        "awaiting_operator" => pal::amber(),
+        "waiting" => pal::violet(),
+        "on_hold" => pal::muted(),
+        "failed" => pal::red(),
+        "cancelled" => pal::muted(),
+        _ => pal::green(),
     }
 }
 
@@ -4874,7 +5172,7 @@ impl RemoteApp {
             })
             .collect();
         if visible.is_empty() {
-            ui.label(RichText::new("表示するタスクはありません").color(MUTED));
+            ui.label(RichText::new("表示するタスクはありません").color(pal::muted()));
             return;
         }
         let z = self.map_zoom.clamp(0.75, 1.25);
@@ -4888,20 +5186,20 @@ impl RemoteApp {
             ui.label(
                 RichText::new(format!("表示 {} 件", visible.len()))
                     .small()
-                    .color(MUTED),
+                    .color(pal::muted()),
             );
             for (lbl, col) in [
-                ("進行中", BLUE),
-                ("判断待ち", AMBER),
-                ("待機", VIOLET),
-                ("保留", MUTED),
-                ("完了", GREEN),
-                ("失敗", RED),
+                ("進行中", pal::blue()),
+                ("判断待ち", pal::amber()),
+                ("待機", pal::violet()),
+                ("保留", pal::muted()),
+                ("完了", pal::green()),
+                ("失敗", pal::red()),
             ] {
                 ui.label(RichText::new(format!("● {lbl}")).small().color(col));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("ドラッグで移動").small().color(MUTED));
+                ui.label(RichText::new("ドラッグで移動").small().color(pal::muted()));
                 ui.separator();
                 for (pct, val) in [("125%", 1.25_f32), ("100%", 1.0_f32), ("75%", 0.75_f32)] {
                     if ui
@@ -4911,7 +5209,7 @@ impl RemoteApp {
                         self.map_zoom = val;
                     }
                 }
-                ui.label(RichText::new("ズーム").small().color(MUTED));
+                ui.label(RichText::new("ズーム").small().color(pal::muted()));
             });
         });
         ui.add_space(4.0);
@@ -4945,8 +5243,8 @@ impl RemoteApp {
                     painter.rect(
                         cluster,
                         12.0 * z,
-                        PANEL.gamma_multiply(0.85),
-                        Stroke::new(1.0, BORDER.gamma_multiply(0.8)),
+                        pal::panel().gamma_multiply(0.85),
+                        Stroke::new(1.0, pal::border().gamma_multiply(0.8)),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -4972,9 +5270,9 @@ impl RemoteApp {
                             let dx = ((b.x - a.x) * 0.5).max(30.0 * z);
                             let c2 = egui::pos2(b.x - dx, b.y);
                             let color = if hot {
-                                AMBER
+                                pal::amber()
                             } else {
-                                Color32::from_rgba_unmultiplied(150, 170, 200, 120)
+                                pal::muted().gamma_multiply(0.55)
                             };
                             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                                 [a, egui::pos2(a.x + dx, a.y), c2, b],
@@ -4998,10 +5296,14 @@ impl RemoteApp {
                     );
                     if status == "awaiting_operator" {
                         // Where work is blocked on you: glow around the node.
-                        painter.rect_filled(rect.expand(6.0), 14.0 * z, AMBER.gamma_multiply(0.28));
+                        painter.rect_filled(
+                            rect.expand(6.0),
+                            14.0 * z,
+                            pal::amber().gamma_multiply(0.28),
+                        );
                     }
                     let stroke = if *id == selected {
-                        Stroke::new(2.2, Color32::WHITE)
+                        Stroke::new(2.2, pal::text())
                     } else if response.hovered() {
                         Stroke::new(1.6, color)
                     } else {
@@ -5010,7 +5312,7 @@ impl RemoteApp {
                     painter.rect(
                         *rect,
                         10.0 * z,
-                        PANEL_RAISED,
+                        pal::panel_raised(),
                         stroke,
                         egui::StrokeKind::Inside,
                     );
@@ -5036,14 +5338,14 @@ impl RemoteApp {
                     let galley = painter.layout(
                         t["title"].as_str().unwrap_or("").to_owned(),
                         egui::FontId::proportional(12.0 * z),
-                        TEXT,
+                        pal::text(),
                         (node_w - 44.0 * z).max(24.0),
                     );
                     let clip = egui::Rect::from_min_size(
                         rect.min + egui::vec2(34.0 * z, 6.0 * z),
                         egui::vec2((node_w - 42.0 * z).max(24.0), 32.0 * z),
                     );
-                    ui.painter_at(clip).galley(clip.min, galley, TEXT);
+                    ui.painter_at(clip).galley(clip.min, galley, pal::text());
                     let status_ja = match status {
                         "in_progress" => "進行中",
                         "awaiting_operator" => "承認待ち",
