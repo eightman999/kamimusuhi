@@ -1,3 +1,5 @@
+![Banner](./.github/banner.svg)
+
 # かみむすび / Kamimusuhi
 
 **日本語（本ページ）** | [English](./README.en.md)
@@ -569,3 +571,7 @@ resident のツールとして、[コード修正・テスト・評価・適用]
 [AgentHub Cloud Boardの一覧・検索・詳細参照](docs/agenthub.md)、
 [登録repoのGit操作](docs/git-tool.md)、[登録サービスの状態確認・再起動](docs/service-control.md)を利用できます。
 有効化するノードと個体の設定例は各手順を参照してください。
+
+---
+
+**Sponsor:** If this project is useful to you, consider [sponsoring @eightman999](https://github.com/sponsors/eightman999).
