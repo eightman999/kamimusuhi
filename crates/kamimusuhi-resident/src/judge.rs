@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::config::JudgeUnavailable;
 use crate::router::RouteRequest;
-use crate::state::Shared;
+use crate::state::{RouteEvent, Shared};
 
 /// The judge's ruling on one tool call.
 pub enum Verdict {
@@ -66,11 +66,10 @@ pub fn check(
     arguments: &Value,
 ) -> Verdict {
     let started = Instant::now();
-    let verdict = ask(shared, server, tool, description, arguments).unwrap_or_else(|error| {
-        match shared.config.tool_judge.on_unavailable {
-            JudgeUnavailable::Approval => Verdict::Escalate(format!("判定不能: {error}")),
-            JudgeUnavailable::Deny => Verdict::Deny(format!("判定不能: {error}")),
-        }
+    let (result, route) = ask(shared, server, tool, description, arguments);
+    let verdict = result.unwrap_or_else(|error| match shared.config.tool_judge.on_unavailable {
+        JudgeUnavailable::Approval => Verdict::Escalate(format!("判定不能: {error}")),
+        JudgeUnavailable::Deny => Verdict::Deny(format!("判定不能: {error}")),
     });
     let (name, reason) = match &verdict {
         Verdict::Allow => ("allow", String::new()),
@@ -84,7 +83,10 @@ pub fn check(
             "tool": tool,
             "verdict": name,
             "reason": reason,
-            "model": shared.config.tool_judge.model,
+            "requested_model": shared.config.tool_judge.model,
+            "model": route.as_ref().and_then(|event| event.model.as_deref()),
+            "tier": route.as_ref().and_then(|event| event.tier.as_deref()),
+            "attempts": route.as_ref().map(|event| &event.attempts),
             "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "arguments": bounded(&arguments.to_string(), MAX_ARGUMENT_CHARS),
         }),
@@ -102,7 +104,7 @@ fn ask(
     tool: &str,
     description: &str,
     arguments: &Value,
-) -> Result<Verdict, String> {
+) -> (Result<Verdict, String>, Option<RouteEvent>) {
     let judge = &shared.config.tool_judge;
     let mut system = INSTRUCTIONS.to_owned();
     if let Some(policy) = judge.policy.as_deref().filter(|p| !p.trim().is_empty()) {
@@ -131,14 +133,16 @@ fn ask(
         body,
         local_only: false,
     };
-    let mut last_error = "no eligible tier".to_owned();
-    for (tier, model) in crate::router::plan(shared, &request)? {
-        match crate::router::call_tier_guarded(shared, tier, &model, &request.body) {
-            Ok(reply) => return parse(&reply.body),
-            Err(error) => last_error = format!("{}: {error}", tier.name),
-        }
-    }
-    Err(last_error)
+    let routed = crate::router::route_for_judge(shared, &request);
+    let result = if routed.status == 200 {
+        parse(&routed.body)
+    } else {
+        Err(routed.body["error"]["message"]
+            .as_str()
+            .unwrap_or("no eligible tier")
+            .to_owned())
+    };
+    (result, routed.event)
 }
 
 fn parse(body: &Value) -> Result<Verdict, String> {

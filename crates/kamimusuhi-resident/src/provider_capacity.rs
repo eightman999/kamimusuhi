@@ -38,6 +38,13 @@ pub struct Admission {
     windows: Vec<WindowUsage>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct CapacityStatus {
+    in_flight: usize,
+    waiting: usize,
+    cooldown_remaining_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct WindowUsage {
     seconds: u64,
@@ -84,6 +91,30 @@ impl ProviderCapacity {
         }
     }
 
+    pub(crate) fn status(&self) -> BTreeMap<String, CapacityStatus> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        state
+            .groups
+            .iter()
+            .map(|(name, group)| {
+                (
+                    name.clone(),
+                    CapacityStatus {
+                        in_flight: group.in_flight,
+                        waiting: group.waiters.len(),
+                        cooldown_remaining_ms: group.cooldown.filter(|until| *until > now).map(
+                            |until| {
+                                u64::try_from(until.duration_since(now).as_millis())
+                                    .unwrap_or(u64::MAX)
+                            },
+                        ),
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// With no deadline this never queues behind a full group. The router
     /// considers alternatives first, then can wait in FIFO order for a slot.
     pub(crate) fn acquire<'a>(
@@ -104,7 +135,11 @@ impl ProviderCapacity {
                 Some(Denied::Busy)
             } else {
                 let at_head = group.waiters.front().copied() == ticket;
-                if at_head && limits.max_concurrent.is_none_or(|cap| group.in_flight < cap) {
+                if at_head
+                    && limits
+                        .max_concurrent
+                        .is_none_or(|cap| group.in_flight < cap)
+                {
                     group.in_flight += 1;
                     if ticket.is_some() {
                         group.waiters.pop_front();
@@ -134,7 +169,9 @@ impl ProviderCapacity {
                 group.waiters.push_back(id);
                 ticket = Some(id);
             }
-            let timeout = wait_until.expect("bounded queue").saturating_duration_since(now);
+            let timeout = wait_until
+                .expect("bounded queue")
+                .saturating_duration_since(now);
             state = self
                 .changed
                 .wait_timeout(state, timeout)
@@ -163,7 +200,8 @@ impl Lease<'_> {
         let mut windows = Vec::new();
         if !self.limits.windows.is_empty() {
             if state.ledger.is_none() {
-                state.ledger = Some(open_ledger(&self.owner.path).ok_or(Denied::LedgerUnavailable)?);
+                state.ledger =
+                    Some(open_ledger(&self.owner.path).ok_or(Denied::LedgerUnavailable)?);
             }
             let now = i64::try_from(crate::util::unix_now()).unwrap_or(i64::MAX);
             windows = reserve(
@@ -188,7 +226,10 @@ impl Lease<'_> {
             return;
         };
         let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let group = state.groups.get_mut(self.group).expect("leased capacity group");
+        let group = state
+            .groups
+            .get_mut(self.group)
+            .expect("leased capacity group");
         group.cooldown = Some(group.cooldown.map_or(until, |old| old.max(until)));
         self.owner.changed.notify_all();
     }
@@ -197,7 +238,10 @@ impl Lease<'_> {
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let group = state.groups.get_mut(self.group).expect("leased capacity group");
+        let group = state
+            .groups
+            .get_mut(self.group)
+            .expect("leased capacity group");
         group.in_flight -= 1;
         if !group.waiters.is_empty() {
             self.owner.changed.notify_all();
@@ -273,4 +317,78 @@ fn reserve(
     )?;
     tx.commit()?;
     Ok(Some(usage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rolling_windows_are_shared_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quota.sqlite");
+        let windows = [
+            ProviderRequestWindow {
+                seconds: 5,
+                max_requests: 1,
+            },
+            ProviderRequestWindow {
+                seconds: 60,
+                max_requests: 2,
+            },
+        ];
+        let mut ledger = open_ledger(&path).unwrap();
+        let first = reserve(&mut ledger, "a", &windows, 100).unwrap().unwrap();
+        assert_eq!(first[0].remaining_requests, 0);
+        assert_eq!(first[1].remaining_requests, 1);
+        assert!(reserve(&mut ledger, "a", &windows, 99).unwrap().is_none());
+        assert!(reserve(&mut ledger, "b", &windows, 100).unwrap().is_some());
+        drop(ledger);
+
+        let mut ledger = open_ledger(&path).unwrap();
+        assert!(reserve(&mut ledger, "a", &windows, 105).unwrap().is_none());
+        assert!(reserve(&mut ledger, "a", &windows, 106).unwrap().is_some());
+        assert!(reserve(&mut ledger, "a", &windows, 112).unwrap().is_none());
+        assert!(reserve(&mut ledger, "a", &windows, 161).unwrap().is_some());
+    }
+
+    #[test]
+    fn queued_acquisition_reserves_the_next_slot_before_new_arrivals() {
+        let dir = tempfile::tempdir().unwrap();
+        let capacity = ProviderCapacity::new(dir.path().join("quota.sqlite"));
+        let limits = ProviderCapacityConfig {
+            max_concurrent: Some(1),
+            windows: Vec::new(),
+        };
+        let holding = capacity.acquire("shared", Some(&limits), None).unwrap();
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let (capacity, limits) = (&capacity, &limits);
+            scope.spawn(move || {
+                let lease = capacity.acquire(
+                    "shared",
+                    Some(limits),
+                    Some(Instant::now() + Duration::from_secs(3)),
+                );
+                send.send(lease.unwrap()).unwrap();
+            });
+            let limit = Instant::now() + Duration::from_secs(2);
+            while capacity.state.lock().unwrap().groups["shared"]
+                .waiters
+                .is_empty()
+            {
+                assert!(Instant::now() < limit);
+                std::thread::yield_now();
+            }
+            drop(holding);
+            assert_eq!(
+                capacity.acquire("shared", Some(limits), None).err(),
+                Some(Denied::Busy)
+            );
+            let lease = receive.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(lease.admit().unwrap().in_flight, 1);
+            drop(lease);
+        });
+        assert!(capacity.acquire("shared", Some(&limits), None).is_ok());
+    }
 }

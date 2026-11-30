@@ -111,6 +111,32 @@ executor は設定データ。コード変更なしで追加・削除できる�
 - `task_plane.routing_mode`: `static`（上の規則だけ）/ `shadow`（既定。規則で選び、実績ならどれを選んだかを `shadow_routing` に記録）/ `history`（`history_min_samples` 件以上の実績がある組のうち score 最大。課金区分・health・可用性の条件は同じ）。明示指定は常にそのまま使う。
 - Jev による routing は未接続。shadow の記録が溜まってから比較する。
 
+## 複数工程の委譲
+
+`task_delegate` または `POST /v1/agents` の `delegate` に `steps` と再送時も同じ `idempotency_key` を渡す。通常の委譲と同じ許可ワークスペースと課金台帳を使い、読み取り専用の依存グラフを一つの仕事として受け付ける。
+
+```json
+{
+  "action": "delegate",
+  "objective": "実装と品質チェックを調べる",
+  "workspace": "kamimusuhi",
+  "kind": "research",
+  "idempotency_key": "routing-review-1",
+  "max_attempts": 2,
+  "steps": [
+    {"id": "implementation", "objective": "実装の入口と計測箇所を調べる"},
+    {"id": "tests", "objective": "既存の回帰テストと不足を調べる"},
+    {"id": "summary", "objective": "根拠付きで二つの調査をまとめる",
+      "depends_on": ["implementation", "tests"], "include_dependency_context": true}
+  ]
+}
+```
+
+- 最大12工程。循環、重複ID、存在しない依存先は受付時に拒否する。依存のない工程を最大3並列で進め、既存のノード全体・executor ごとの同時実行上限を適用する。満席や quota に達した候補を飛ばして、実行できる候補を選ぶ。空きと quota を待てる時間は実行可能になった工程ごとに既定60秒で、`admission_timeout_secs` で変更できる。
+- 先行工程の成功は、harness の実行終了、結果保存、空でない報告、指定時の `must_contain_all` から判定する。`success_criteria` は各工程への指示に使い、工程ごとの指定を優先する。報告は外部提供の証拠として扱う。`include_dependency_context` を明示した工程には、先行工程の報告の抜粋が参考情報として渡る。
+- `max_attempts` は1〜3回で既定1回。ローカル・無料枠で失敗が確認できた試行は、ローカル・無料枠の別 executor へ振り直せる。再起動時に保存済みの成功を取り込み、実行結果が無い既存試行は中断として記録する。依存条件を満たす未着手の工程は実行を続ける。
+- 受付時の `task_id` で `task_status` / `status` と `task_cancel` / `cancel` を使う。工程ごとの試行、実行 executor、結果の参照先が返る。受付済みの仕事は `current_state/task-workflows.sqlite` に保持する。同じノード・依頼元・キーに同じ内容を再送すると受付済みのIDが返る。複数ノードを窓口にする場合は `workflow_node` で受付ノードを固定できる。転送の応答が得られなかった場合は、エラーの `node` と同じ受付先を使って再送する。
+
 ## 評価バッテリー
 
 `kamimusuhi agents eval <workspace> <executor[:model]>…` で `task-battery.example.json`（Q1–Q7、`task_plane.battery_file` で差し替え可）を各 target に通常のタスクとして流す（quota・同時実行数に従う）。採点は回答文への決定的な文字列チェック（`must_contain_all` / `must_contain_any` / `min_chars`）とタスクの成否。書き込みが必要な Q4/Q5 は書き込みタスクが有効になるまでスキップ。`kamimusuhi agents eval-report <run>` で target ごとの合格数・中央値時間・トークン・費用・ツール呼び出し数を見る。評価結果は実績にも入る。評価の開始と採否は操作者だけ（澪の tool からは不可）。

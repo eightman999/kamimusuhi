@@ -109,7 +109,10 @@ fn needs_tools(body: &Value) -> bool {
 fn compatible_tools(tier: &TierConfig, required: bool) -> bool {
     !required
         || (tier.supports_tools != Some(false)
-            && !tier.strip_fields.iter().any(|field| matches!(field.as_str(), "tools" | "tool_choice")))
+            && !tier
+                .strip_fields
+                .iter()
+                .any(|field| matches!(field.as_str(), "tools" | "tool_choice")))
 }
 
 fn route_lane(shared: &Shared, request: &RouteRequest, prompt_tokens: u64) -> RouteLane {
@@ -212,13 +215,18 @@ pub fn plan<'a>(
     request: &RouteRequest,
 ) -> Result<Vec<(&'a TierConfig, String)>, String> {
     let tokens = prompt_tokens_est(&request.body);
-    let lane = AUTO_MODELS.contains(&requested_model(request))
+    let lane = AUTO_MODELS
+        .contains(&requested_model(request))
         .then(|| route_lane(shared, request, tokens));
     let selection = select(shared, request, lane, tokens)?;
     if selection.choices.is_empty() {
         return Err("no eligible tier".to_owned());
     }
-    Ok(selection.choices.into_iter().map(|c| (c.tier, c.model)).collect())
+    Ok(selection
+        .choices
+        .into_iter()
+        .map(|c| (c.tier, c.model))
+        .collect())
 }
 
 struct Choice<'a> {
@@ -271,7 +279,11 @@ fn select<'a>(
             model.to_owned()
         };
         return Ok(Selection {
-            choices: vec![Choice { tier, model, reason: "explicit" }],
+            choices: vec![Choice {
+                tier,
+                model,
+                reason: "explicit",
+            }],
             ..Selection::default()
         });
     };
@@ -291,14 +303,7 @@ fn select<'a>(
         .route_health
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let candidates = gate.select(
-        lane,
-        tiers,
-        prompt_tokens,
-        private,
-        &health,
-        Instant::now(),
-    );
+    let candidates = gate.select(lane, tiers, prompt_tokens, private, &health, Instant::now());
     drop(health);
 
     let eligible: HashSet<&str> = candidates.iter().map(|c| c.spec.name.as_str()).collect();
@@ -316,14 +321,19 @@ fn select<'a>(
             "request_too_large"
         } else if !compatible_tools(tier, tool_required) {
             "tools_unsupported"
-        } else if state.get(&tier.name).is_some_and(|probe| {
-            probe.detail["configured_model_listed"] == false
-        }) {
+        } else if state
+            .get(&tier.name)
+            .is_some_and(|probe| probe.detail["configured_model_listed"] == false)
+        {
             "configured_model_missing"
         } else if !tier.route_available() {
             "unavailable"
-        } else if tier.context_limit_tokens.is_some_and(|limit| prompt_tokens > limit)
-            || tier.approx_tpm_limit.is_some_and(|limit| prompt_tokens > limit)
+        } else if tier
+            .context_limit_tokens
+            .is_some_and(|limit| prompt_tokens > limit)
+            || tier
+                .approx_tpm_limit
+                .is_some_and(|limit| prompt_tokens > limit)
         {
             "context_limit"
         } else if !eligible.contains(tier.name.as_str()) {
@@ -332,7 +342,10 @@ fn select<'a>(
             continue;
         };
         excluded.insert(tier.name.as_str());
-        selection.skipped.push(RouteSkip { tier: tier.name.clone(), reason });
+        selection.skipped.push(RouteSkip {
+            tier: tier.name.clone(),
+            reason,
+        });
     }
 
     let mut down = Vec::new();
@@ -342,7 +355,11 @@ fn select<'a>(
         if excluded.contains(tier.name.as_str()) {
             continue;
         }
-        let mut choice = Choice { tier, model: tier.model.clone(), reason: candidate.reason.as_str() };
+        let mut choice = Choice {
+            tier,
+            model: tier.model.clone(),
+            reason: candidate.reason.as_str(),
+        };
         match state.get(&tier.name) {
             Some(probe) if probe.healthy => selection.choices.push(choice),
             Some(probe) if probe.checked_at != 0 => {
@@ -359,10 +376,12 @@ fn select<'a>(
     if selection.choices.is_empty() {
         selection.choices = down;
     } else {
-        selection.skipped.extend(down.into_iter().map(|choice| RouteSkip {
-            tier: choice.tier.name.clone(),
-            reason: "probe_failed",
-        }));
+        selection
+            .skipped
+            .extend(down.into_iter().map(|choice| RouteSkip {
+                tier: choice.tier.name.clone(),
+                reason: "probe_failed",
+            }));
     }
     Ok(selection)
 }
@@ -420,7 +439,8 @@ fn call_tier(
     lease: &Lease<'_>,
     deadline: Deadline,
 ) -> Result<WireReply, DispatchError> {
-    let mut headers: Vec<Header> = bearer(tier.auth_env.as_deref()).map_err(DispatchError::Policy)?;
+    let mut headers: Vec<Header> =
+        bearer(tier.auth_env.as_deref()).map_err(DispatchError::Policy)?;
     if tier.peer_local_only {
         headers.push(Header {
             name: ROUTE_HEADER.to_owned(),
@@ -441,8 +461,8 @@ fn call_tier(
             .ok_or_else(|| DispatchError::Policy("invalid upstream request".into()))?
             .insert("kamimusuhi_identity_pins".to_owned(), pins.clone());
     }
-    let endpoint = Endpoint::parse(&tier.base_url, "/chat/completions")
-        .map_err(DispatchError::Policy)?;
+    let endpoint =
+        Endpoint::parse(&tier.base_url, "/chat/completions").map_err(DispatchError::Policy)?;
     let serialized = upstream.to_string();
     deadline.timeout()?;
     let capacity = lease.admit().map_err(DispatchError::Capacity)?;
@@ -466,8 +486,8 @@ fn call_tier(
             affects_health: !matches!(response.status, 400 | 413 | 422 | 429),
         });
     }
-    let value: Value =
-        serde_json::from_str(&response.body).map_err(|_| DispatchError::upstream("reply is not JSON".into()))?;
+    let value: Value = serde_json::from_str(&response.body)
+        .map_err(|_| DispatchError::upstream("reply is not JSON".into()))?;
     let has_choice = value
         .get("choices")
         .and_then(Value::as_array)
@@ -490,18 +510,27 @@ fn call_tier(
             affects_health: false,
         });
     }
-    Ok(WireReply { body: value, latency: started.elapsed(), capacity })
+    Ok(WireReply {
+        body: value,
+        latency: started.elapsed(),
+        capacity,
+    })
 }
 
 fn retry_after(headers: &[(String, String)], now: SystemTime) -> Duration {
-    headers.iter()
+    headers
+        .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
         .filter_map(|(_, value)| {
             let value = value.trim();
-            value.parse::<u64>().ok().map(Duration::from_secs).or_else(|| {
-                let time = httpdate::parse_http_date(value).ok()?;
-                Some(time.duration_since(now).unwrap_or(Duration::ZERO))
-            })
+            value
+                .parse::<u64>()
+                .ok()
+                .map(Duration::from_secs)
+                .or_else(|| {
+                    let time = httpdate::parse_http_date(value).ok()?;
+                    Some(time.duration_since(now).unwrap_or(Duration::ZERO))
+                })
         })
         .max()
         .unwrap_or(Duration::from_secs(60))
@@ -544,9 +573,10 @@ fn satisfies_tool_choice(reply: &Value, choice: &Value) -> bool {
     let message = &reply["choices"][0]["message"];
     nonblank_string(&message["refusal"])
         || valid_calls(message).is_some_and(|calls| {
-            choice.pointer("/function/name").and_then(Value::as_str).is_none_or(|name| {
-                calls.iter().all(|call| call["function"]["name"] == name)
-            })
+            choice
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| calls.iter().all(|call| call["function"]["name"] == name))
         })
 }
 
@@ -605,12 +635,18 @@ enum DispatchError {
     Deadline,
     MeteredBusy,
     Policy(String),
-    Upstream { message: String, affects_health: bool },
+    Upstream {
+        message: String,
+        affects_health: bool,
+    },
 }
 
 impl DispatchError {
     fn upstream(message: String) -> Self {
-        Self::Upstream { message, affects_health: true }
+        Self::Upstream {
+            message,
+            affects_health: true,
+        }
     }
 
     fn skip_reason(&self) -> Option<&'static str> {
@@ -640,11 +676,12 @@ fn call_tier_guarded(
     tier: &TierConfig,
     model: &str,
     body: &Value,
-) -> Result<Value, String> {
-    let deadline = Deadline { started: Instant::now(), budget: Duration::from_secs(tier.timeout_secs) };
-    dispatch_tier(shared, tier, model, body, deadline, None)
-        .map(|reply| reply.wire.body)
-        .map_err(|error| error.to_string())
+) -> Result<GuardedReply, String> {
+    let deadline = Deadline {
+        started: Instant::now(),
+        budget: Duration::from_secs(tier.timeout_secs),
+    };
+    dispatch_tier(shared, tier, model, body, deadline, None).map_err(|error| error.to_string())
 }
 
 fn dispatch_tier(
@@ -657,27 +694,52 @@ fn dispatch_tier(
 ) -> Result<GuardedReply, DispatchError> {
     deadline.timeout()?;
     let group = tier.capacity_group();
-    let lease = shared.provider_capacity.acquire(
-        group,
-        shared.config.routing.provider_capacity.get(group),
-        wait_until,
-    ).map_err(DispatchError::Capacity)?;
+    let lease = shared
+        .provider_capacity
+        .acquire(
+            group,
+            shared.config.routing.provider_capacity.get(group),
+            wait_until,
+        )
+        .map_err(DispatchError::Capacity)?;
     let identity_pins = body.get("kamimusuhi_identity_pins");
-    let identity_pin = request_identity_pin(shared, tier, identity_pins).map_err(DispatchError::Policy)?;
+    let identity_pin =
+        request_identity_pin(shared, tier, identity_pins).map_err(DispatchError::Policy)?;
     let metered = tier.billing == Some(TierBilling::Metered);
-    let upstream = upstream_body(tier, model, body, metered.then_some(shared.config.routing.max_completion_tokens_for_cost));
+    let upstream = upstream_body(
+        tier,
+        model,
+        body,
+        metered.then_some(shared.config.routing.max_completion_tokens_for_cost),
+    );
     if !metered {
-        let wire = call_tier(tier, upstream, identity_pin.as_deref(), identity_pins, &lease, deadline)?;
+        let wire = call_tier(
+            tier,
+            upstream,
+            identity_pin.as_deref(),
+            identity_pins,
+            &lease,
+            deadline,
+        )?;
         let usage = usage_of(&wire.body);
         let (cost_usd, cost_kind) = cost_of(tier, &usage);
-        return Ok(GuardedReply { wire, usage, cost_usd, cost_kind });
+        return Ok(GuardedReply {
+            wire,
+            usage,
+            cost_usd,
+            cost_kind,
+        });
     }
 
-    let price = tier.input_usd_per_mtok.zip(tier.output_usd_per_mtok)
-        .ok_or_else(|| DispatchError::Policy("cost guard: metered tier has no declared price".into()))?;
+    let price = tier
+        .input_usd_per_mtok
+        .zip(tier.output_usd_per_mtok)
+        .ok_or_else(|| {
+            DispatchError::Policy("cost guard: metered tier has no declared price".into())
+        })?;
     let prompt_tokens = prompt_tokens_est(&upstream);
-    let max_completion_tokens = completion_tokens_for_cost(shared, &upstream)
-        .map_err(DispatchError::Policy)?;
+    let max_completion_tokens =
+        completion_tokens_for_cost(shared, &upstream).map_err(DispatchError::Policy)?;
     // Paid calls still share the production spend lock. Do not wait with a
     // provider slot held when a different paid call is already in progress.
     let mut guard = match shared.cost_guard.try_lock() {
@@ -686,15 +748,32 @@ fn dispatch_tier(
         Err(TryLockError::WouldBlock) => return Err(DispatchError::MeteredBusy),
     };
     let estimate = guard.estimate(Some(price), prompt_tokens, max_completion_tokens);
-    guard.permit(estimate).map_err(|error| DispatchError::Policy(format!("cost guard: {error}")))?;
-    let result = call_tier(tier, upstream, identity_pin.as_deref(), identity_pins, &lease, deadline);
+    guard
+        .permit(estimate)
+        .map_err(|error| DispatchError::Policy(format!("cost guard: {error}")))?;
+    let result = call_tier(
+        tier,
+        upstream,
+        identity_pin.as_deref(),
+        identity_pins,
+        &lease,
+        deadline,
+    );
     let (cost, reply) = match result {
         Ok(wire) => {
             let usage = usage_of(&wire.body);
             let (reported_cost, reported_kind) = cost_of(tier, &usage);
             let cost_usd = reported_cost.or(estimate);
             let cost_kind = reported_kind.or_else(|| estimate.map(|_| "estimate"));
-            (cost_usd, Ok(GuardedReply { wire, usage, cost_usd, cost_kind }))
+            (
+                cost_usd,
+                Ok(GuardedReply {
+                    wire,
+                    usage,
+                    cost_usd,
+                    cost_kind,
+                }),
+            )
         }
         // A failed upstream attempt may still have been billed.
         Err(error @ DispatchError::Upstream { .. }) => (estimate, Err(error)),
@@ -737,59 +816,112 @@ fn request_identity_pin(
 }
 
 pub fn route(shared: &Shared, request: &RouteRequest) -> Routed {
+    route_request(shared, request, true)
+}
+
+/// The judge shares dispatch and capacity, but its review payload and last
+/// route must not appear as a user conversation.
+pub(crate) fn route_for_judge(shared: &Shared, request: &RouteRequest) -> Routed {
+    route_request(shared, request, false)
+}
+
+fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Routed {
     let started = Instant::now();
-    let requested = request
-        .body
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("kamimusuhi");
+    let tokens = prompt_tokens_est(&request.body);
     let lane = AUTO_MODELS
-        .contains(&requested)
-        .then(|| lane_name(route_lane(shared, request)));
-    let plan = match plan(shared, request) {
-        Ok(plan) => plan,
-        Err(e) => {
-            let event = RouteEvent {
-                at: unix_now(),
-                lane: lane.clone(),
-                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                ..RouteEvent::default()
-            };
-            shared.usage.record_request(&event, true);
-            let _ = shared.spool.append(
-                "logs/routing",
-                serde_json::to_value(&event).unwrap_or(Value::Null),
-            );
-            *shared.last_route.write().unwrap_or_else(|p| p.into_inner()) = Some(event.clone());
+        .contains(&requested_model(request))
+        .then(|| route_lane(shared, request, tokens));
+    let mut event = RouteEvent {
+        lane: lane.map(lane_name),
+        ..RouteEvent::default()
+    };
+    let Selection {
+        choices,
+        mut skipped,
+    } = match select(shared, request, lane, tokens) {
+        Ok(selection) => selection,
+        Err(error) => {
+            record_route(shared, &mut event, started, true, user_turn);
             return Routed {
                 status: 400,
-                body: error_body(&e, "invalid_request_error"),
+                body: error_body(&error, "invalid_request_error"),
                 tier: None,
                 attempts: Vec::new(),
                 event: Some(event),
             };
         }
     };
-    let mut attempts = Vec::new();
-    let mut result = None;
-    for (tier, model) in plan {
-        let tier_started = Instant::now();
-        match call_tier_guarded(shared, tier, &model, &request.body) {
-            Ok(GuardedReply {
-                mut body,
-                cost_usd,
-                cost_kind,
-            }) => {
-                let ms = u64::try_from(tier_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let usage = usage_of(&body);
+    let timeout = shared
+        .config
+        .routing
+        .request_timeout_secs
+        .unwrap_or_else(|| {
+            choices
+                .iter()
+                .map(|choice| choice.tier.timeout_secs)
+                .max()
+                .unwrap_or(0)
+        });
+    let deadline = Deadline {
+        started,
+        budget: Duration::from_secs(timeout),
+    };
+    let mut queue_retry = None;
+    let mut remaining_choices = choices.len();
+    let mut next = choices.iter();
+    let mut fallback_reason = None;
+    let mut response = None;
+    let mut failures = Vec::new();
+    loop {
+        let (choice, attempt_count, queue) = if let Some(choice) = next.next() {
+            let attempt_count = remaining_choices;
+            remaining_choices -= 1;
+            (choice, attempt_count, false)
+        } else if let Some(choice) = queue_retry.take() {
+            (choice, 1, true)
+        } else {
+            break;
+        };
+        let tier = choice.tier;
+        let time_left = deadline.remaining();
+        // Reserve time for the remaining alternatives, and carry unused time
+        // forward when an attempt fails quickly or has a smaller tier cap.
+        let attempt_budget = (time_left / u32::try_from(attempt_count).unwrap_or(u32::MAX))
+            .min(Duration::from_secs(tier.timeout_secs));
+        let attempt = Deadline {
+            started: Instant::now(),
+            budget: attempt_budget,
+        };
+        let queue_until = queue.then(|| {
+            let wait = Duration::from_millis(shared.config.routing.capacity_wait_ms)
+                .min(attempt_budget / 2);
+            attempt.started + wait
+        });
+        match dispatch_tier(
+            shared,
+            tier,
+            &choice.model,
+            &request.body,
+            attempt,
+            queue_until,
+        ) {
+            Ok(reply) => {
+                let WireReply {
+                    mut body,
+                    latency,
+                    capacity,
+                } = reply.wire;
                 let actual_model = body
                     .get("model")
                     .and_then(Value::as_str)
                     .filter(|model| !model.trim().is_empty())
-                    .unwrap_or(&model)
+                    .unwrap_or(&choice.model)
                     .to_owned();
+                let at = unix_now();
+                let ms = latency_ms(latency);
+                let usage = reply.usage;
                 shared.usage.record_attempt(&RouteEvent {
-                    at: unix_now(),
+                    at,
                     tier: Some(tier.name.clone()),
                     model: Some(actual_model.clone()),
                     billing: tier.billing.map(|b| b.as_str().to_owned()),
@@ -799,28 +931,29 @@ pub fn route(shared: &Shared, request: &RouteRequest) -> Routed {
                     completion_tokens: usage.completion_tokens,
                     cached_tokens: usage.cached_tokens,
                     cache_write_tokens: usage.cache_write_tokens,
-                    cost_usd,
-                    cost_kind: cost_kind.map(str::to_owned),
+                    cost_usd: reply.cost_usd,
+                    cost_kind: reply.cost_kind.map(str::to_owned),
                     ..RouteEvent::default()
                 });
-                shared.set_tier(&tier.name, Ok(Value::Null), ms);
-                shared
-                    .route_health
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .get_mut(&tier.name)
-                    .observe(
-                        true,
-                        // This is a completed nonstream reply: `ms` measures
-                        // total generation, not time to first content. Keep
-                        // TTFT unknown rather than benching the next chat on
-                        // a latency measurement this transport did not make.
-                        None,
-                        false,
-                        usage.cached_tokens,
-                        Duration::from_secs(60),
-                        Instant::now(),
-                    );
+                if choice.model == tier.model {
+                    observe_success(shared, tier, lane, usage, ms);
+                }
+                event.selection_reason = Some(if queue {
+                    "capacity_queue"
+                } else {
+                    fallback_reason.unwrap_or(choice.reason)
+                });
+                event.capacity = Some(capacity);
+                event.tier = Some(tier.name.clone());
+                event.model = Some(actual_model.clone());
+                event.billing = tier.billing.map(|b| b.as_str().to_owned());
+                event.prompt_tokens = usage.prompt_tokens;
+                event.completion_tokens = usage.completion_tokens;
+                event.cached_tokens = usage.cached_tokens;
+                event.cache_write_tokens = usage.cache_write_tokens;
+                event.cost_usd = reply.cost_usd;
+                event.cost_kind = reply.cost_kind.map(str::to_owned);
+                event.ok = true;
                 if let Value::Object(map) = &mut body {
                     map.insert(
                         "kamimusuhi_route".into(),
@@ -828,88 +961,75 @@ pub fn route(shared: &Shared, request: &RouteRequest) -> Routed {
                             "tier": tier.name,
                             "model": actual_model,
                             "billing": tier.billing.map(|b| b.as_str()),
-                            "cost_usd": cost_usd,
-                            "cost_kind": cost_kind,
+                            "cost_usd": reply.cost_usd,
+                            "cost_kind": reply.cost_kind,
                             "prompt_tokens": usage.prompt_tokens,
                             "completion_tokens": usage.completion_tokens,
                             "cached_tokens": usage.cached_tokens,
                             "cache_write_tokens": usage.cache_write_tokens,
-                            "attempts": attempts.clone(),
+                            "attempts": event.attempts,
                         }),
                     );
                 }
-                attempts.push(format!("{}:ok", tier.name));
-                result = Some((tier, body, actual_model, usage, cost_usd, cost_kind));
+                event.attempts.push(format!("{}:ok", tier.name));
+                response = Some(body);
                 break;
             }
-            Err(e) => {
-                let ms = u64::try_from(tier_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                if !e.starts_with("cost guard:") {
-                    shared.usage.record_attempt(&RouteEvent {
-                        at: unix_now(),
-                        tier: Some(tier.name.clone()),
-                        model: Some(model.clone()),
-                        billing: tier.billing.map(|b| b.as_str().to_owned()),
-                        latency_ms: ms,
-                        ..RouteEvent::default()
+            Err(error) => {
+                failures.push(format!("{}:{error}", tier.name));
+                if let Some(reason) = error.skip_reason() {
+                    skipped.push(RouteSkip {
+                        tier: tier.name.clone(),
+                        reason,
                     });
-                    shared.set_tier(&tier.name, Err(format!("request failed: {e}")), ms);
-                    shared
-                        .route_health
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .get_mut(&tier.name)
-                        .observe(
-                            false,
-                            None,
-                            e == "HTTP 429",
-                            None,
-                            Duration::from_secs(60),
-                            Instant::now(),
-                        );
                 }
-                attempts.push(format!("{}:{e}", tier.name));
+                match error {
+                    DispatchError::Capacity(denied) => {
+                        fallback_reason = Some("capacity_fallback");
+                        if denied == Denied::Busy
+                            && !queue
+                            && shared.config.routing.capacity_wait_ms != 0
+                        {
+                            queue_retry.get_or_insert(choice);
+                        }
+                    }
+                    DispatchError::Upstream {
+                        message,
+                        affects_health,
+                    } => {
+                        let ms = latency_ms(attempt.started.elapsed());
+                        shared.usage.record_attempt(&RouteEvent {
+                            at: unix_now(),
+                            tier: Some(tier.name.clone()),
+                            model: Some(choice.model.clone()),
+                            billing: tier.billing.map(|b| b.as_str().to_owned()),
+                            latency_ms: ms,
+                            ..RouteEvent::default()
+                        });
+                        if affects_health && choice.model == tier.model {
+                            observe_failure(shared, tier, &message, ms);
+                        }
+                        event.attempts.push(format!("{}:{message}", tier.name));
+                        fallback_reason = Some("provider_fallback");
+                    }
+                    DispatchError::Policy(message) => {
+                        event.attempts.push(format!("{}:{message}", tier.name));
+                    }
+                    DispatchError::MeteredBusy | DispatchError::Deadline => {}
+                }
             }
         }
     }
-    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let event = RouteEvent {
-        at: unix_now(),
-        lane,
-        tier: result.as_ref().map(|(t, ..)| t.name.clone()),
-        model: result.as_ref().map(|(_, _, m, ..)| m.clone()),
-        billing: result
-            .as_ref()
-            .and_then(|(t, ..)| t.billing.map(|b| b.as_str().to_owned())),
-        attempts: attempts.clone(),
-        latency_ms,
-        ok: result.is_some(),
-        prompt_tokens: result.as_ref().and_then(|(.., u, _, _)| u.prompt_tokens),
-        completion_tokens: result
-            .as_ref()
-            .and_then(|(.., u, _, _)| u.completion_tokens),
-        cached_tokens: result.as_ref().and_then(|(.., u, _, _)| u.cached_tokens),
-        cache_write_tokens: result
-            .as_ref()
-            .and_then(|(.., u, _, _)| u.cache_write_tokens),
-        cost_usd: result.as_ref().and_then(|(.., c, _)| *c),
-        cost_kind: result.as_ref().and_then(|(.., k)| k.map(str::to_owned)),
-    };
-    let _ = shared.spool.append(
-        "logs/routing",
-        serde_json::to_value(&event).unwrap_or(Value::Null),
-    );
-    shared.usage.record_request(&event, false);
-    *shared.last_route.write().unwrap_or_else(|p| p.into_inner()) = Some(event.clone());
-
-    match result {
-        Some((tier, body, _model, ..)) => {
-            if shared.config.routing.log_conversations && !request.local_only {
+    event.skipped = skipped;
+    record_route(shared, &mut event, started, false, user_turn);
+    let (status, body) = match response {
+        Some(body) => {
+            if user_turn && shared.config.routing.log_conversations && !request.local_only {
                 let _ = shared.spool.append_sync(
                     "conversations",
                     json!({
-                        "tier": tier.name,
-                        "latency_ms": latency_ms,
+                        "tier": event.tier,
+                        "latency_ms": event.latency_ms,
                         "request": {"model": request.body.get("model"), "messages": request.body.get("messages")},
                         "response": body.pointer("/choices/0/message"),
                         "response_kind": response_kind(&body),
@@ -918,25 +1038,79 @@ pub fn route(shared: &Shared, request: &RouteRequest) -> Routed {
                     }),
                 );
             }
-            Routed {
-                status: 200,
-                body,
-                tier: Some(tier.name.clone()),
-                attempts,
-                event: Some(event),
-            }
+            (200, body)
         }
-        None => Routed {
-            status: 503,
-            body: error_body(
-                &format!("all tiers failed: {}", attempts.join("; ")),
-                "service_unavailable",
-            ),
-            tier: None,
-            attempts,
-            event: Some(event),
-        },
+        None => {
+            let message = if failures.is_empty() {
+                "no eligible tier".to_owned()
+            } else {
+                format!("all tiers failed: {}", failures.join("; "))
+            };
+            (503, error_body(&message, "service_unavailable"))
+        }
+    };
+    Routed {
+        status,
+        body,
+        tier: event.tier.clone(),
+        attempts: event.attempts.clone(),
+        event: Some(event),
     }
+}
+
+fn latency_ms(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn record_route(
+    shared: &Shared,
+    event: &mut RouteEvent,
+    started: Instant,
+    invalid: bool,
+    user_turn: bool,
+) {
+    event.at = unix_now();
+    event.latency_ms = latency_ms(started.elapsed());
+    shared.usage.record_request(event, invalid);
+    let _ = shared.spool.append(
+        "logs/routing",
+        serde_json::to_value(&*event).unwrap_or(Value::Null),
+    );
+    if user_turn {
+        *shared.last_route.write().unwrap_or_else(|p| p.into_inner()) = Some(event.clone());
+    }
+}
+
+fn observe_success(
+    shared: &Shared,
+    tier: &TierConfig,
+    lane: Option<RouteLane>,
+    usage: TurnUsage,
+    ms: u64,
+) {
+    shared.set_tier(&tier.name, Ok(Value::Null), ms);
+    let now = Instant::now();
+    let mut health = shared
+        .route_health
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let provider = health.get_mut(&tier.name);
+    // This transport measures full completions. The TTFT ceiling remains
+    // independent of full generation time, even on the fast lane.
+    provider.observe(true, None, false, usage.cached_tokens, Duration::ZERO, now);
+    if let Some(lane) = lane {
+        provider.observe_completion_latency(lane, ms, now);
+    }
+}
+
+fn observe_failure(shared: &Shared, tier: &TierConfig, error: &str, ms: u64) {
+    shared.set_tier(&tier.name, Err(format!("request failed: {error}")), ms);
+    shared
+        .route_health
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_mut(&tier.name)
+        .observe(false, None, false, None, Duration::ZERO, Instant::now());
 }
 
 /// Token accounting from a completion's `usage` block — the same shapes
@@ -1097,6 +1271,192 @@ mod tests {
 
     fn names(plan: &[(&TierConfig, String)]) -> Vec<String> {
         plan.iter().map(|(t, _)| t.name.clone()).collect()
+    }
+
+    fn test_request(model: &str) -> RouteRequest {
+        RouteRequest {
+            body: json!({"model": model, "messages":[{"role":"user", "content":"test"}]}),
+            local_only: false,
+        }
+    }
+
+    #[test]
+    fn catalog_miss_is_an_exclusion_even_without_an_alternative() {
+        let (mut shared, _dir) = shared();
+        let body = r#"{"data":[{"id":"other-model"}]}"#;
+        let catalog = FixtureServer::always(FixtureResponse::RawHttp {
+            response: format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        })
+        .unwrap();
+        let mut tier = shared.config.tiers[2].clone();
+        tier.base_url = catalog.base_url();
+        shared.set_tier_probe(&tier.name, crate::probes::probe_tier(&tier), 1);
+        shared.set_tier(&tier.name, Ok(Value::Null), 1);
+        assert!(!shared.tier_healthy(&tier.name));
+        shared.config.tiers = vec![tier];
+        let routed = route(&shared, &test_request("auto"));
+        assert_eq!(routed.status, 503);
+        assert_eq!(
+            routed.event.unwrap().skipped[0].reason,
+            "configured_model_missing"
+        );
+        assert_eq!(
+            catalog.request_count(),
+            1,
+            "catalog only, no completion sent"
+        );
+    }
+
+    #[test]
+    fn named_tool_calls_require_a_compatible_route_and_matching_reply() {
+        let (mut shared, _dir) = shared();
+        let unsuitable = FixtureServer::always(FixtureResponse::ok("text only")).unwrap();
+        let good = json!({"model":"tool-model", "choices":[{"message":{"content":"fixture",
+            "tool_calls":[{"id":"1","type":"function","function":{"name":"search","arguments":"{}"}}]}}]});
+        let (good_url, good_server) = completion_server(good);
+        let mut lacks_tools = shared.config.tiers[2].clone();
+        lacks_tools.supports_tools = Some(false);
+        let mut ignores_choice = shared.config.tiers[1].clone();
+        ignores_choice.base_url = unsuitable.base_url();
+        let mut supports_tools = shared.config.tiers[2].clone();
+        supports_tools.name = "tools".into();
+        supports_tools.base_url = good_url;
+        shared.config.tiers = vec![lacks_tools, ignores_choice, supports_tools];
+
+        let mut request = test_request("auto");
+        request.body["tool_choice"] = json!({"type":"function", "function":{"name":"search"}});
+        request.body["tools"] = json!([{"type":"function", "function":{"name":"search"}}]);
+        let routed = route(&shared, &request);
+        assert_eq!(routed.tier.as_deref(), Some("tools"));
+        let event = routed.event.unwrap();
+        assert_eq!(event.lane.as_deref(), Some("TOOL_TASK"));
+        assert_eq!(event.skipped[0].reason, "tools_unsupported");
+        assert_eq!(unsuitable.request_count(), 1);
+        assert!(routed.attempts[0].contains("omitted the required tool call"));
+        good_server.join().unwrap();
+    }
+
+    #[test]
+    fn busy_account_is_bypassed_including_its_other_tiers() {
+        let (mut shared, _dir) = shared();
+        let fallback = FixtureServer::always(FixtureResponse::ok("fallback")).unwrap();
+        let mut primary = shared.config.tiers[2].clone();
+        primary.prefer_lanes = vec![RouteLane::FastChat];
+        let mut alias = primary.clone();
+        alias.name = "hai-other".into();
+        alias.capacity_group = Some("hai".into());
+        let mut backup = shared.config.tiers[1].clone();
+        backup.base_url = fallback.base_url();
+        shared.config.tiers = vec![primary, alias, backup];
+        let limits = shared.config.routing.provider_capacity.get("hai");
+        let _held = shared
+            .provider_capacity
+            .acquire("hai", limits, None)
+            .unwrap();
+        let routed = route(&shared, &test_request("auto"));
+        assert_eq!(routed.status, 200);
+        assert_eq!(routed.tier.as_deref(), Some("llm_master"));
+        assert_eq!(routed.attempts, ["llm_master:ok"]);
+        let event = routed.event.unwrap();
+        assert_eq!(event.selection_reason, Some("capacity_fallback"));
+        assert_eq!(
+            event
+                .skipped
+                .iter()
+                .map(|skip| skip.reason)
+                .collect::<Vec<_>>(),
+            ["capacity_busy", "capacity_busy"]
+        );
+    }
+
+    #[test]
+    fn upstream_rate_limit_blocks_even_an_explicit_sibling_request() {
+        let (mut shared, _dir) = shared();
+        let fixture = FixtureServer::always(FixtureResponse::RawHttp { response:
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+        }).unwrap();
+        let mut primary = shared.config.tiers[2].clone();
+        primary.base_url = fixture.base_url();
+        let mut alias = primary.clone();
+        alias.name = "hai-other".into();
+        alias.capacity_group = Some("hai".into());
+        shared.config.tiers = vec![primary, alias];
+        assert_eq!(
+            route(&shared, &test_request("hai")).attempts,
+            ["hai:HTTP 429"]
+        );
+        let sibling = route(&shared, &test_request("hai-other"));
+        assert!(sibling.attempts.is_empty());
+        assert_eq!(
+            sibling.event.unwrap().skipped[0].reason,
+            "capacity_cooldown"
+        );
+        assert_eq!(fixture.request_count(), 1);
+        assert!(shared.route_health.lock().unwrap().get("hai").is_none());
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
+        let date = httpdate::fmt_http_date(now + Duration::from_secs(20));
+        assert_eq!(
+            retry_after(&[("Retry-After".into(), date)], now),
+            Duration::from_secs(20)
+        );
+    }
+
+    #[test]
+    fn account_window_stays_exhausted_across_aliases_and_restart() {
+        let (mut shared, dir) = shared();
+        let fixture = FixtureServer::always(FixtureResponse::ok("ok")).unwrap();
+        let mut primary = shared.config.tiers[2].clone();
+        primary.base_url = fixture.base_url();
+        let mut alias = primary.clone();
+        alias.name = "hai-other".into();
+        alias.capacity_group = Some("hai".into());
+        shared.config.tiers = vec![primary, alias];
+        shared
+            .config
+            .routing
+            .provider_capacity
+            .get_mut("hai")
+            .unwrap()
+            .windows = vec![crate::config::ProviderRequestWindow {
+            seconds: 60,
+            max_requests: 1,
+        }];
+        assert_eq!(route(&shared, &test_request("hai")).status, 200);
+        let blocked = |shared: &Shared| {
+            let reply = route(shared, &test_request("hai-other"));
+            assert_eq!(reply.status, 503);
+            assert_eq!(
+                reply.event.unwrap().skipped[0].reason,
+                "capacity_window_exhausted"
+            );
+        };
+        blocked(&shared);
+        let config = shared.config.clone();
+        drop(shared);
+        let spool = Spool::new(dir.path().join("spool"), "pi").unwrap();
+        blocked(&Shared::new(config, spool, 2, None));
+        assert_eq!(fixture.request_count(), 1);
+    }
+
+    #[test]
+    fn explicit_model_failure_does_not_bench_the_configured_model() {
+        let (mut shared, _dir) = shared();
+        let fixture = FixtureServer::start(vec![
+            FixtureResponse::Status { code: 404 },
+            FixtureResponse::ok("configured model"),
+        ])
+        .unwrap();
+        let mut tier = shared.config.tiers[2].clone();
+        tier.base_url = fixture.base_url();
+        shared.config.tiers = vec![tier];
+        shared.set_tier("hai", Ok(Value::Null), 1);
+        assert_eq!(route(&shared, &test_request("hai/missing")).status, 503);
+        assert!(shared.tier_healthy("hai"));
+        assert_eq!(route(&shared, &test_request("auto")).status, 200);
+        assert_eq!(fixture.request_count(), 2);
     }
 
     fn completion_failure_fixture(
@@ -1387,6 +1747,8 @@ mod tests {
             privacy_ok_for_private_memory: Some(true),
             context_limit_tokens: None,
             approx_tpm_limit: None,
+            capacity_group: None,
+            supports_tools: None,
             reasoning_suppression: Some(true),
             extra_body: None,
             strip_fields: Vec::new(),
@@ -1735,6 +2097,7 @@ mod tests {
         // Nothing probed yet: try everything eligible (local is not: too long).
         assert_eq!(names(&plan(&s, &req).expect("plan")), ["llm_master", "hai"]);
 
+        s.set_tier("llm_master", Err("probe failed".into()), 1);
         s.set_tier("hai", Ok(Value::Null), 1);
         assert_eq!(
             names(&plan(&s, &req).expect("plan")),
@@ -1843,12 +2206,14 @@ mod tests {
     fn unhinted_requests_are_classified_into_lanes() {
         let (s, _dir) = shared();
         let lane = |body: Value| {
+            let tokens = prompt_tokens_est(&body);
             route_lane(
                 &s,
                 &RouteRequest {
                     body,
                     local_only: false,
                 },
+                tokens,
             )
         };
         let user = json!({"role": "user", "content": "hi"});

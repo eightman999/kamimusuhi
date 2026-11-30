@@ -91,6 +91,23 @@ struct RegistryState {
 struct Slots {
     total: usize,
     per_executor: HashMap<String, usize>,
+    workflow_changed: bool,
+}
+
+impl Slots {
+    fn admits(&self, executor: &ExecutorSpec, max_total: usize) -> bool {
+        self.total < max_total
+            && self.per_executor.get(&executor.name).copied().unwrap_or(0) < executor.max_concurrent
+    }
+
+    fn reserve(&mut self, executor: &ExecutorSpec, max_total: usize) -> bool {
+        if !self.admits(executor, max_total) {
+            return false;
+        }
+        self.total += 1;
+        *self.per_executor.entry(executor.name.clone()).or_default() += 1;
+        true
+    }
 }
 
 pub struct TaskPlane {
@@ -448,10 +465,7 @@ impl TaskPlane {
             if cancel.load(Ordering::Relaxed) {
                 return false;
             }
-            let mine = slots.per_executor.get(&executor.name).copied().unwrap_or(0);
-            if slots.total < self.config.max_concurrent && mine < executor.max_concurrent {
-                slots.total += 1;
-                *slots.per_executor.entry(executor.name.clone()).or_default() += 1;
+            if slots.reserve(executor, self.config.max_concurrent) {
                 return true;
             }
             slots = self
@@ -464,13 +478,9 @@ impl TaskPlane {
 
     fn try_acquire(self: &Arc<Self>, executor: &ExecutorSpec) -> Option<RunSlot> {
         let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
-        let mine = slots.per_executor.get(&executor.name).copied().unwrap_or(0);
-        if slots.total >= self.config.max_concurrent || mine >= executor.max_concurrent {
-            return None;
-        }
-        slots.total += 1;
-        *slots.per_executor.entry(executor.name.clone()).or_default() += 1;
-        Some(RunSlot::new(self, &executor.name))
+        slots
+            .reserve(executor, self.config.max_concurrent)
+            .then(|| RunSlot::new(self, &executor.name))
     }
 
     fn release(&self, executor: &str) {
@@ -479,8 +489,26 @@ impl TaskPlane {
         if let Some(n) = slots.per_executor.get_mut(executor) {
             *n = n.saturating_sub(1);
         }
+        slots.workflow_changed = true;
         drop(slots);
         self.slot_freed.notify_all();
+    }
+
+    fn notify_workflows(&self) {
+        self.slots
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .workflow_changed = true;
+        self.slot_freed.notify_all();
+    }
+
+    fn wait_for_workflows(&self, interval: Duration) {
+        let slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut slots, _) = self
+            .slot_freed
+            .wait_timeout_while(slots, interval, |slots| !slots.workflow_changed)
+            .unwrap_or_else(|p| p.into_inner());
+        slots.workflow_changed = false;
     }
 
     fn result_path(&self, task_id: &str) -> PathBuf {
@@ -495,13 +523,14 @@ impl TaskPlane {
 
     fn store_result(&self, spool: &Spool, record: &Value) -> bool {
         let id = record["task_id"].as_str().unwrap_or("unknown");
-        let _ = std::fs::create_dir_all(&self.results_dir);
-        let stored = atomic_write(
-            &self.result_path(id),
-            &serde_json::to_vec_pretty(record).unwrap_or_default(),
-        )
-        .is_ok();
-        let _ = spool.append_sync("logs/task-results", record.clone());
+        let stored = serde_json::to_vec_pretty(record)
+            .is_ok_and(|bytes| atomic_write(&self.result_path(id), &bytes).is_ok());
+        let mut audit = record.clone();
+        if !stored && record.get("workflow").is_some() {
+            audit["status"] = json!(TaskStatus::Failed);
+            audit["workflow"]["checkpoint_error"] = json!("result_storage_failed");
+        }
+        let _ = spool.append_sync("logs/task-results", audit);
         // Keep the newest results locally.
         if let Ok(dir) = std::fs::read_dir(&self.results_dir) {
             let mut files: Vec<(SystemTime, PathBuf)> = dir
@@ -624,6 +653,22 @@ impl Drop for RunSlot {
     }
 }
 
+struct RunningTask<'a> {
+    plane: &'a TaskPlane,
+    task_id: &'a str,
+}
+
+impl Drop for RunningTask<'_> {
+    fn drop(&mut self) {
+        self.plane
+            .running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(self.task_id);
+        self.plane.notify_workflows();
+    }
+}
+
 /// Everything a worker needs, detached from `Shared`.
 struct Job {
     plane: Arc<TaskPlane>,
@@ -668,6 +713,15 @@ fn parse_kind(value: &Value) -> Result<TaskKind, (u16, Value)> {
 
 /// Executors with whether each can take work now: installed, and not
 /// waiting for the operator to log in.
+fn executor_ready(plane: &TaskPlane, executor: &dyn TaskExecutor, catalog: &ModelCatalog) -> bool {
+    let name = &executor.spec().name;
+    let signed_out = catalog
+        .executors
+        .get(name)
+        .is_some_and(ax::catalog::CatalogEntry::needs_login);
+    executor.health().ok && !signed_out && plane.auth_retry_after(name).is_none()
+}
+
 fn candidates(
     plane: &TaskPlane,
     registry: &ExecutorRegistry,
@@ -676,16 +730,7 @@ fn candidates(
     registry
         .all()
         .iter()
-        .map(|e| {
-            let signed_out = catalog
-                .executors
-                .get(&e.spec().name)
-                .is_some_and(ax::catalog::CatalogEntry::needs_login);
-            (
-                Arc::clone(e),
-                e.health().ok && !signed_out && plane.auth_retry_after(&e.spec().name).is_none(),
-            )
-        })
+        .map(|e| (Arc::clone(e), executor_ready(plane, e.as_ref(), catalog)))
         .collect()
 }
 
@@ -1186,6 +1231,10 @@ fn run_job(job: Job) {
     } = job;
     let mut request = request;
     let task_id = request.task_id.clone();
+    let _running = RunningTask {
+        plane: &plane,
+        task_id: &task_id,
+    };
     let spec = executor.spec().clone();
     let finish = |status: TaskStatus, note: &str, detail: Value| {
         board.update(
@@ -1195,14 +1244,6 @@ fn run_job(job: Job) {
             Some(("system", note)),
             Some(detail),
         );
-        plane
-            .running
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&task_id);
-        if workflow.is_some() {
-            plane.slot_freed.notify_all();
-        }
     };
     let slot = slot.or_else(|| {
         plane
@@ -1515,7 +1556,6 @@ fn run_job(job: Job) {
             "diff_stat": diff_stat,
             "eval_passed": grade.as_ref().map(|g| g.passed),
             "candidate_head": candidate_head,
-            "artifact_check_passed": verification,
         }),
     );
 }
@@ -2242,13 +2282,36 @@ impl WorkflowRoute<'_> {
             Self::Pinned(target) => target == node,
         }
     }
+
+    pub(crate) fn peers(self, shared: &Shared) -> Vec<&crate::config::PeerConfig> {
+        let mut peers: Vec<_> = shared
+            .config
+            .peers
+            .iter()
+            .filter(|peer| self.allows(&peer.id))
+            .collect();
+        if matches!(self, Self::Unpinned) {
+            let health = shared.peers.read().unwrap_or_else(|p| p.into_inner());
+            peers.sort_by_key(|peer| match health.get(&peer.id) {
+                Some(probe) if probe.healthy => 0,
+                Some(probe) if probe.checked_at != 0 => 2,
+                _ => 1,
+            });
+        }
+        peers
+    }
 }
 
 fn workflow_route<'a>(action: &str, request: &'a Value) -> Option<WorkflowRoute<'a>> {
     match action {
-        "delegate" if request.get("steps").is_some() => Some(request["workflow_node"].as_str()
-            .map_or(WorkflowRoute::Unpinned, WorkflowRoute::Pinned)),
-        "status" | "cancel" => workflow::request_id(request).map(|(node, _)| WorkflowRoute::Pinned(node)),
+        "delegate" if request.get("steps").is_some() => Some(
+            request["workflow_node"]
+                .as_str()
+                .map_or(WorkflowRoute::Unpinned, WorkflowRoute::Pinned),
+        ),
+        "status" | "cancel" => {
+            workflow::request_id(request).map(|(node, _)| WorkflowRoute::Pinned(node))
+        }
         _ => None,
     }
 }
@@ -2264,7 +2327,8 @@ pub(crate) fn workflow_tool_route<'a>(name: &str, args: &'a Value) -> Option<Wor
 /// `local_only` so they are never forwarded again.
 pub fn handle_or_forward(shared: &Shared, request: &Value, by: &str) -> (u16, Value, String) {
     let workflow = workflow_route(request["action"].as_str().unwrap_or(""), request);
-    if shared.task_plane.is_some() && workflow.is_none_or(|route| route.allows(&shared.config.node.id))
+    if shared.task_plane.is_some()
+        && workflow.is_none_or(|route| route.allows(&shared.config.node.id))
         || request["local_only"].as_bool().unwrap_or(false)
     {
         let mut request = request.clone();
@@ -2280,10 +2344,11 @@ pub fn handle_or_forward(shared: &Shared, request: &Value, by: &str) -> (u16, Va
         404,
         json!({"error": "no task plane on this node or its peers"}),
     );
-    for peer in &shared.config.peers {
-        if workflow.is_some_and(|route| !route.allows(&peer.id)) {
-            continue;
-        }
+    let peers = workflow.map_or_else(
+        || shared.config.peers.iter().collect(),
+        |route| route.peers(shared),
+    );
+    for peer in peers {
         match crate::tools::post_peer(
             &shared.peer_url(peer),
             "/v1/agents",
@@ -2295,7 +2360,13 @@ pub fn handle_or_forward(shared: &Shared, request: &Value, by: &str) -> (u16, Va
         ) {
             // An unanswered workflow admission may already have committed.
             // Never turn its retry into a new workflow on a different node.
-            None if workflow.is_some() => return (503, json!({"error": "workflow node did not reply; retry on the same node"}), peer.id.clone()),
+            None if workflow.is_some() => {
+                return (
+                    503,
+                    json!({"error": "workflow node did not reply; retry on the same node", "node": peer.id}),
+                    peer.id.clone(),
+                );
+            }
             None | Some((404, _)) => {}
             Some((status, reply)) if status == 200 => return (status, reply, peer.id.clone()),
             Some((status, reply)) if workflow.is_some() => return (status, reply, peer.id.clone()),
@@ -2350,7 +2421,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         f(
             "task_delegate",
-            "Delegate explicitly requested or longer work to external agents. Returns a task id immediately; check later with task_status. For a job with independent parts or dependencies, use steps and a stable idempotency_key. Workflows are read-only. Single tasks may use workspace_write in an isolated branch.",
+            "Use direct tools for routine inspection. Delegate explicitly requested work or longer work unavailable through direct tools to external agents. Returns a task id immediately. Check later with task_status. For a job with independent parts or dependencies, use steps and a stable idempotency_key. Workflows are read-only. Single tasks may use workspace_write in an isolated branch.",
             json!({"type": "object", "properties": {
                 "objective": {"type": "string", "description": "what to find out or do, self-contained"},
                 "kind": {"type": "string", "enum": ["research", "coding", "review", "debug", "planning", "background", "general"]},
@@ -2367,6 +2438,7 @@ pub fn definitions() -> Vec<Value> {
                     "id": {"type": "string"}, "objective": {"type": "string"},
                     "kind": {"type": "string", "enum": ["research", "coding", "review", "debug", "planning", "background", "general"]},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
+                   "success_criteria": {"type": "array", "items": {"type": "string"}},
                     "must_contain_all": {"type": "array", "items": {"type": "string"}, "description": "literal strings the completed report must contain"},
                     "include_dependency_context": {"type": "boolean", "description": "forward excerpts from successful predecessors to this executor"}},
                     "required": ["id", "objective"]}},
@@ -2999,6 +3071,381 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn workflow_fixture() -> (Shared, tempfile::TempDir) {
+        let (shared, dir) = fixture_with(
+            true,
+            &json!({"max_concurrent": 2}),
+            &json!({"max_concurrent": 1}),
+        );
+        let executors = dir.path().join("executors.json");
+        let mut config: Value =
+            serde_json::from_slice(&std::fs::read(&executors).unwrap()).unwrap();
+        let models = config["executors"].as_array_mut().unwrap();
+        let mut second = models[0].clone();
+        second["name"] = json!("other");
+        second["prefer_for"] = json!([]);
+        second["command"] = json!(script(
+            dir.path(),
+            "other-agent",
+            "if [ \"$1\" = \"--list\" ]; then echo fake-1; exit 0; fi\n\
+             while [ $# -gt 1 ]; do shift; done\n\
+             case \"$1\" in *SHORT_DELAY*) sleep 0.65;; esac\n\
+             case \"$1\" in *CHECK_CONTEXT*) case \"$1\" in *other-result*) ;; *) exit 5;; esac;; esac\n\
+             printf '{\"type\":\"text\",\"part\":{\"text\":\"other-result\"}}\\n'"
+        ));
+        models.push(second);
+        std::fs::write(&executors, config.to_string()).unwrap();
+        let primary = config["executors"][0]["command"].as_str().unwrap();
+        let body = std::fs::read_to_string(primary).unwrap();
+        std::fs::write(primary, body.replace("case \"$1\" in *SLEEP*", concat!(
+            "case \"$1\" in *SHORT_DELAY*) sleep 0.65;; esac\n",
+            "case \"$1\" in *CHECK_CONTEXT*) case \"$1\" in *other-result*) ;; *) exit 5;; esac;; esac\n",
+            "case \"$1\" in *SLEEP*"))).unwrap();
+        shared.task_plane.as_ref().unwrap().refresh_catalog();
+        (shared, dir)
+    }
+
+    fn read_workflow(shared: &Shared, id: &str) -> Value {
+        let (status, reply) = handle(shared, &json!({"action": "status", "id": id}), "operator");
+        assert_eq!(status, 200, "{reply}");
+        reply
+    }
+
+    fn workflow_tick(shared: &Shared) {
+        workflow::tick(shared, shared.task_plane.as_ref().unwrap()).expect("workflow tick");
+    }
+
+    fn wait_workflow_job(shared: &Shared, task_id: &str) -> crate::tasks::Task {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let plane = shared.task_plane.as_ref().unwrap();
+        loop {
+            let task = shared.tasks.get(task_id).expect("task");
+            if task.status.finished() && !plane.running.lock().unwrap().contains_key(task_id) {
+                return task;
+            }
+            assert!(Instant::now() < deadline, "{task:?}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn wait_workflow(shared: &Shared, id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            workflow_tick(shared);
+            let reply = read_workflow(shared, id);
+            if matches!(
+                reply["status"].as_str(),
+                Some("done" | "failed" | "cancelled")
+            ) {
+                return reply;
+            }
+            assert!(Instant::now() < deadline, "{reply}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    #[test]
+    fn workflow_uses_two_free_executors_and_then_releases_the_join() {
+        let (shared, _dir) = workflow_fixture();
+        let graph = json!({"action": "delegate", "objective": "batch", "kind": "research",
+            "idempotency_key": "parallel", "steps": [
+                {"id": "first", "objective": "SHORT_DELAY first"},
+                {"id": "second", "objective": "SHORT_DELAY second"},
+                {"id": "join", "objective": "join both", "depends_on": ["first", "second"]}]});
+        // Same work on the previous single-task path: both independent requests
+        // choose the preferred executor; the caller releases the join itself.
+        let baseline = Instant::now();
+        let first = delegate_ok(
+            &shared,
+            json!({"objective": "SHORT_DELAY first", "kind": "research"}),
+        );
+        let second = delegate_ok(
+            &shared,
+            json!({"objective": "SHORT_DELAY second", "kind": "research"}),
+        );
+        assert_eq!(
+            wait_workflow_job(&shared, &first).detail["executor"],
+            "fake"
+        );
+        assert_eq!(
+            wait_workflow_job(&shared, &second).detail["executor"],
+            "fake"
+        );
+        let join = delegate_ok(
+            &shared,
+            json!({"objective": "join both", "kind": "research"}),
+        );
+        assert_eq!(wait_workflow_job(&shared, &join).status, TaskStatus::Done);
+        let baseline = baseline.elapsed();
+
+        let manual = Instant::now();
+        let first = delegate_ok(
+            &shared,
+            json!({"objective": "SHORT_DELAY first", "kind": "research", "executor": "fake"}),
+        );
+        let second = delegate_ok(
+            &shared,
+            json!({"objective": "SHORT_DELAY second", "kind": "research", "executor": "other"}),
+        );
+        assert_eq!(wait_workflow_job(&shared, &first).status, TaskStatus::Done);
+        assert_eq!(wait_workflow_job(&shared, &second).status, TaskStatus::Done);
+        let join = delegate_ok(
+            &shared,
+            json!({"objective": "join both", "kind": "research"}),
+        );
+        assert_eq!(wait_workflow_job(&shared, &join).status, TaskStatus::Done);
+        let manual = manual.elapsed();
+
+        let shared = Arc::new(shared);
+        workflow::spawn(&shared);
+        let improved = Instant::now();
+        let (status, accepted) = handle(&shared, &graph, "operator");
+        assert_eq!(status, 200, "{accepted}");
+        let id = accepted["task_id"].as_str().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let running = loop {
+            let running = read_workflow(&shared, id);
+            if running["steps"][1]["status"] == "running" {
+                break running;
+            }
+            assert!(Instant::now() < deadline, "{running}");
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert_eq!(running["steps"][0]["attempts"][0]["executor"], "fake");
+        assert_eq!(running["steps"][1]["attempts"][0]["executor"], "other");
+        assert_eq!(running["steps"][0]["status"], "running");
+        assert_eq!(running["steps"][1]["status"], "running");
+        assert_eq!(running["steps"][2]["attempts"], json!([]));
+        let done = loop {
+            let done = read_workflow(&shared, id);
+            if matches!(
+                done["status"].as_str(),
+                Some("done" | "failed" | "cancelled")
+            ) {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "{done}");
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let improved = improved.elapsed();
+        assert_eq!(done["status"], "done", "{done}");
+        let task_id = done["steps"][2]["attempts"][0]["task_id"].as_str().unwrap();
+        let join = shared.tasks.get(task_id).expect("join on board");
+        assert_eq!(
+            join.depends_on,
+            [
+                id,
+                done["steps"][0]["attempts"][0]["task_id"].as_str().unwrap(),
+                done["steps"][1]["attempts"][0]["task_id"].as_str().unwrap()
+            ]
+        );
+        eprintln!(
+            "routing workflow fixture: previous_auto={}ms, previous_manual_parallel={}ms, workflow={}ms, vs_auto={:.2}x, vs_manual={:.2}x",
+            baseline.as_millis(),
+            manual.as_millis(),
+            improved.as_millis(),
+            baseline.as_secs_f64() / improved.as_secs_f64(),
+            manual.as_secs_f64() / improved.as_secs_f64(),
+        );
+    }
+
+    #[test]
+    fn workflow_retries_a_failed_check_and_resumes_from_persisted_evidence() {
+        let (shared, dir) = workflow_fixture();
+        let graph = json!({"action": "delegate", "objective": "review", "kind": "research",
+            "idempotency_key": "review", "max_attempts": 2, "steps": [
+                {"id": "check", "objective": "find evidence", "must_contain_all": ["other-result"]},
+                {"id": "next", "objective": "CHECK_CONTEXT", "depends_on": ["check"],
+                    "include_dependency_context": true}]});
+        let (status, accepted) = handle(&shared, &graph, "operator");
+        assert_eq!(status, 200, "{accepted}");
+        let id = accepted["task_id"].as_str().unwrap();
+        workflow_tick(&shared);
+        let failed = read_workflow(&shared, id);
+        let first_id = failed["steps"][0]["attempts"][0]["task_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            wait_workflow_job(&shared, first_id).status,
+            TaskStatus::Failed
+        );
+        assert_eq!(
+            read_workflow(&shared, id)["steps"][1]["attempts"],
+            json!([])
+        );
+        workflow_tick(&shared);
+        let retried = read_workflow(&shared, id);
+        assert_eq!(
+            retried["steps"][0]["attempts"][0]["result"],
+            "artifact_check_failed"
+        );
+        assert_eq!(retried["steps"][0]["attempts"][1]["executor"], "other");
+        let second_id = retried["steps"][0]["attempts"][1]["task_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            wait_workflow_job(&shared, second_id).status,
+            TaskStatus::Done
+        );
+        // Simulated restart after the result is durable and before scheduling its successor.
+        let config = shared.config.clone();
+        let plane = shared.task_plane.as_ref().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Arc::strong_count(plane) > 1 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(shared);
+        let spool = Spool::new(dir.path().join("spool"), "test").unwrap();
+        let shared = Shared::new(config, spool, 2, None);
+        let done = wait_workflow(&shared, id);
+        assert_eq!(done["status"], "done", "{done}");
+        assert_eq!(done["steps"][0]["attempts"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            done["steps"][0]["checkpoint"]["evidence_id"],
+            format!("ev-task-{second_id}")
+        );
+        assert_eq!(done["steps"][1]["attempts"].as_array().unwrap().len(), 1);
+        let (_, replay) = handle(&shared, &graph, "operator");
+        assert_eq!(replay["task_id"], id);
+        assert_eq!(replay["deduplicated"], true);
+    }
+
+    #[test]
+    fn workflow_deduplicates_concurrent_requests_and_rejects_cycles_or_writes() {
+        let (shared, _dir) = fixture(false);
+        let graph = json!({"action": "delegate", "objective": "batch", "idempotency_key": "stable",
+            "steps": [{"id": "first", "objective": "read"}, {"id": "second", "objective": "read", "depends_on": ["first"]}]});
+        let ((first, accepted), (second, replay)) = std::thread::scope(|scope| {
+            let request = || handle(&shared, &graph, "operator");
+            let one = scope.spawn(request);
+            let two = scope.spawn(request);
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert_eq!((first, second), (200, 200));
+        assert_eq!(accepted["task_id"], replay["task_id"]);
+        assert_ne!(accepted["deduplicated"], replay["deduplicated"]);
+        let mut bad = graph.clone();
+        bad["objective"] = json!("different plan");
+        assert_eq!(handle(&shared, &bad, "operator").0, 409);
+        bad["steps"][0]["depends_on"] = json!(["second"]);
+        assert_eq!(handle(&shared, &bad, "operator").0, 400);
+        bad = graph.clone();
+        bad["permissions"] = json!("workspace_write");
+        assert_eq!(handle(&shared, &bad, "operator").0, 400);
+        let id = accepted["task_id"].as_str().unwrap();
+        assert_eq!(
+            handle(&shared, &json!({"action": "cancel", "id": id}), "mio").0,
+            404
+        );
+        assert_eq!(
+            handle(&shared, &json!({"action": "cancel", "id": id}), "operator").0,
+            200
+        );
+        let cancelled = read_workflow(&shared, id);
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(
+            cancelled["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|step| step["attempts"] == json!([]))
+        );
+    }
+
+    #[test]
+    fn workflow_does_not_retry_an_attempt_with_an_unknown_result() {
+        let (shared, _dir) = workflow_fixture();
+        let graph = json!({"action": "delegate", "objective": "batch", "kind": "research",
+            "idempotency_key": "missing-result", "max_attempts": 2, "steps": [
+                {"id": "first", "objective": "read"},
+                {"id": "second", "objective": "read", "depends_on": ["first"]}]});
+        let (status, accepted) = handle(&shared, &graph, "operator");
+        assert_eq!(status, 200, "{accepted}");
+        let id = accepted["task_id"].as_str().unwrap();
+        workflow_tick(&shared);
+        let running = read_workflow(&shared, id);
+        let first = running["steps"][0]["attempts"][0]["task_id"]
+            .as_str()
+            .unwrap();
+        assert_eq!(wait_workflow_job(&shared, first).status, TaskStatus::Done);
+        let plane = shared.task_plane.as_ref().unwrap();
+        // Lose the test artifact before the first scheduler reconciliation.
+        std::fs::remove_file(plane.result_path(first)).unwrap();
+        let done = wait_workflow(&shared, id);
+        assert_eq!(done["status"], "failed", "{done}");
+        assert_eq!(done["steps"][0]["reason"], "interrupted_or_result_missing");
+        assert_eq!(done["steps"][0]["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(done["steps"][1]["status"], "blocked");
+        assert_eq!(done["steps"][1]["attempts"], json!([]));
+    }
+
+    #[test]
+    fn workflow_tries_another_executor_when_the_preferred_one_reaches_quota() {
+        let (shared, dir) = workflow_fixture();
+        let path = dir.path().join("executors.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["executors"][0]["quota"] = json!({"max_tasks_per_day": 1});
+        std::fs::write(path, config.to_string()).unwrap();
+        let first = delegate_ok(&shared, json!({"objective": "one", "kind": "research"}));
+        assert_eq!(
+            wait_workflow_job(&shared, &first).detail["executor"],
+            "fake"
+        );
+        let graph = json!({"action": "delegate", "objective": "batch", "kind": "research",
+            "idempotency_key": "after-quota", "steps": [{"id": "step", "objective": "read"}]});
+        let (status, accepted) = handle(&shared, &graph, "operator");
+        assert_eq!(status, 200, "{accepted}");
+        let done = wait_workflow(&shared, accepted["task_id"].as_str().unwrap());
+        assert_eq!(done["status"], "done", "{done}");
+        assert_eq!(done["steps"][0]["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(done["steps"][0]["attempts"][0]["executor"], "other");
+    }
+
+    #[test]
+    fn workflow_forwarding_prefers_a_healthy_peer_and_keeps_an_explicit_pin() {
+        let (mut shared, _dir) = fixture(false);
+        shared.config.peers = serde_json::from_value(json!([
+            {"id": "down", "role": "cognition", "url": "http://127.0.0.1:1"},
+            {"id": "unknown", "role": "cognition", "url": "http://127.0.0.1:2"},
+            {"id": "healthy", "role": "cognition", "url": "http://127.0.0.1:3"}
+        ]))
+        .unwrap();
+        {
+            let mut probes = shared.peers.write().unwrap();
+            probes
+                .entry("down".to_owned())
+                .or_default()
+                .record(Err("offline".to_owned()), 0);
+            probes
+                .entry("healthy".to_owned())
+                .or_default()
+                .record(Ok(json!({})), 1);
+        }
+        let peer_ids = |route: WorkflowRoute<'_>| {
+            route
+                .peers(&shared)
+                .iter()
+                .map(|peer| peer.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        let graph = json!({"steps": []});
+        assert_eq!(
+            peer_ids(workflow_tool_route("task_delegate", &graph).unwrap()),
+            ["healthy", "unknown", "down"]
+        );
+        let pinned = json!({"steps": [], "workflow_node": "down"});
+        assert_eq!(
+            peer_ids(workflow_route("delegate", &pinned).unwrap()),
+            ["down"]
+        );
+        let existing = json!({"id": "w.down.1"});
+        assert_eq!(
+            peer_ids(workflow_tool_route("task_status", &existing).unwrap()),
+            ["down"]
+        );
     }
 
     #[test]

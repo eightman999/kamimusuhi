@@ -142,7 +142,6 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
             "approx_tpm_limit": tier.approx_tpm_limit,
             "capacity_group": hash(tier.capacity_group()),
             "supports_tools": tier.supports_tools,
-            "timeout_secs": tier.timeout_secs,
             "extra_body": body_hash(&tier.extra_body)?,
             "strip_fields": tier.strip_fields,
             "prefer_lanes": tier.prefer_lanes,
@@ -152,7 +151,10 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
     if models.len() > MAX_MODELS {
         return Err("IDENTITY_MODEL_LIMIT".to_owned());
     }
-    let capacity = config.routing.provider_capacity.iter()
+    let capacity = config
+        .routing
+        .provider_capacity
+        .iter()
         .map(|(group, limits)| (hash(group), limits))
         .collect::<BTreeMap<_, _>>();
     let components = json!({
@@ -169,8 +171,6 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
             "fast_chat_max_input_chars": config.routing.fast_chat_max_input_chars,
             "private_by_default": config.routing.private_by_default,
             "max_completion_tokens_for_cost": config.routing.max_completion_tokens_for_cost,
-            "request_timeout_secs": config.routing.request_timeout_secs,
-            "capacity_wait_ms": config.routing.capacity_wait_ms,
             "provider_capacity": capacity,
         },
         "router_implementation": hash(include_str!("router.rs")),
@@ -420,6 +420,8 @@ mod tests {
         c.tiers[0].auth_env = Some("ROTATED_CREDENTIAL_ENV".to_owned());
         c.tiers[0].timeout_secs = 7;
         c.tiers[0].probe_interval_secs = 19;
+        c.routing.request_timeout_secs = Some(30);
+        c.routing.capacity_wait_ms = 0;
         assert_eq!(initial, declaration(&c).unwrap());
         c.tiers[0].model = "model-b".to_owned();
         assert_ne!(initial["digest"], declaration(&c).unwrap()["digest"]);
@@ -430,6 +432,25 @@ mod tests {
             .unwrap()
             .insert("temperature".to_owned(), json!(0.9));
         assert_ne!(initial["digest"], declaration(&c).unwrap()["digest"]);
+    }
+
+    #[test]
+    fn capacity_and_tool_eligibility_change_the_route_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = config(dir.path(), "pi");
+        let initial = declaration(&c).unwrap()["digest"].clone();
+        c.tiers[0].capacity_group = Some("hai".to_owned());
+        let grouped = declaration(&c).unwrap()["digest"].clone();
+        assert_ne!(initial, grouped);
+        c.routing
+            .provider_capacity
+            .get_mut("hai")
+            .unwrap()
+            .max_concurrent = Some(2);
+        let capacity_changed = declaration(&c).unwrap()["digest"].clone();
+        assert_ne!(grouped, capacity_changed);
+        c.tiers[0].supports_tools = Some(false);
+        assert_ne!(capacity_changed, declaration(&c).unwrap()["digest"]);
     }
 
     #[test]

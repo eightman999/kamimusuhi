@@ -416,12 +416,15 @@ fn task_plane_tool(
     request: &Value,
     turn: Option<&str>,
 ) -> (u16, Value) {
-    if shared.task_plane.is_some() {
-        let args = match &request["arguments"] {
-            Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| json!({})),
-            Value::Null => json!({}),
-            other => other.clone(),
-        };
+    let args = match &request["arguments"] {
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| json!({})),
+        Value::Null => json!({}),
+        other => other.clone(),
+    };
+    let workflow = crate::task_orchestrator::workflow_tool_route(name, &args);
+    if shared.task_plane.is_some()
+        && workflow.is_none_or(|route| route.allows(&shared.config.node.id))
+    {
         return if name == "self_improve" {
             crate::self_improvement::call(shared, &args, turn)
         } else {
@@ -431,19 +434,35 @@ fn task_plane_tool(
     if !request["local_only"].as_bool().unwrap_or(false) {
         let mut forwarded = request.clone();
         forwarded["local_only"] = Value::Bool(true);
-        for peer in &shared.config.peers {
-            if !shared.peer_healthy(&peer.id) {
-                continue;
-            }
-            if let Some((200, v)) = post_peer(
+        let peers = workflow.map_or_else(
+            || {
+                shared
+                    .config
+                    .peers
+                    .iter()
+                    .filter(|peer| shared.peer_healthy(&peer.id))
+                    .collect()
+            },
+            |route| route.peers(shared),
+        );
+        for peer in peers {
+            match post_peer(
                 &shared.peer_url(peer),
                 "/v1/tools/call",
                 &forwarded,
                 shared.token.as_deref(),
                 PEER_CALL_TIMEOUT,
-            ) && v["error"] != json!("no task plane")
-            {
-                return (200, v);
+            ) {
+                Some((200, v)) if v["error"] != json!("no task plane") => return (200, v),
+                Some((200, _)) => {}
+                _ if workflow.is_some() => {
+                    return (
+                        200,
+                        json!({"ok": false,
+                    "error": "workflow node did not reply; retry on the same node", "node": peer.id}),
+                    );
+                }
+                _ => {}
             }
         }
     }

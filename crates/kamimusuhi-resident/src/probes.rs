@@ -100,7 +100,9 @@ pub fn probe_tier(tier: &TierConfig) -> Result<Value, String> {
         .ok_or("backend returned no model catalog")?;
     let mut has_model = false;
     for entry in catalog {
-        let id = entry["id"].as_str().filter(|id| !id.trim().is_empty())
+        let id = entry["id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
             .ok_or("backend returned an invalid model catalog")?;
         has_model |= id == tier.model;
     }

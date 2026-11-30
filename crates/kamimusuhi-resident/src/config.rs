@@ -1489,7 +1489,9 @@ impl Config {
                     !(1..=31 * 86400).contains(&window.seconds) || window.max_requests == 0
                 })
             {
-                return Err(format!("invalid capacity limits for provider group {group:?}"));
+                return Err(format!(
+                    "invalid capacity limits for provider group {group:?}"
+                ));
             }
         }
         let finite_non_negative = |v: f64| v.is_finite() && v >= 0.0;

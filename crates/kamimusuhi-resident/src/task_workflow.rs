@@ -4,16 +4,17 @@
 //! workflow progress and is never used as proof that a step succeeded.
 
 use std::collections::BTreeSet;
+use std::fs::{File, OpenOptions};
 
 use kamimusuhi_core::task_dag::{DagNode, DagNodeStatus, JoinPolicy, TaskDag, TaskPriority};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{
-    AgentBilling, Arc, CONTEXT_TOTAL_CHARS, Deserialize, Duration, ITEM_CHARS,
-    LIST_ITEMS, Mutex, NewTask, OBJECTIVE_CHARS, Ordering, Path, PathBuf, Shared, Start, TaskKind,
-    TaskPermissions, TaskPlane, TaskRequest, TaskStatus, Value, admit_executor, ax, candidates,
-    clip, json, parse_kind, select_task, start_admitted_task, strings, unix_now,
+    AgentBilling, Arc, CONTEXT_TOTAL_CHARS, Deserialize, Duration, ITEM_CHARS, LIST_ITEMS, Mutex,
+    NewTask, OBJECTIVE_CHARS, Ordering, Path, PathBuf, Shared, Start, TaskKind, TaskPermissions,
+    TaskPlane, TaskRequest, TaskStatus, Value, admit_executor, ax, clip, executor_ready, json,
+    parse_kind, select_task, start_admitted_task, strings, unix_now,
 };
 
 const MAX_ACTIVE: i64 = 16;
@@ -26,14 +27,27 @@ const EXCERPT_CHARS: usize = 1_200;
 
 type Reply = (u16, Value);
 
-pub(super) struct Store(Result<Mutex<Connection>, String>);
+pub(super) struct Store(Result<Database, String>);
+
+struct Database {
+    connection: Mutex<Connection>,
+    /// A second resident must not reconcile an attempt that is still running.
+    _owner_lock: File,
+}
 
 impl Store {
     pub(super) fn new(path: &Path) -> Self {
-        let open = || -> Result<Mutex<Connection>, String> {
+        let open = || -> Result<Database, String> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
+            let owner_lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path.with_extension("sqlite.lock"))
+                .map_err(|error| error.to_string())?;
+            owner_lock.try_lock().map_err(|error| error.to_string())?;
             let db = Connection::open(path).map_err(|error| error.to_string())?;
             db.busy_timeout(Duration::from_millis(500))
                 .map_err(|error| error.to_string())?;
@@ -49,7 +63,10 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS active_workflows ON task_workflows(active, id);",
             )
             .map_err(|error| error.to_string())?;
-            Ok(Mutex::new(db))
+            Ok(Database {
+                connection: Mutex::new(db),
+                _owner_lock: owner_lock,
+            })
         };
         Self(open())
     }
@@ -57,7 +74,11 @@ impl Store {
     fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         self.0
             .as_ref()
-            .map(|db| db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+            .map(|db| {
+                db.connection
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+            })
             .map_err(Clone::clone)
     }
 }
@@ -72,6 +93,8 @@ struct Step {
     #[serde(default)]
     depends_on: Vec<String>,
     #[serde(default)]
+    success_criteria: Vec<String>,
+    #[serde(default)]
     must_contain_all: Vec<String>,
     #[serde(default)]
     include_dependency_context: bool,
@@ -84,6 +107,7 @@ struct Plan {
     kind: TaskKind,
     context: Vec<String>,
     constraints: Vec<String>,
+    success_criteria: Vec<String>,
     max_attempts: usize,
     admission_timeout_secs: u64,
     steps: Vec<Step>,
@@ -128,8 +152,9 @@ struct Attempt {
     executor: String,
     model: Option<String>,
     billing: AgentBilling,
-    started_at: u64,
-    finished_at: Option<u64>,
+    admitted_at: u64,
+    reconciled_at: Option<u64>,
+    duration_ms: Option<u64>,
     result: Option<String>,
     evidence_id: Option<String>,
 }
@@ -331,11 +356,14 @@ fn parse_plan(args: &Value) -> Result<Plan, Reply> {
             || step.objective.chars().count() > OBJECTIVE_CHARS
             || step.depends_on.len() >= MAX_STEPS
             || step.depends_on.iter().collect::<BTreeSet<_>>().len() != step.depends_on.len()
-            || step.must_contain_all.len() > LIST_ITEMS
-            || step
-                .must_contain_all
-                .iter()
-                .any(|needle| needle.trim().is_empty() || needle.chars().count() > ITEM_CHARS)
+            || [&step.success_criteria, &step.must_contain_all]
+                .into_iter()
+                .any(|list| {
+                    list.len() > LIST_ITEMS
+                        || list
+                            .iter()
+                            .any(|item| item.trim().is_empty() || item.chars().count() > ITEM_CHARS)
+                })
         {
             return Err(bad_request(
                 "invalid step id, objective, dependencies or artifact checks",
@@ -352,6 +380,7 @@ fn parse_plan(args: &Value) -> Result<Plan, Reply> {
         kind: parse_kind(&args["kind"])?,
         context: strings(&args["context"], LIST_ITEMS, ax::policy::CONTEXT_CHARS),
         constraints: strings(&args["constraints"], LIST_ITEMS, ITEM_CHARS),
+        success_criteria: strings(&args["success_criteria"], LIST_ITEMS, ITEM_CHARS),
         max_attempts: usize::try_from(limit(args, "max_attempts", 1, MAX_ATTEMPTS as u64)?)
             .expect("maximum attempts fits usize"),
         admission_timeout_secs: limit(
@@ -395,6 +424,11 @@ fn enqueue(
     by: &str,
     turn: Option<&str>,
 ) -> Result<Reply, Reply> {
+    if let Some(node) = args.get("workflow_node")
+        && node.as_str() != Some(shared.config.node.id.as_str())
+    {
+        return Err((404, json!({"error": "workflow belongs to another node"})));
+    }
     let key = args["idempotency_key"]
         .as_str()
         .filter(|key| identifier(key, 80))
@@ -458,7 +492,7 @@ fn enqueue(
     ).map_err(store_error)?;
     tx.commit().map_err(store_error)?;
     workflow.mirror_board(shared, id);
-    plane.slot_freed.notify_all();
+    plane.notify_workflows();
     Ok((200, workflow.view(id)))
 }
 
@@ -496,7 +530,7 @@ pub(super) fn inspect(
             save(&db, id, &workflow).map_err(store_error)?;
             cancel_running(plane, &workflow);
             workflow.mirror_board(shared, id);
-            plane.slot_freed.notify_all();
+            plane.notify_workflows();
         } else if cancel {
             return Err((409, json!({"error": "workflow is already finished"})));
         }
@@ -576,9 +610,11 @@ fn reconcile(shared: &Shared, plane: &TaskPlane, id: i64, workflow: &mut Workflo
         let evidence = result
             .as_ref()
             .and_then(|r| r["evidence_id"].as_str())
+            .filter(|evidence| *evidence == format!("ev-task-{}", attempt.task_id))
             .map(str::to_owned);
         attempt.evidence_id.clone_from(&evidence);
-        attempt.finished_at = Some(unix_now());
+        attempt.reconciled_at = Some(unix_now());
+        attempt.duration_ms = result.as_ref().and_then(|r| r["duration_ms"].as_u64());
         let outcome = match (&result, evidence) {
             (Some(result), Some(evidence_id))
                 if result["status"] == "done"
@@ -617,8 +653,10 @@ fn reconcile(shared: &Shared, plane: &TaskPlane, id: i64, workflow: &mut Workflo
         if state.phase == Phase::Running {
             state.phase = if attempt_count < workflow.plan.max_attempts
                 && can_retry(attempt.billing)
-                && outcome != "workspace_changed"
-            {
+                && !matches!(
+                    outcome,
+                    "workspace_changed" | "interrupted_or_result_missing"
+                ) {
                 state.ready_at = None;
                 Phase::Pending
             } else {
@@ -704,7 +742,11 @@ fn request_for(
             task_id,
             kind: step.kind.unwrap_or(workflow.plan.kind),
             objective: step.objective.clone(),
-            success_criteria: Vec::new(),
+            success_criteria: if step.success_criteria.is_empty() {
+                workflow.plan.success_criteria.clone()
+            } else {
+                step.success_criteria.clone()
+            },
             workspace: workflow.workspace.clone(),
             context,
             constraints: workflow.plan.constraints.clone(),
@@ -727,24 +769,38 @@ fn dispatch(
     index: usize,
 ) -> Result<bool, String> {
     let registry = plane.registry();
-    let catalog = plane.catalog_snapshot();
     let state = &workflow.states[index];
-    let mut available = candidates(plane, &registry, &catalog);
-    available.retain(|(executor, healthy)| {
-        *healthy
-            && !state
-                .attempts
-                .iter()
-                .any(|a| a.executor == executor.spec().name)
-    });
+    let mut available: Vec<_> = {
+        let slots = plane
+            .slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry
+            .all()
+            .iter()
+            .filter(|executor| {
+                slots.admits(executor.spec(), plane.config.max_concurrent)
+                    && !state
+                        .attempts
+                        .iter()
+                        .any(|a| a.executor == executor.spec().name)
+            })
+            .cloned()
+            .collect()
+    };
+    if available.is_empty() {
+        return Ok(false);
+    }
+    let catalog = plane.catalog_snapshot();
+    available.retain(|executor| executor_ready(plane, executor.as_ref(), &catalog));
     let step = &workflow.plan.steps[index];
     let kind = step.kind.unwrap_or(workflow.plan.kind);
     while !available.is_empty() {
         let pool: Vec<_> = available
             .iter()
-            .map(|(e, ok)| ax::Candidate {
+            .map(|e| ax::Candidate {
                 spec: e.spec(),
-                healthy: *ok,
+                healthy: true,
             })
             .collect();
         let (selection, shadow_choice) = select_task(plane, kind, None, None, &pool, &catalog);
@@ -753,11 +809,11 @@ fn dispatch(
         };
         let Some(chosen) = available
             .iter()
-            .position(|(e, _)| e.spec().name == selection.executor)
+            .position(|e| e.spec().name == selection.executor)
         else {
             break;
         };
-        let (executor, _) = available.remove(chosen);
+        let executor = available.remove(chosen);
         if !state.attempts.is_empty() && !can_retry(selection.billing) {
             continue;
         }
@@ -795,8 +851,9 @@ fn dispatch(
             executor: start.selection.executor.clone(),
             model: start.selection.model.clone(),
             billing: start.selection.billing,
-            started_at: unix_now(),
-            finished_at: None,
+            admitted_at: unix_now(),
+            reconciled_at: None,
+            duration_ms: None,
             result: None,
             evidence_id: None,
         });
@@ -806,9 +863,7 @@ fn dispatch(
                 .settle(&admission.reservation, None, None, true);
             return Err(error);
         }
-        if start_admitted_task(shared, plane, start, admission, Some((check, slot))).is_err() {
-            workflow.states[index].reason = Some("worker_start_failed".to_owned());
-        }
+        let _ = start_admitted_task(shared, plane, start, admission, Some((check, slot)));
         return Ok(true);
     }
     Ok(false)
@@ -867,7 +922,8 @@ fn tick_one(
             }
             if dispatch(shared, plane, db, id, workflow, index)? {
                 inflight += 1;
-                changed = true;
+                // Dispatch already persisted all transitions in the workflow.
+                changed = false;
             } else if workflow.states[index].reason.is_none() {
                 workflow.states[index].reason =
                     Some("waiting_for_eligible_executor_or_quota".to_owned());
@@ -908,6 +964,10 @@ pub(super) fn spawn(shared: &Arc<Shared>) {
     let Some(plane) = shared.task_plane.clone() else {
         return;
     };
+    if let Err(error) = &plane.workflows.0 {
+        store_error(error);
+        return;
+    }
     let weak = Arc::downgrade(shared);
     let _ = std::thread::Builder::new()
         .name("task-workflows".to_owned())
@@ -922,11 +982,7 @@ pub(super) fn spawn(shared: &Arc<Shared>) {
                     }
                 };
                 drop(shared);
-                let slots = plane
-                    .slots
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                drop(plane.slot_freed.wait_timeout(slots, interval));
+                plane.wait_for_workflows(interval);
             }
         });
 }

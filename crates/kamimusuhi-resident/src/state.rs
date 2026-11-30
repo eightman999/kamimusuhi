@@ -232,7 +232,10 @@ impl Shared {
                 config.paths.current_state().join("usage.sqlite"),
             ),
             provider_capacity: crate::provider_capacity::ProviderCapacity::new(
-                config.paths.current_state().join("provider-capacity.sqlite"),
+                config
+                    .paths
+                    .current_state()
+                    .join("provider-capacity.sqlite"),
             ),
             mcp,
             approvals,
@@ -369,10 +372,17 @@ impl Shared {
 
     pub fn set_tier(&self, name: &str, outcome: Result<Value, String>, latency_ms: u64) {
         let mut tiers = self.tiers.write().unwrap_or_else(|p| p.into_inner());
-        tiers
-            .entry(name.to_owned())
-            .or_default()
-            .record(outcome, latency_ms);
+        let entry = tiers.entry(name.to_owned()).or_default();
+        if matches!(outcome, Ok(Value::Null)) {
+            // A successful completion (possibly a manual override) must not
+            // rewrite what the last model catalog actually advertised.
+            if entry.detail["configured_model_listed"] != false {
+                let catalog = entry.detail.take();
+                entry.record(Ok(catalog), latency_ms);
+            }
+        } else {
+            entry.record(outcome, latency_ms);
+        }
     }
 
     /// A successful catalog request is only discovery evidence. A response
@@ -387,7 +397,10 @@ impl Shared {
         let entry = tiers.entry(name.to_owned()).or_default();
         match outcome {
             Ok(detail) if detail["configured_model_listed"] == false => {
-                entry.record(Err("configured model missing from /models".into()), latency_ms);
+                entry.record(
+                    Err("configured model missing from /models".into()),
+                    latency_ms,
+                );
                 entry.detail = detail;
             }
             outcome => entry.record(outcome, latency_ms),
@@ -497,6 +510,29 @@ impl Shared {
             .map(|(k, v)| (k, v.view()))
             .collect();
         let order: Vec<&str> = self.config.tiers.iter().map(|t| t.name.as_str()).collect();
+        let live = self.route_health.lock().unwrap_or_else(|p| p.into_inner());
+        let completions: BTreeMap<_, _> = self
+            .config
+            .tiers
+            .iter()
+            .map(|tier| {
+                let sample = live.get(&tier.name);
+                let status = match sample {
+                    Some(sample) if sample.last_failure_at.is_some() => "failed",
+                    Some(sample) if sample.last_observed_at.is_some() => "answered",
+                    _ => "unmeasured",
+                };
+                (
+                    tier.name.as_str(),
+                    json!({
+                        "status": status,
+                        "observations": sample.map_or(0, |sample| sample.window_requests),
+                        "failures": sample.map_or(0, |sample| sample.window_failures),
+                    }),
+                )
+            })
+            .collect();
+        drop(live);
         let active = self
             .config
             .tiers
@@ -524,6 +560,8 @@ impl Shared {
                 "order": order,
                 "active_primary": active,
                 "tiers": tiers,
+                "completions": completions,
+                "provider_capacity": self.provider_capacity.status(),
                 "last_route": read(&self.last_route),
                 "usage": self.usage.snapshot(),
                 "cost_guard": cost_status,

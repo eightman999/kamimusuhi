@@ -64,16 +64,45 @@ persona / memory を含む通常の対話は既定で private とし、
 
 - FAST_CHAT の production latency ceiling は既定 **4,000ms**。resident は非streaming upstreamを使うため、ここでは実リクエストの全応答時間をTTFTの保守的proxyとしてEWMAに戻す。4秒を継続して超えた経路はFAST_CHAT候補から外れる。
 - FreeTier がprivate条件を満たす場合は先行し、Local / Subscription は同じ zero-marginal-cost band で実測 latency（未計測なら設定順）を使う。Metered は最後の fallback。
-- probe（`/v1/models`）の healthy/unhealthy も併用し、known-down tier は healthy 候補がない場合だけ試す。実completionが失敗したtierは初回から60秒間、自動routing候補から外す。モデル一覧probeの成功では解除せず、期限後の再試行または実completion成功で復帰する。費用上限による拒否はprovider障害に数えない。
+- `/v1/models` に設定モデル ID がなければ、その tier を自動振り分けと resident のモデル一覧から外す。未確認の候補は healthy 候補の後に試せる。probe 失敗を確認済みの候補は、healthy と未確認の候補が尽きている場合だけ試す。実生成の失敗を provider 障害と判定したら60秒の再試行間隔を適用し、実生成の成功で解除する。モデル一覧の成功では間隔を解除しない。
 - Pi の既定 zero-marginal 経路: `hai`（`qwen3.8-27b-uncensored`）と `llm_master`（peer resident 経由、`X-Kamimusuhi-Route: local` で peer 側 fallback を抑止）。未計測時は設定順、観測後は同band内で latency が効く。
 - llm_master の既定 zero-marginal 経路: `local`（llama-master :8080）と `hai`。
 - `condition: small_request` の tier は短い要求（既定1200文字以下）か `model: "k0"` のときのみ使う。 `k0` と `X-Kamimusuhi-Route: local` は LocalChat として local tier のみに制限する。
 - model 名で `hai` や `hai/glm-5.3` のようにtierを強制できるが、local-only / privacy wall / production cost guard は迂回できない。
 - `stream: true` は完成応答を SSE として返す（逐次生成ではない）。
-- lane はヒント（`kamimusuhi_route_lane`）がなければ要求の形で決まる: 最後が tool 結果 → `TOOL_TASK`、推定16kトークン以上 → `MEMORY_HEAVY`、最後の発言が `routing.fast_chat_max_input_chars`（既定200字）を超える → `DEEP_REASONING`、それ以外（即答で済む日常会話）→ `FAST_CHAT`。lane は routing ログに残る。
-- 未計測・計測が15分以上古い tier は同じ band 内で先に試す（片方だけ計測されて他方が永久に選ばれない状態を防ぐ）。
+- lane は `kamimusuhi_route_lane` のヒントを使い、指定がなければ要求の形で決まる。tool 呼び出しが必須または最後が tool 結果なら `TOOL_TASK`、推定16kトークン以上なら `MEMORY_HEAVY`、最後の発言が既定200字を超えるなら `DEEP_REASONING`、それ以外は `FAST_CHAT`。`supports_tools: false` の tier は tool が必須の要求に使わず、必須の呼び出しを欠く実応答は次の候補へ回す。
+- 同じ優先度・費用区分では lane ごとの実応答時間で並べ、未計測または計測の古い候補にも試行機会を残す。非ストリーミングの応答時間は TTFT と分けて扱う。
 - tier の `prefer_lanes`（例 `["FAST_CHAT"]`）は、その lane で billing class より前に置く。privacy / health / cost guard はそのまま効く。
 - tier の `extra_body` はプロバイダ固有の項目を足し（例 gpt-oss の `reasoning_effort`）、`strip_fields` は未知の項目を拒否するAPI向けに項目を消す（例 `chat_template_kwargs`）。`model` / `stream` / `messages` は変えられない。
+
+### Provider 容量と待ち時間
+
+- tier の `capacity_group` で、同じ provider アカウントを使う複数モデルに空き枠と429の待機期限を共有させる。省略時は tier 名を使う。`routing.provider_capacity` を省略した設定では `hai` の同時実行上限が1になる。429の `Retry-After` と稼働中の枠は resident 内で共有する。
+- 枠が埋まっている場合は空いている候補へ回す。代替で完了できず枠待ちの候補があれば、最初の候補のキューで `routing.capacity_wait_ms`（既定2,000ms）まで待てる。枠と時間窓の上限は明示的な tier 指定やツール審査にも適用する。
+- `routing.request_timeout_secs` で振り分け全体の時間予算を指定できる。省略時は対象 tier の最長タイムアウトを全体上限にし、後続の候補にも時間を配分する。各 tier のタイムアウトも適用する。
+- `windows` は同じグループに複数のローリング要求件数上限を設定する。送信前に `current_state/provider-capacity.sqlite` へ予約し、resident 再起動後も数え続ける。設定例の件数は任意のローカル予算。対象アカウントの契約枠に合わせて指定する。
+- `logs/routing` に実モデル・費用・所要時間、選択理由と除外理由、通過した容量枠を記録する。`/status` では一覧 probe、実生成の観測、グループごとの使用中の枠と待機を確認できる。別プロセスの同時実行枠を共有する場合は、そのアカウントへの呼び出しを一つの resident に集約する。ルーティング設定と実装の変更は identity declaration のレビュー対象になる。
+
+```json
+{
+  "provider_capacity": {
+    "hai": {"max_concurrent": 1},
+    "shared-provider": {
+      "max_concurrent": 3,
+      "windows": [{"seconds": 60, "max_requests": 30},
+                  {"seconds": 18000, "max_requests": 500}]
+    }
+  },
+  "request_timeout_secs": 30,
+  "capacity_wait_ms": 2000
+}
+```
+
+変更前後を同じローカル provider fixture で比較する場合は、それぞれの resident バイナリを指定する。
+
+```bash
+python3 scripts/compare-resident-routing.py --before /path/to/before/kamimusuhi --after /path/to/after/kamimusuhi
+```
 
 ### 追加プロバイダ（Groq / Cerebras / OpenAI / Gemini / OpenRouter）
 
