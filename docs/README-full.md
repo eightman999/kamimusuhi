@@ -1,4 +1,4 @@
-![Banner](./.github/banner.svg)
+![Banner](../.github/banner.svg)
 
 # かみむすび / Kamimusuhi
 
