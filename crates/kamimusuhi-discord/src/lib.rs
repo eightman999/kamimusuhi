@@ -9,7 +9,7 @@ use serenity::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -69,6 +69,23 @@ fn one_of(raw: &str, allowed: &HashSet<u64>) -> Result<Option<u64>, ()> {
         None
     })
 }
+/// An optional set of IDs that must be a subset of `allowed`.
+fn subset_of(
+    get: &impl Fn(&str) -> String,
+    key: &str,
+    allowed: &HashSet<u64>,
+    error: &'static str,
+) -> Result<HashSet<u64>, &'static str> {
+    let raw = get(key);
+    if raw.trim().is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids = snowflakes(&raw)?;
+    if !ids.is_subset(allowed) {
+        return Err(error);
+    }
+    Ok(ids)
+}
 impl Config {
     pub fn from_env() -> Result<Self, &'static str> {
         Self::parse(|key| std::env::var(key).unwrap_or_default())
@@ -88,12 +105,7 @@ impl Config {
         let operator_subject = if operator.is_empty() {
             None
         } else {
-            if operator.len() > 64
-                || !operator.as_bytes()[0].is_ascii_alphanumeric()
-                || !operator
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            {
+            if !executor_name(&operator) {
                 return Err("invalid DISCORD_OPERATOR_SUBJECT");
             }
             if users.len() != 1 {
@@ -113,30 +125,18 @@ impl Config {
                     )?,
                 ),
             };
-        let public_raw = get("DISCORD_PUBLIC_CHANNEL_IDS");
-        let public_channels = if public_raw.trim().is_empty() {
-            HashSet::new()
-        } else {
-            let ids = snowflakes(&public_raw)?;
-            if !ids.is_subset(&channels) {
-                return Err(
-                    "DISCORD_PUBLIC_CHANNEL_IDS must be a subset of DISCORD_ALLOWED_CHANNEL_IDS",
-                );
-            }
-            ids
-        };
-        let initiative_raw = get("DISCORD_INITIATIVE_CHANNEL_IDS");
-        let initiative_channels = if initiative_raw.trim().is_empty() {
-            HashSet::new()
-        } else {
-            let ids = snowflakes(&initiative_raw)?;
-            if !ids.is_subset(&channels) {
-                return Err(
-                    "DISCORD_INITIATIVE_CHANNEL_IDS must be a subset of DISCORD_ALLOWED_CHANNEL_IDS",
-                );
-            }
-            ids
-        };
+        let public_channels = subset_of(
+            &get,
+            "DISCORD_PUBLIC_CHANNEL_IDS",
+            &channels,
+            "DISCORD_PUBLIC_CHANNEL_IDS must be a subset of DISCORD_ALLOWED_CHANNEL_IDS",
+        )?;
+        let initiative_channels = subset_of(
+            &get,
+            "DISCORD_INITIATIVE_CHANNEL_IDS",
+            &channels,
+            "DISCORD_INITIATIVE_CHANNEL_IDS must be a subset of DISCORD_ALLOWED_CHANNEL_IDS",
+        )?;
         Ok(Self {
             token,
             guild: *guilds.iter().next().unwrap(),
@@ -390,6 +390,17 @@ fn parse_delete_command(text: &str) -> Option<DeleteCommand> {
     }
     Some(DeleteCommand { message_id })
 }
+/// A state file that is missing or corrupt means "start empty".
+fn read_state(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+/// Replace `path` atomically so a crash never leaves a partial file.
+fn write_state(path: &Path, payload: &Value) {
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    if std::fs::write(&tmp, payload.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
 /// Which tasks were already announced, kept across restarts when a state
 /// directory is available (systemd `StateDirectory=`).
 #[derive(Default)]
@@ -414,10 +425,7 @@ impl NoticeState {
         let Some(path) = &state.path else {
             return state;
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return state;
-        };
-        let Ok(saved) = serde_json::from_str::<Value>(&text) else {
+        let Some(saved) = read_state(path) else {
             return state;
         };
         if let Some(attention) = saved["attention"].as_object() {
@@ -507,10 +515,7 @@ impl NoticeState {
             "finished": Value::Object(finished),
             "delegated_since": self.delegated_since,
         });
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-        if std::fs::write(&tmp, payload.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        write_state(path, &payload);
     }
 }
 /// Inbound mention/reply accepted before resident generation completed.
@@ -581,6 +586,31 @@ pub struct SocialVerification {
     pub error: Option<String>,
 }
 impl SocialVerification {
+    /// The verification for one delivered message, `sent` being its Discord ID
+    /// (absent when the send failed).
+    #[allow(clippy::too_many_arguments)]
+    fn delivered(
+        proposal_id: String,
+        turn_id: Option<String>,
+        channel_id: u64,
+        guild_id: Option<u64>,
+        reply_to_message_id: Option<u64>,
+        delivered_text_digest: String,
+        sent: Option<u64>,
+        failure: &str,
+    ) -> Self {
+        Self {
+            proposal_id,
+            turn_id,
+            channel_id,
+            guild_id,
+            reply_to_message_id,
+            delivered_text_digest,
+            discord_message_id: sent.unwrap_or(0),
+            verified: sent.is_some(),
+            error: sent.is_none().then(|| failure.to_owned()),
+        }
+    }
     fn to_value(&self) -> Value {
         json!({
             "action": "verify",
@@ -743,14 +773,18 @@ fn commitment_actions(task_id: &str) -> String {
         "`@澪 開始 {task_id}` で外部エージェントに委譲（`@澪 開始 {task_id} devin` のように実行者も指定可）／ `@澪 取消 {task_id}`"
     )
 }
+/// The value itself when it is an object, else JSON null.
+fn object_or_null(value: &Value) -> &Value {
+    if value.is_object() {
+        value
+    } else {
+        &Value::Null
+    }
+}
 /// A notice for a task waiting on the operator.
 fn attention_text(task: &Value, user: u64) -> String {
     let id = task["id"].as_str().unwrap_or("?");
-    let detail = if task["detail"].is_object() {
-        &task["detail"]
-    } else {
-        &Value::Null
-    };
+    let detail = object_or_null(&task["detail"]);
     match task["kind"].as_str() {
         Some("promise") => format!(
             "<@{user}> 判断が必要です：澪が引き受けた作業がタスクになっていません（{id}）\n依頼：{}\n澪の返事：{}\n→ {}",
@@ -770,16 +804,8 @@ fn attention_text(task: &Value, user: u64) -> String {
 }
 /// A notice for a delegated task that has ended.
 fn finished_text(task: &Value, user: u64) -> String {
-    let detail = if task["detail"].is_object() {
-        &task["detail"]
-    } else {
-        &Value::Null
-    };
-    let result = if task["result"].is_object() {
-        &task["result"]
-    } else {
-        &Value::Null
-    };
+    let detail = object_or_null(&task["detail"]);
+    let result = object_or_null(&task["result"]);
     let state = match task["status"].as_str() {
         Some("done") => "完了",
         Some("failed") => "失敗",
@@ -962,16 +988,11 @@ impl<B: Backend> Bridge<B> {
             event.content.trim().to_owned()
         };
         if text.is_empty() || hint.len() + text.len() > 32768 {
-            self.backend
-                .reply(
-                    &event,
-                    Reply::Text(
-                        "メンションか澪の発言への返信に続けて、32KiB以内の文章を送ってください。"
-                            .into(),
-                    ),
-                    None,
-                )
-                .await;
+            self.say(
+                &event,
+                "メンションか澪の発言への返信に続けて、32KiB以内の文章を送ってください。",
+            )
+            .await;
             return;
         }
         if let Some(command) = parse_command(&text) {
@@ -990,15 +1011,11 @@ impl<B: Backend> Bridge<B> {
         }
         if state.pending.len() >= self.capacity {
             drop(state);
-            self.backend
-                .reply(
-                    &event,
-                    Reply::Text(
-                        "待ち行列がいっぱいです。少し後で新しいメッセージを送ってください。".into(),
-                    ),
-                    None,
-                )
-                .await;
+            self.say(
+                &event,
+                "待ち行列がいっぱいです。少し後で新しいメッセージを送ってください。",
+            )
+            .await;
             return;
         }
         let (tx, rx) = oneshot::channel();
@@ -1041,16 +1058,11 @@ impl<B: Backend> Bridge<B> {
     /// Forward `@澪 削除` requests to the resident social redaction endpoint.
     async fn delete_command(&self, event: &Event, command: DeleteCommand) {
         let Some(message_id) = command.message_id.or(event.reference) else {
-            self.backend
-                .reply(
-                    event,
-                    Reply::Text(
-                        "削除するメッセージに返信するか、`@澪 削除 <message_id>` のようにIDを指定してください。"
-                            .into(),
-                    ),
-                    None,
-                )
-                .await;
+            self.say(
+                event,
+                "削除するメッセージに返信するか、`@澪 削除 <message_id>` のようにIDを指定してください。",
+            )
+            .await;
             return;
         };
         let body = json!({
@@ -1080,9 +1092,7 @@ impl<B: Backend> Bridge<B> {
             }
             Err(ResidentError) => "削除処理の実行中にresidentへ接続できませんでした。".into(),
         };
-        self.backend
-            .reply(event, Reply::Text(reply_text), None)
-            .await;
+        self.say(event, reply_text).await;
     }
     /// Propagate Discord `MESSAGE_DELETE` gateway events into resident redaction.
     pub async fn handle_message_delete(&self, guild: Option<u64>, channel: u64, message_id: u64) {
@@ -1118,16 +1128,11 @@ impl<B: Backend> Bridge<B> {
             }
         };
         let Some(task_id) = task_id else {
-            self.backend
-                .reply(
-                    event,
-                    Reply::Text(
-                        "どのタスクか分かりませんでした。通知に返信するか、`@澪 開始 t…` のようにIDを付けてください。"
-                            .into(),
-                    ),
-                    None,
-                )
-                .await;
+            self.say(
+                event,
+                "どのタスクか分かりませんでした。通知に返信するか、`@澪 開始 t…` のようにIDを付けてください。",
+            )
+            .await;
             return;
         };
         {
@@ -1136,13 +1141,11 @@ impl<B: Backend> Bridge<B> {
                 && !matches!(entry.kind.as_deref(), None | Some("promise"))
             {
                 drop(notices);
-                self.backend
-                    .reply(
-                        event,
-                        Reply::Text(format!("{task_id} は開始・取消できる引受ではありません。")),
-                        None,
-                    )
-                    .await;
+                self.say(
+                    event,
+                    format!("{task_id} は開始・取消できる引受ではありません。"),
+                )
+                .await;
                 return;
             }
         }
@@ -1160,15 +1163,13 @@ impl<B: Backend> Bridge<B> {
                     && t["status"].as_str() == Some("awaiting_operator")
             });
             if !found {
-                self.backend
-                    .reply(
-                        event,
-                        Reply::Text(format!(
-                            "{task_id} は未着手の引受として見つかりませんでした（既に処理済みかもしれません）。"
-                        )),
-                        None,
-                    )
-                    .await;
+                self.say(
+                    event,
+                    format!(
+                        "{task_id} は未着手の引受として見つかりませんでした（既に処理済みかもしれません）。"
+                    ),
+                )
+                .await;
                 return;
             }
             json!({"action": "update", "id": task_id, "status": "cancelled",
@@ -1177,12 +1178,7 @@ impl<B: Backend> Bridge<B> {
         let (status, payload) = match self.backend.task_action(&body).await {
             Ok(result) => result,
             Err(ResidentError) => {
-                self.backend
-                    .reply(
-                        event,
-                        Reply::Text("Pi側に届きませんでした。自動再送はしていません。".into()),
-                        None,
-                    )
+                self.say(event, "Pi側に届きませんでした。自動再送はしていません。")
                     .await;
                 return;
             }
@@ -1193,16 +1189,14 @@ impl<B: Backend> Bridge<B> {
                 409 => "既に処理済みです".to_owned(),
                 other => format!("HTTP {other}"),
             };
-            self.backend
-                .reply(
-                    event,
-                    Reply::Text(format!(
-                        "{task_id} を{}できませんでした（{reason}）。詳細はデスクトップのタスク画面で確認してください。",
-                        if command.start { "開始" } else { "取り消し" }
-                    )),
-                    None,
-                )
-                .await;
+            self.say(
+                event,
+                format!(
+                    "{task_id} を{}できませんでした（{reason}）。詳細はデスクトップのタスク画面で確認してください。",
+                    if command.start { "開始" } else { "取り消し" }
+                ),
+            )
+            .await;
             return;
         }
         let text = if command.start {
@@ -1216,7 +1210,7 @@ impl<B: Backend> Bridge<B> {
         } else {
             format!("{task_id} を取り消しました。")
         };
-        self.backend.reply(event, Reply::Text(text), None).await;
+        self.say(event, text).await;
     }
     /// What the reply left running, as a line under it, and the commitment it
     /// announces (if any).
@@ -1269,6 +1263,10 @@ impl<B: Backend> Bridge<B> {
             social.push_verification(ver.clone());
             social.save();
         }
+        self.try_verify(&ver).await;
+    }
+    /// Confirm one delivery; it stays queued until the resident returns 200.
+    async fn try_verify(&self, ver: &SocialVerification) {
         if self.backend.social_verify(&ver.to_value()).await.is_ok() {
             let mut social = self.social.lock().await;
             social.remove_verification(&ver.proposal_id, ver.discord_message_id, ver.verified);
@@ -1279,6 +1277,18 @@ impl<B: Backend> Bridge<B> {
         let mut social = self.social.lock().await;
         social.remove_inbound(event_id);
         social.save();
+    }
+    /// Remember the reply a promised task's `開始` command will refer to.
+    async fn claim_promise(&self, task_id: &str, message: u64) {
+        let mut notices = self.notices.lock().await;
+        notices.claim(task_id, message, Some("promise".to_owned()));
+        notices.save();
+    }
+    /// Reply to a turn without a mention; the sent ID is not needed.
+    async fn say(&self, event: &Event, text: impl Into<String>) {
+        self.backend
+            .reply(event, Reply::Text(text.into()), None)
+            .await;
     }
     async fn answer(&self, item: Item) {
         if !item.ack.await.unwrap_or(false) {
@@ -1301,50 +1311,31 @@ impl<B: Backend> Bridge<B> {
                 let (note, commitment) = self.background_note(&prop.background);
                 let mention = commitment.as_ref().and(self.config.notify_user);
                 let reply = response_reply(prop.response, &note);
-                let ver = if let Some(sent) = self.backend.reply(&item.event, reply, mention).await
-                {
-                    if let Some(commitment) = commitment {
-                        let mut notices = self.notices.lock().await;
-                        notices.claim(&commitment, sent, Some("promise".to_owned()));
-                        notices.save();
-                    }
-                    SocialVerification {
-                        proposal_id: prop.proposal_id,
-                        turn_id: prop.turn_id,
-                        discord_message_id: sent,
-                        channel_id: item.event.channel,
-                        guild_id: item.event.guild,
-                        reply_to_message_id: Some(item.event.id),
-                        delivered_text_digest: prop.response_digest,
-                        verified: true,
-                        error: None,
-                    }
-                } else {
-                    SocialVerification {
-                        proposal_id: prop.proposal_id,
-                        turn_id: prop.turn_id,
-                        discord_message_id: 0,
-                        channel_id: item.event.channel,
-                        guild_id: item.event.guild,
-                        reply_to_message_id: Some(item.event.id),
-                        delivered_text_digest: prop.response_digest,
-                        verified: false,
-                        error: Some("discord_send_failed".to_owned()),
-                    }
-                };
-                self.record_and_verify(ver).await;
+                let sent = self.backend.reply(&item.event, reply, mention).await;
+                if let (Some(commitment), Some(sent)) = (commitment, sent) {
+                    self.claim_promise(&commitment, sent).await;
+                }
+                self.record_and_verify(SocialVerification::delivered(
+                    prop.proposal_id,
+                    prop.turn_id,
+                    item.event.channel,
+                    item.event.guild,
+                    Some(item.event.id),
+                    prop.response_digest,
+                    sent,
+                    "discord_send_failed",
+                ))
+                .await;
             }
             Ok(ProposeOutcome::Rejected { reason_code, .. }) => {
                 self.remove_pending_inbound(item.event.id).await;
-                self.backend
-                    .reply(
-                        &item.event,
-                        Reply::Text(format!(
-                            "ポリシー制限（{reason_code}）により、この宛先・内容では送信できません。"
-                        )),
-                        None,
-                    )
-                    .await;
+                self.say(
+                    &item.event,
+                    format!(
+                        "ポリシー制限（{reason_code}）により、この宛先・内容では送信できません。"
+                    ),
+                )
+                .await;
             }
             Ok(ProposeOutcome::Unsupported) => {
                 let res = self.backend.talk(&item.text, &item.subject).await;
@@ -1354,27 +1345,17 @@ impl<B: Backend> Bridge<B> {
                         let (note, commitment) = self.background_note(&talk.background);
                         let mention = commitment.as_ref().and(self.config.notify_user);
                         let reply = response_reply(talk.response, &note);
-                        if let (Some(commitment), Some(sent)) = (
-                            commitment,
-                            self.backend.reply(&item.event, reply, mention).await,
-                        ) {
-                            let mut notices = self.notices.lock().await;
-                            notices.claim(&commitment, sent, Some("promise".to_owned()));
-                            notices.save();
+                        let sent = self.backend.reply(&item.event, reply, mention).await;
+                        if let (Some(commitment), Some(sent)) = (commitment, sent) {
+                            self.claim_promise(&commitment, sent).await;
                         }
                     }
-                    Err(ResidentError) => {
-                        self.backend
-                            .reply(&item.event, Reply::Text(FAILURE.into()), None)
-                            .await;
-                    }
+                    Err(ResidentError) => self.say(&item.event, FAILURE).await,
                 }
             }
             Err(ResidentError) => {
                 self.remove_pending_inbound(item.event.id).await;
-                self.backend
-                    .reply(&item.event, Reply::Text(FAILURE.into()), None)
-                    .await;
+                self.say(&item.event, FAILURE).await;
             }
         }
     }
@@ -1426,11 +1407,7 @@ impl<B: Backend> Bridge<B> {
             social.pending_verifications.clone()
         };
         for ver in pending {
-            if self.backend.social_verify(&ver.to_value()).await.is_ok() {
-                let mut social = self.social.lock().await;
-                social.remove_verification(&ver.proposal_id, ver.discord_message_id, ver.verified);
-                social.save();
-            }
+            self.try_verify(&ver).await;
         }
     }
     async fn poll_initiative_outbox(&self) -> Result<(), ResidentError> {
@@ -1470,17 +1447,16 @@ impl<B: Backend> Bridge<B> {
                 || !mention_ok
                 || response.trim().is_empty()
             {
-                self.record_and_verify(SocialVerification {
-                    proposal_id: proposal_id.to_owned(),
+                self.record_and_verify(SocialVerification::delivered(
+                    proposal_id.to_owned(),
                     turn_id,
-                    discord_message_id: 0,
                     channel_id,
                     guild_id,
-                    reply_to_message_id: None,
-                    delivered_text_digest: response_digest,
-                    verified: false,
-                    error: Some("gateway_initiative_policy_mismatch".to_owned()),
-                })
+                    None,
+                    response_digest,
+                    None,
+                    "gateway_initiative_policy_mismatch",
+                ))
                 .await;
                 continue;
             }
@@ -1488,38 +1464,21 @@ impl<B: Backend> Bridge<B> {
             let (note, commitment) = self.background_note(&bg);
             let mention = mention_user.or(commitment.as_ref().and(self.config.notify_user));
             let reply = response_reply(response, &note);
-            let ver = if let Some(sent) = self.backend.social_post(channel_id, reply, mention).await
-            {
-                if let Some(commitment) = commitment {
-                    let mut notices = self.notices.lock().await;
-                    notices.claim(&commitment, sent, Some("promise".to_owned()));
-                    notices.save();
-                }
-                SocialVerification {
-                    proposal_id: proposal_id.to_owned(),
-                    turn_id,
-                    discord_message_id: sent,
-                    channel_id,
-                    guild_id,
-                    reply_to_message_id: None,
-                    delivered_text_digest: response_digest,
-                    verified: true,
-                    error: None,
-                }
-            } else {
-                SocialVerification {
-                    proposal_id: proposal_id.to_owned(),
-                    turn_id,
-                    discord_message_id: 0,
-                    channel_id,
-                    guild_id,
-                    reply_to_message_id: None,
-                    delivered_text_digest: response_digest,
-                    verified: false,
-                    error: Some("discord_initiative_send_failed".to_owned()),
-                }
-            };
-            self.record_and_verify(ver).await;
+            let sent = self.backend.social_post(channel_id, reply, mention).await;
+            if let (Some(commitment), Some(sent)) = (commitment, sent) {
+                self.claim_promise(&commitment, sent).await;
+            }
+            self.record_and_verify(SocialVerification::delivered(
+                proposal_id.to_owned(),
+                turn_id,
+                channel_id,
+                guild_id,
+                None,
+                response_digest,
+                sent,
+                "discord_initiative_send_failed",
+            ))
+            .await;
         }
         Ok(())
     }
@@ -1627,6 +1586,20 @@ impl Resident {
             url: url.into(),
         })
     }
+    /// Read the whole body, refusing anything larger than `limit` bytes.
+    async fn read_bounded(
+        response: &mut reqwest::Response,
+        limit: usize,
+    ) -> Result<Vec<u8>, ResidentError> {
+        let mut raw = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ResidentError)? {
+            if raw.len() + chunk.len() > limit {
+                return Err(ResidentError);
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        Ok(raw)
+    }
     async fn json(
         &self,
         method: reqwest::Method,
@@ -1643,13 +1616,7 @@ impl Resident {
         }
         let mut response = request.send().await.map_err(|_| ResidentError)?;
         let status = response.status().as_u16();
-        let mut raw = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| ResidentError)? {
-            if raw.len() + chunk.len() > 4 * 1024 * 1024 {
-                return Err(ResidentError);
-            }
-            raw.extend_from_slice(&chunk);
-        }
+        let raw = Self::read_bounded(&mut response, 4 * 1024 * 1024).await?;
         let payload: Value = serde_json::from_slice(&raw).map_err(|_| ResidentError)?;
         Ok((
             status,
@@ -1707,13 +1674,7 @@ impl Resident {
         if response.status() != 200 {
             return Err(ResidentError);
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| ResidentError)? {
-            if body.len() + chunk.len() > 1024 * 1024 {
-                return Err(ResidentError);
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = Self::read_bounded(&mut response, 1024 * 1024).await?;
         let payload: serde_json::Value =
             serde_json::from_slice(&body).map_err(|_| ResidentError)?;
         let response = payload
@@ -1877,9 +1838,8 @@ impl Backend for LiveBackend {
         let content: String = text.chars().take(MESSAGE_LIMIT).collect();
         let result = ChannelId(channel)
             .send_message(&self.http, |m| {
-                m.content(content)
-                    .allowed_mentions(|a| a.empty_parse().replied_user(false).users([UserId(user)]))
-                    .flags(serenity::model::channel::MessageFlags::SUPPRESS_EMBEDS)
+                apply_reply(m, &Reply::Text(content), Some(user));
+                m
             })
             .await;
         if result.is_err() {

@@ -99,9 +99,9 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
         "read" => match resolve_target(&roots, args, false) {
             Ok((root_name, path)) => {
                 let offset = args["offset"].as_u64().unwrap_or(0);
-                let limit = args["limit"]
-                    .as_u64()
-                    .map_or(DEFAULT_READ_BYTES, |n| (n as usize).clamp(1, MAX_READ_BYTES));
+                let limit = args["limit"].as_u64().map_or(DEFAULT_READ_BYTES, |n| {
+                    (n as usize).clamp(1, MAX_READ_BYTES)
+                });
                 match read_slice(&root_name, &path, offset, limit) {
                     Ok(v) => ok(v),
                     Err(e) => fail(&e),
@@ -111,9 +111,9 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
         },
         "tail" => match resolve_target(&roots, args, false) {
             Ok((root_name, path)) => {
-                let lines = args["limit"]
-                    .as_u64()
-                    .map_or(DEFAULT_TAIL_LINES, |n| (n as usize).clamp(1, MAX_TAIL_LINES));
+                let lines = args["limit"].as_u64().map_or(DEFAULT_TAIL_LINES, |n| {
+                    (n as usize).clamp(1, MAX_TAIL_LINES)
+                });
                 match tail_file(&root_name, &path, lines) {
                     Ok(v) => ok(v),
                     Err(e) => fail(&e),
@@ -141,12 +141,16 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
             Err(e) => fail(&e),
         },
         "db_query" => {
-            let Some(sql) = args["sql"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(sql) = args["sql"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 return fail("db_query requires sql");
             };
-            let limit = args["limit"].as_u64().map_or(DEFAULT_DB_ROWS, |n| {
-                (n as usize).clamp(1, MAX_DB_ROWS)
-            });
+            let limit = args["limit"]
+                .as_u64()
+                .map_or(DEFAULT_DB_ROWS, |n| (n as usize).clamp(1, MAX_DB_ROWS));
             match db_query(&roots, sql, limit) {
                 Ok(v) => ok(v),
                 Err(e) => fail(&e),
@@ -229,11 +233,8 @@ fn is_secret_component(name: &str) -> bool {
 
 fn contains_secret_path(path: &Path, root: &Path) -> bool {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(is_secret_component)
-    })
+    rel.components()
+        .any(|c| c.as_os_str().to_str().is_some_and(is_secret_component))
 }
 
 fn is_binary_extension(path: &Path) -> bool {
@@ -242,8 +243,24 @@ fn is_binary_extension(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "sqlite" | "sqlite-wal" | "sqlite-shm" | "db" | "png" | "jpg" | "jpeg" | "gif" | "webp"
-            | "pdf" | "zip" | "gz" | "tar" | "zst" | "wasm" | "so" | "dylib" | "o"
+        "sqlite"
+            | "sqlite-wal"
+            | "sqlite-shm"
+            | "db"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "pdf"
+            | "zip"
+            | "gz"
+            | "tar"
+            | "zst"
+            | "wasm"
+            | "so"
+            | "dylib"
+            | "o"
     )
 }
 
@@ -253,9 +270,13 @@ fn resolve_target(
     allow_empty_path: bool,
 ) -> Result<(String, PathBuf), String> {
     let raw_path = args["path"].as_str().unwrap_or("").trim();
-    let root_arg = args["root"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let root_arg = args["root"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let (root_name, root_dir, candidate) = if !raw_path.is_empty() && Path::new(raw_path).is_absolute()
+    let (root_name, root_dir, candidate) = if !raw_path.is_empty()
+        && Path::new(raw_path).is_absolute()
     {
         let canon = fs::canonicalize(raw_path)
             .map_err(|_| format!("path not found or unreadable: {raw_path}"))?;
@@ -341,7 +362,9 @@ fn read_slice(root_name: &str, path: &Path, offset: u64, limit: usize) -> Result
     file.seek(SeekFrom::Start(start))
         .map_err(|e| format!("seek failed: {e}"))?;
     let mut buf = vec![0u8; limit];
-    let n = file.read(&mut buf).map_err(|e| format!("read failed: {e}"))?;
+    let n = file
+        .read(&mut buf)
+        .map_err(|e| format!("read failed: {e}"))?;
     buf.truncate(n);
     if buf.contains(&0) {
         return Err("binary content detected; refusing text read".to_owned());
@@ -460,13 +483,18 @@ fn search_path(root_name: &str, target: &Path, query: &str, limit: usize) -> Res
     }))
 }
 
-fn open_individual_db_readonly(roots: &BTreeMap<&'static str, PathBuf>) -> Result<(PathBuf, Connection), String> {
+fn open_individual_db_readonly(
+    roots: &BTreeMap<&'static str, PathBuf>,
+) -> Result<(PathBuf, Connection), String> {
     let ind = roots
         .get("individual")
         .ok_or_else(|| "individual root is not available on this node".to_owned())?;
     let db_path = ind.join("kamimusuhi.sqlite");
     if !db_path.is_file() {
-        return Err(format!("individual database not found at {}", db_path.display()));
+        return Err(format!(
+            "individual database not found at {}",
+            db_path.display()
+        ));
     }
     let conn = Connection::open_with_flags(
         &db_path,
@@ -519,13 +547,18 @@ fn validate_readonly_sql(sql: &str) -> Result<String, String> {
     let upper = cleaned.to_ascii_uppercase();
     let first = upper.split_whitespace().next().unwrap_or("");
     if !matches!(first, "SELECT" | "WITH" | "PRAGMA" | "EXPLAIN") {
-        return Err("only read-only SELECT, WITH, PRAGMA, or EXPLAIN queries are allowed".to_owned());
+        return Err(
+            "only read-only SELECT, WITH, PRAGMA, or EXPLAIN queries are allowed".to_owned(),
+        );
     }
     for forbidden in [
         "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "REPLACE", "ATTACH", "DETACH",
         "VACUUM", "REINDEX",
     ] {
-        if upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|tok| tok == forbidden) {
+        if upper
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| tok == forbidden)
+        {
             return Err(format!("mutating SQL keyword {forbidden} is not allowed"));
         }
     }
@@ -577,13 +610,13 @@ fn db_query(
             break;
         }
         let mut obj = serde_json::Map::with_capacity(col_count);
-        for idx in 0..col_count {
+        for (idx, column) in columns.iter().enumerate() {
             let val = row
                 .get_ref(idx)
                 .map(sqlite_value_to_json)
                 .unwrap_or(Value::Null);
-            approx_bytes += val.to_string().len() + columns[idx].len() + 4;
-            obj.insert(columns[idx].clone(), val);
+            approx_bytes += val.to_string().len() + column.len() + 4;
+            obj.insert(column.clone(), val);
         }
         rows.push(Value::Object(obj));
     }
@@ -709,7 +742,12 @@ mod tests {
             &json!({"action": "read", "path": res_path.display().to_string()}),
         );
         assert_eq!(rd["ok"], true);
-        assert!(rd["result"]["content"].as_str().unwrap().contains("hai_qwen27b"));
+        assert!(
+            rd["result"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("hai_qwen27b")
+        );
 
         // Tail trace.jsonl
         let (_, tl) = call(

@@ -59,6 +59,7 @@ pub fn check_domain_separation(
     proposal: &MutationProposal,
     context: &SeparationContext,
 ) -> Result<(), SeparationViolation> {
+    let mut cited_facts = Vec::with_capacity(proposal.evidence_refs.len());
     for evidence_id in &proposal.evidence_refs {
         let Some(facts) = context.evidence.get(*evidence_id) else {
             return Err(SeparationViolation::new(
@@ -87,13 +88,14 @@ pub fn check_domain_separation(
                 ),
             ));
         }
+        cited_facts.push(facts);
     }
 
     // The self domain is not fed from the outside. Even once self mutation is
     // implemented, a user utterance, a Library excerpt or a resource result is
     // never a statement about Kamimusuhi's own preferences.
     if proposal.domain == MutationDomain::SelfModel
-        && let Some(foreign) = context.evidence.facts().iter().find(|f| {
+        && let Some(foreign) = cited_facts.iter().find(|f| {
             !matches!(
                 f.kind,
                 EvidenceKind::AgentUtterance | EvidenceKind::Reflection
@@ -111,9 +113,7 @@ pub fn check_domain_separation(
 
     match proposal.domain {
         MutationDomain::Relationship => {
-            if !context
-                .evidence
-                .facts()
+            if !cited_facts
                 .iter()
                 .any(|f| f.kind.is_first_party_testimony())
             {
@@ -126,12 +126,7 @@ pub fn check_domain_separation(
             }
         }
         MutationDomain::Episodic => {
-            if !context
-                .evidence
-                .facts()
-                .iter()
-                .any(|f| f.kind.is_raw_capture())
-            {
+            if !cited_facts.iter().any(|f| f.kind.is_raw_capture()) {
                 return Err(SeparationViolation::new(
                     ReasonCode::EvidenceDomainMismatch,
                     "an episodic capture needs a raw record of the interaction it captures"
@@ -156,6 +151,15 @@ pub fn check_domain_separation(
                     format!("supersession target {target_id} does not exist"),
                 ));
             };
+            if target.state_record_id != target_id {
+                return Err(SeparationViolation::new(
+                    ReasonCode::SupersedeTargetInvalid,
+                    format!(
+                        "supersession target {} does not match requested target {target_id}",
+                        target.state_record_id
+                    ),
+                ));
+            }
             if target.individual_id != proposal.individual_id {
                 return Err(SeparationViolation::new(
                     ReasonCode::SupersedeTargetInvalid,

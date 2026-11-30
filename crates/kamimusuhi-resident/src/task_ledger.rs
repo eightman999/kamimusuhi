@@ -9,8 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
 
 use kamimusuhi_runtime::agent_exec::Quota;
 use kamimusuhi_runtime::agent_exec::history::{Feedback, HistoryRecord};
@@ -231,29 +232,76 @@ impl CostLedger {
 
 /// Append-only outcome history and feedback.
 pub struct HistoryStore {
-    history: PathBuf,
-    feedback: PathBuf,
+    history: FileCache<HistoryRecord>,
+    feedback: FileCache<Feedback>,
     lock: Mutex<()>,
 }
 
-fn append_line(path: &PathBuf, value: &impl Serialize) {
+/// Both files as of one read. Cloning it copies two handles, no data.
+#[derive(Clone)]
+pub struct HistorySnapshot {
+    pub records: Arc<Vec<HistoryRecord>>,
+    pub feedback: Arc<Vec<Feedback>>,
+}
+
+/// One JSONL file and its parsed lines, as of the stamp they were read
+/// at. Kept in step with the file by (mtime, length) and by our own
+/// appends, so a read parses only after a change.
+struct FileCache<T> {
+    path: PathBuf,
+    entry: RwLock<Entry<T>>,
+}
+
+struct Entry<T> {
+    /// `None` = the file did not exist.
+    stamp: Option<Stamp>,
+    data: Arc<Vec<T>>,
+}
+
+impl<T> Default for Entry<T> {
+    fn default() -> Self {
+        Self {
+            stamp: None,
+            data: Arc::default(),
+        }
+    }
+}
+
+/// (length, mtime) of a file: enough to notice a change without opening it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    mtime: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(Stamp {
+        len: meta.len(),
+        mtime: meta.modified().ok(),
+    })
+}
+
+/// Append `value` as one line; whether it was written whole.
+fn append_line(path: &Path, value: &impl Serialize) -> bool {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let Ok(mut line) = serde_json::to_string(value) else {
-        return;
+        return false;
     };
     line.push('\n');
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+    let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        let _ = file.write_all(line.as_bytes());
-    }
+    else {
+        return false;
+    };
+    file.write_all(line.as_bytes()).is_ok()
 }
 
-fn read_lines<T: for<'de> Deserialize<'de>>(path: &PathBuf) -> Vec<T> {
+fn read_lines<T: for<'de> Deserialize<'de>>(path: &Path) -> Vec<T> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(HISTORY_WINDOW)..]
@@ -262,34 +310,246 @@ fn read_lines<T: for<'de> Deserialize<'de>>(path: &PathBuf) -> Vec<T> {
         .collect()
 }
 
+/// Read the file into an entry. Stamped before reading: a write that
+/// lands in between leaves the stamp older than the file, so the next
+/// read looks again rather than trusting this one.
+fn read_entry<T: for<'de> Deserialize<'de>>(path: &Path) -> Entry<T> {
+    Entry {
+        stamp: file_stamp(path),
+        data: Arc::new(read_lines(path)),
+    }
+}
+
+impl<T> FileCache<T>
+where
+    T: Serialize + for<'de> Deserialize<'de>,
+{
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            entry: RwLock::new(Entry::default()),
+        }
+    }
+
+    /// Whether `entry` still describes the file.
+    fn unchanged(&self, entry: &Entry<T>) -> bool {
+        entry.stamp == file_stamp(&self.path)
+    }
+
+    /// The parsed lines if the file is unchanged since they were read.
+    fn cached(&self) -> Option<Arc<Vec<T>>> {
+        let entry = self.entry.read().unwrap_or_else(|p| p.into_inner());
+        self.unchanged(&entry).then(|| Arc::clone(&entry.data))
+    }
+
+    /// Read the file into the cache; its parsed lines. The file is read
+    /// and parsed before the lock is taken, so readers wait only for
+    /// the swap.
+    fn refresh(&self) -> Arc<Vec<T>> {
+        let read = read_entry(&self.path);
+        let data = Arc::clone(&read.data);
+        *self.entry.write().unwrap_or_else(|p| p.into_inner()) = read;
+        data
+    }
+
+    /// The parsed lines, reading the file only if it changed since.
+    fn get(&self) -> Arc<Vec<T>> {
+        self.cached().unwrap_or_else(|| self.refresh())
+    }
+
+    /// Append `value` as one line and, when the cache described the file
+    /// before, read it back so it does after. A cache that was already
+    /// behind stays behind: the next read catches it up.
+    fn append(&self, value: &T) {
+        let in_sync = self.unchanged(&self.entry.read().unwrap_or_else(|p| p.into_inner()));
+        if append_line(&self.path, value) && in_sync {
+            self.refresh();
+        }
+    }
+}
+
 impl HistoryStore {
     pub fn new(dir: PathBuf) -> Self {
         Self {
-            history: dir.join("task-history.jsonl"),
-            feedback: dir.join("task-feedback.jsonl"),
+            history: FileCache::new(dir.join("task-history.jsonl")),
+            feedback: FileCache::new(dir.join("task-feedback.jsonl")),
             lock: Mutex::new(()),
         }
     }
 
     pub fn record(&self, record: &HistoryRecord) {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        append_line(&self.history, record);
+        self.history.append(record);
     }
 
     pub fn feedback(&self, feedback: &Feedback) {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        append_line(&self.feedback, feedback);
+        self.feedback.append(feedback);
     }
 
-    pub fn load(&self) -> (Vec<HistoryRecord>, Vec<Feedback>) {
+    /// Both files as of now, without copying them. Each file is parsed
+    /// once per change, not once per call.
+    pub fn snapshot(&self) -> HistorySnapshot {
+        if let (Some(records), Some(feedback)) = (self.history.cached(), self.feedback.cached()) {
+            return HistorySnapshot { records, feedback };
+        }
+        // A file changed: wait for any append in flight, as every read
+        // used to, then read what is still stale.
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        (read_lines(&self.history), read_lines(&self.feedback))
+        HistorySnapshot {
+            records: self.history.get(),
+            feedback: self.feedback.get(),
+        }
+    }
+
+    /// Owned copies of both files (see [`Self::snapshot`] for a shared read).
+    pub fn load(&self) -> (Vec<HistoryRecord>, Vec<Feedback>) {
+        let snapshot = self.snapshot();
+        (snapshot.records.to_vec(), snapshot.feedback.to_vec())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kamimusuhi_runtime::agent_exec::history::{FeedbackSource, Verdict};
+    use kamimusuhi_runtime::agent_exec::{AgentBilling, TaskKind};
+    use std::fs::File;
+    use std::time::{Duration, SystemTime};
+
+    fn rec(id: &str) -> HistoryRecord {
+        HistoryRecord {
+            task_id: id.to_owned(),
+            at: 1,
+            task_kind: TaskKind::Research,
+            executor: "fake".to_owned(),
+            model: Some("fake-1".to_owned()),
+            billing: AgentBilling::Local,
+            succeeded: true,
+            duration_ms: 10,
+            tool_calls: 0,
+            tokens: None,
+            usd: None,
+            files_touched: 0,
+            eval: None,
+            shadow_choice: None,
+        }
+    }
+
+    fn fb(id: &str) -> Feedback {
+        Feedback {
+            task_id: id.to_owned(),
+            at: 2,
+            verdict: Verdict::Reject,
+            note: None,
+            source: FeedbackSource::Operator,
+        }
+    }
+
+    fn line<T: Serialize>(value: &T) -> String {
+        format!("{}\n", serde_json::to_string(value).expect("json"))
+    }
+
+    /// Both files read straight from disk: the uncached path, which the
+    /// cache must be indistinguishable from.
+    fn from_disk(store: &HistoryStore) -> (Vec<HistoryRecord>, Vec<Feedback>) {
+        (
+            read_lines(&store.history.path),
+            read_lines(&store.feedback.path),
+        )
+    }
+
+    fn check(store: &HistoryStore) {
+        let expected = from_disk(store);
+        assert_eq!(store.load(), expected);
+        assert_eq!(store.load(), expected, "a repeated read differs");
+        let snapshot = store.snapshot();
+        assert_eq!(
+            (snapshot.records.to_vec(), snapshot.feedback.to_vec()),
+            expected
+        );
+    }
+
+    fn ids(records: &[HistoryRecord]) -> Vec<&str> {
+        records.iter().map(|r| r.task_id.as_str()).collect()
+    }
+
+    #[test]
+    fn history_cache_reads_exactly_like_the_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = HistoryStore::new(dir.path().to_path_buf());
+        let (history, feedback) = (&store.history.path, &store.feedback.path);
+
+        // Missing files read as empty; a record starts them.
+        check(&store);
+        store.record(&rec("a"));
+        store.feedback(&fb("a"));
+        check(&store);
+
+        // External edits: fewer lines, then malformed ones among the rest
+        // and no trailing newline, which swallows the next record as it
+        // always did.
+        std::fs::write(history, line(&rec("b"))).unwrap();
+        std::fs::write(feedback, line(&fb("b"))).unwrap();
+        check(&store);
+        std::fs::write(
+            history,
+            format!(
+                "not json\n{}{}",
+                line(&rec("c")),
+                serde_json::to_string(&rec("d")).unwrap()
+            ),
+        )
+        .unwrap();
+        check(&store);
+        store.record(&rec("e"));
+        check(&store);
+        assert_eq!(ids(&store.load().0), vec!["c"]);
+
+        // A record while the cache is behind is still written, and the
+        // next read catches up.
+        std::fs::write(history, line(&rec("stale"))).unwrap();
+        store.record(&rec("late"));
+        check(&store);
+        assert_eq!(ids(&store.load().0), vec!["stale", "late"]);
+
+        // The same length but other bytes: seen once the mtime moves.
+        std::fs::write(feedback, line(&fb("aaaa"))).unwrap();
+        check(&store);
+        let same_length = line(&fb("bbbb"));
+        assert_eq!(std::fs::read(feedback).unwrap().len(), same_length.len());
+        std::fs::write(feedback, &same_length).unwrap();
+        File::options()
+            .write(true)
+            .open(feedback)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(600))
+            .unwrap();
+        check(&store);
+        assert_eq!(store.load().1[0].task_id, "bbbb");
+
+        // A deleted file reads as empty, and a record starts it over.
+        std::fs::remove_file(feedback).unwrap();
+        check(&store);
+        assert!(store.load().1.is_empty());
+        store.feedback(&fb("f"));
+        check(&store);
+        assert_eq!(store.load().1[0].task_id, "f");
+
+        // Only the newest `HISTORY_WINDOW` raw lines are read, and an
+        // append past the window keeps it there.
+        let text: String = (0..HISTORY_WINDOW + 5)
+            .map(|i| line(&rec(&format!("w{i}"))))
+            .collect();
+        std::fs::write(history, text).unwrap();
+        check(&store);
+        store.record(&rec("past"));
+        check(&store);
+        let (records, _) = store.load();
+        assert_eq!(records.len(), HISTORY_WINDOW);
+        assert_eq!(records[0].task_id, "w6");
+        assert_eq!(records.last().unwrap().task_id, "past");
+    }
 
     #[test]
     fn quotas_block_at_the_limit_and_unknown_cost_is_not_zero() {

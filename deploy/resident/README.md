@@ -1,7 +1,13 @@
 # Kamimusuhi resident（常設構成）
 
-Raspberry Pi と llm_master の両方で `kamimusuhi-resident`（バイナリ名 `kamimusuhi`）を systemd 常駐させる。
-自己改善・自動実験はこの構成が安定してから追加する。
+現行 fleet は**常時稼働の姉妹個体ノード**を中心に構成します。各ノードで
+`kamimusuhi-resident`（バイナリ名 `kamimusuhi`）を systemd 常駐させ、tailnet 内の
+peer として接続します。
+
+- **`agents-laptop`** — 姉妹個体の常時リーダー。`continuity` を担当し、正本 SQLite / K-CORE / routing / orchestration を一元化します。
+- **`imac` / `6f` / `tb250`** — 常時稼働の worker / auxiliary resident ノード。並列 Task Plane、背景自律、夜間の Sleep / Replay を担います。
+- **`Mac`（開発機）** — オンデマンドの operator portal のみ。GUI / TUI / CLI / 任意の Colab を提供し、常時稼働しません。自律ループは Mac に依存しません。
+- **`Pi` / `llm_master`** — **退役（retired / 常時稼働ではない）**。旧構成の履歴としてのみ残ります（下記「Legacy」参照）。
 
 運用補助も Rust workspace に含める。Computer MCP は `kamimusuhi-computer-mcp`、
 Discord 連携は `kamimusuhi-discord`、Grafana JSON 生成は `kamimusuhi-monitoring`。
@@ -10,28 +16,43 @@ Discord 連携は `kamimusuhi-discord`、Grafana JSON 生成は `kamimusuhi-moni
 旧 Python 実装は移植照合用に保持する。研究・学習コード、外部 MCP の依存、
 インストール補助スクリプトは別途扱い、Cloudflare Relay は TypeScript を維持する。
 
-```text
-             NAS (NFS export → /mnt/kamimusuhi, 共有全体は /mnt/nas-share)
-          ↗       ↖
-        Pi ←────→ llm_master            peer: Tailscale IP :7860 (/health)
-        │            │
-   continuity     cognition
-   scheduler      local LLM (llama-master :8080, qwen3.8-27b)
-   K-CORE監督     GPU状態
-   state/snapshot
-        └──── HAI ───┘  https://hai-api.hcloud.ltd/v1
+```mermaid
+flowchart LR
+    AL["agents-laptop<br/>continuity / canonical SQLite<br/>K-CORE / routing / orchestration"]
+    W["imac · 6f · tb250<br/>workers: Task Plane / background autonomy<br/>nightly Sleep / Replay"]
+    MAC["Mac (dev machine, on-demand)<br/>operator portal: GUI / TUI / CLI / optional Colab"]
+    OLD["Pi / llm_master<br/>retired, not always-on (legacy)"]
+    NAS["NAS /mnt/kamimusuhi (NFS export)"]
+
+    AL <-->|"peer / delegation"| W
+    MAC -.->|"operator access only"| AL
+    MAC -.-> W
+    OLD -.- AL
+    AL --- NAS
+    W --- NAS
 ```
+
+Nightly Sleep / Replay と学習器官の本番昇格はまだ完了していません
+（[experimental-organ-integration.md](../../docs/implementation/experimental-organ-integration.md) を参照）。
+
+> **Legacy（退役ノード）**: このドキュメントの後半に出てくる `Pi` / `llm_master` の
+> 設定例・導入手順・routing の既定値は旧 fleet の記録です。現行の常設運用対象ではありません。
 
 ## 役割と書き込み境界
 
-| ノード | role | 担当 | 書くもの |
-|---|---|---|---|
-| Pi | `continuity` | 24h継続、scheduler、K-CORE監督、authoritative state、routing | `current_state/`、個体 (`runtime/individual/kamimusuhi.sqlite`)、NASの `*/pi/` |
-| llm_master | `cognition` | local LLM、GPU、将来の reflection / embedding / 学習・評価 | NASの `*/llm_master/` のみ |
+| ノード | role | 常時 | 担当 | 書くもの |
+|---|---|---|---|---|
+| `agents-laptop` | `continuity` | ✅ | 姉妹個体のリーダー。24h 継続、scheduler、正本 state、K-CORE 監督、routing、orchestration | `current_state/`、個体 (`runtime/individual/kamimusuhi.sqlite`)、NAS の `*/agents-laptop/` |
+| `imac` | `worker` | ✅ | 並列 Task Plane、背景自律、夜間 Sleep / Replay | NAS の `*/imac/` |
+| `6f` | `worker` | ✅ | 並列 Task Plane、背景自律、夜間 Sleep / Replay | NAS の `*/6f/` |
+| `tb250` | `worker` | ✅ | 並列 Task Plane、背景自律、夜間 Sleep / Replay | NAS の `*/tb250/` |
+| `Mac` (dev) | `operator` | ❌ (on-demand) | GUI / TUI / CLI、任意の Colab。自律ループは依存しない | ローカルの作業ファイルのみ（正本 state は書かない） |
+| `Pi`, `llm_master` | retired | ❌ | legacy。現行運用対象外 | — |
 
-- 正本 state（個体DB）は Pi だけが持つ。llm_master は個体を初期化・更新しない。
-- NAS 上の journal は `<category>/<node>/<date>.jsonl` とノード別パスにしてあり、2ノードが同じファイルへ追記しない（single writer）。
-- resident は個体を**初期化しない**。初期化は `install-node.sh pi` が「DBも runtime.json も無い場合のみ」一度だけ行う。
+- 正本 state（個体 DB）は `agents-laptop` だけが持つ。worker と Mac は個体を初期化・更新しない。
+- NAS 上の journal は `<category>/<node>/<date>.jsonl` とノード別パスにしてあり、複数ノードが同じファイルへ追記しない（single writer）。
+- resident は個体を**初期化しない**。初期化は `install-node.sh <node>` が「DB も runtime.json も無い場合のみ」一度だけ行う。
+- 自律処理（background autonomy / Task Plane / Sleep-Replay）は常時ノード側で完結し、Mac がオフラインでも継続する。
 
 ## Routing
 
@@ -344,7 +365,7 @@ journalctl -u kamimusuhi-resident -f
 
 表示: ノード健全性/tier/peer、タスクボード（カンバン）、commitments、agents/delegations、最近の対話ターン（thoughts、`subject` 切替可）、記憶レポート。10-60 秒周期でポーリング。
 
-- `GET|POST /v1/kamimusuhi/memory` — 個体の記憶の読み取り専用ビュー。resident は `kamimusuhi-runtime memory`（writer epoch を取らない SELECT のみ）を spawn し、結果を ~20 秒キャッシュする。`{"subject": "…", "limit": n}` で絞り込み。`dialogue` 設定のあるノードのみ。
+- `GET|POST /v1/kamimusuhi/memory` — 個体の記憶の読み取り専用ビュー。resident は stock runtime では in-process、fixture / wrapper では bounded child process で `memory` report（writer epoch を取らない SELECT のみ）を読み、結果を ~20 秒キャッシュする。`{"subject": "…", "limit": n}` で絞り込み。`dialogue` 設定のあるノードのみ。
 - 全レスポンスに `Access-Control-Allow-Origin: *` を付け、OPTIONS preflight は認証の前に処理する。token 認証は変わらないので、外部オリジンに置いたページからでも token 所持者だけが読める。
 - Cloudflare Pages などへの静的デプロイ: `npx wrangler pages deploy deploy/resident/dashboard --project-name kamimusuhi-dashboard`。
   ただし https 配信のページから `http://<pi>:7860` への fetch はブラウザの mixed content 規則でブロックされる。hosted 版を使うには API 側を https にする必要がある（例: Pi で `tailscale serve`）。**注意**: `tailscale serve` は 127.0.0.1 からの接続に見えるため loopback 扱いになり token 認証をバイパスする — tailnet 全端末が認証なしで API を読める点を許容できる場合のみ使う。Xserver 等の http 配信なら同一 LAN/tailnet 宛てのまま動く。

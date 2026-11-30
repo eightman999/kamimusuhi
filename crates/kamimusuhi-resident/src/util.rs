@@ -1,5 +1,5 @@
-//! Small std-only helpers: wall-clock formatting, bounded child processes,
-//! atomic file replacement and calls that must not block their caller.
+//! Small helpers: wall-clock formatting, bounded child processes, atomic file
+//! replacement, JSON store I/O and calls that must not block their caller.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -70,6 +70,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.sync_all()?;
     }
     fs::rename(&tmp, path)
+}
+
+/// Read a JSON store, falling back to `Default` when absent or malformed.
+pub fn load_json_or_default<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
+    serde_json::from_slice(&fs::read(path).unwrap_or_default()).unwrap_or_default()
+}
+
+/// Serialize a store with `encode` and atomically replace `path` with the bytes.
+pub fn atomic_write_json<T: ?Sized>(
+    path: &Path,
+    value: &T,
+    encode: fn(&T) -> serde_json::Result<Vec<u8>>,
+) {
+    if let Ok(bytes) = encode(value) {
+        let _ = atomic_write(path, &bytes);
+    }
 }
 
 /// Outcome of a bounded child process.

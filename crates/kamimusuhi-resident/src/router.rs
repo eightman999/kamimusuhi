@@ -1,13 +1,11 @@
 //! OpenAI-compatible chat routing across tiers.
 //!
-//! Order comes from configuration (`local` → `llm_master` → `hai`). Healthy
-//! tiers are tried first in that order; a tier that fails a live request is
-//! marked unhealthy and the next one is tried. A failed completion also
-//! benches the tier for a bounded retry interval: a successful models probe
-//! cannot prove that generation recovered. A real completion success clears
-//! that bench immediately.
+//! Select a compatible tier by lane, billing and observed health. Dispatch
+//! under one request deadline and shared provider-account admission limits.
 
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::sync::TryLockError;
+use std::time::{Duration, Instant, SystemTime};
 
 use kamimusuhi_resource_http::{Endpoint, Header, TrustAnchors, http};
 use kamimusuhi_runtime::route_gate::{BillingClass, RouteGate, RouteLane, RouteProvider};
@@ -15,7 +13,8 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{TierBilling, TierCondition, TierConfig};
 use crate::probes::{ROUTE_HEADER, bearer, describe};
-use crate::state::{RouteEvent, Shared};
+use crate::provider_capacity::{Admission, Denied, Lease};
+use crate::state::{RouteEvent, RouteSkip, Shared};
 use crate::util::unix_now;
 
 /// Client-visible model name meaning "let Kamimusuhi route".
@@ -92,7 +91,28 @@ fn request_private(shared: &Shared, request: &RouteRequest) -> bool {
 /// `kamimusuhi_route_lane` hint wins; otherwise the request's shape decides,
 /// so callers that send plain OpenAI bodies (the Persona Core does) are not
 /// all treated as fast chat.
-fn route_lane(shared: &Shared, request: &RouteRequest) -> RouteLane {
+fn requested_model(request: &RouteRequest) -> &str {
+    request.body["model"].as_str().unwrap_or("kamimusuhi")
+}
+
+fn last_message(body: &Value) -> Option<&Value> {
+    body.get("messages")?.as_array()?.last()
+}
+
+fn needs_tools(body: &Value) -> bool {
+    let choice = &body["tool_choice"];
+    choice == "required"
+        || choice.is_object()
+        || last_message(body).is_some_and(|message| message["role"] == "tool")
+}
+
+fn compatible_tools(tier: &TierConfig, required: bool) -> bool {
+    !required
+        || (tier.supports_tools != Some(false)
+            && !tier.strip_fields.iter().any(|field| matches!(field.as_str(), "tools" | "tool_choice")))
+}
+
+fn route_lane(shared: &Shared, request: &RouteRequest, prompt_tokens: u64) -> RouteLane {
     if request.local_only || request.body.get("model").and_then(Value::as_str) == Some("k0") {
         return RouteLane::LocalChat;
     }
@@ -108,20 +128,16 @@ fn route_lane(shared: &Shared, request: &RouteRequest) -> RouteLane {
         Some("MEMORY_HEAVY") => return RouteLane::MemoryHeavy,
         _ => {}
     }
-    let last = request
-        .body
-        .get("messages")
-        .and_then(Value::as_array)
-        .and_then(|messages| messages.last());
+    let last = last_message(&request.body);
     let last_role = last
         .and_then(|message| message.get("role"))
         .and_then(Value::as_str);
     // A follow-up round of a tool loop: the person is already waiting on the
     // tools, so a first-token latency ceiling must not bench its provider.
-    if last_role == Some("tool") {
+    if needs_tools(&request.body) {
         return RouteLane::ToolTask;
     }
-    if prompt_tokens_est(&request.body) >= shared.config.routing.memory_heavy_prompt_tokens {
+    if prompt_tokens >= shared.config.routing.memory_heavy_prompt_tokens {
         return RouteLane::MemoryHeavy;
     }
     // Quick everyday exchanges are short; a long request is substantive work
@@ -195,18 +211,43 @@ pub fn plan<'a>(
     shared: &'a Shared,
     request: &RouteRequest,
 ) -> Result<Vec<(&'a TierConfig, String)>, String> {
+    let tokens = prompt_tokens_est(&request.body);
+    let lane = AUTO_MODELS.contains(&requested_model(request))
+        .then(|| route_lane(shared, request, tokens));
+    let selection = select(shared, request, lane, tokens)?;
+    if selection.choices.is_empty() {
+        return Err("no eligible tier".to_owned());
+    }
+    Ok(selection.choices.into_iter().map(|c| (c.tier, c.model)).collect())
+}
+
+struct Choice<'a> {
+    tier: &'a TierConfig,
+    model: String,
+    reason: &'static str,
+}
+
+#[derive(Default)]
+struct Selection<'a> {
+    choices: Vec<Choice<'a>>,
+    skipped: Vec<RouteSkip>,
+}
+
+fn select<'a>(
+    shared: &'a Shared,
+    request: &RouteRequest,
+    lane: Option<RouteLane>,
+    prompt_tokens: u64,
+) -> Result<Selection<'a>, String> {
     let tiers = &shared.config.tiers;
-    let requested = request
-        .body
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("kamimusuhi");
+    let requested = requested_model(request);
     let private = request_private(shared, request);
+    let tool_required = needs_tools(&request.body);
 
     // Forced tier: `hai` or `hai/glm-5.3`. Explicit routing still obeys
     // the privacy wall and local-only boundary; cost limits are enforced at
     // call time below.
-    if !AUTO_MODELS.contains(&requested) {
+    let Some(lane) = lane else {
         let (name, model) = requested.split_once('/').unwrap_or((requested, ""));
         let tier = tiers
             .iter()
@@ -221,17 +262,22 @@ pub fn plan<'a>(
         if private && !tier.privacy_ok_for_private_memory() {
             return Err(format!("tier {name} is not eligible for private memory"));
         }
+        if !compatible_tools(tier, tool_required) {
+            return Err(format!("tier {name} does not support required tools"));
+        }
         let model = if model.is_empty() {
             tier.model.clone()
         } else {
             model.to_owned()
         };
-        return Ok(vec![(tier, model)]);
-    }
+        return Ok(Selection {
+            choices: vec![Choice { tier, model, reason: "explicit" }],
+            ..Selection::default()
+        });
+    };
 
     let small = requested == "k0"
         || prompt_chars(&request.body) <= shared.config.routing.small_request_chars;
-    let lane = route_lane(shared, request);
     let gate = RouteGate {
         fast_chat_ttft_ceiling_ms: Some(shared.config.routing.fast_chat_latency_ceiling_ms),
         // Models probes observe availability, not whether generation works.
@@ -248,33 +294,77 @@ pub fn plan<'a>(
     let candidates = gate.select(
         lane,
         tiers,
-        prompt_tokens_est(&request.body),
+        prompt_tokens,
         private,
         &health,
         Instant::now(),
     );
     drop(health);
 
-    let eligible: Vec<&TierConfig> = candidates
-        .into_iter()
-        .map(|candidate| candidate.spec)
-        .filter(|t| !request.local_only || t.node_local)
-        .filter(|t| t.condition == TierCondition::Always || small)
-        .collect();
-    let (healthy, unhealthy): (Vec<&TierConfig>, Vec<&TierConfig>) = eligible
-        .into_iter()
-        .partition(|t| shared.tier_healthy(&t.name));
-    // Known-down tiers are only tried when nothing is known-healthy, so an
-    // outage does not add a timeout to every request.
-    let chosen = if healthy.is_empty() {
-        unhealthy
-    } else {
-        healthy
-    };
-    if chosen.is_empty() {
-        return Err("no eligible tier".to_owned());
+    let eligible: HashSet<&str> = candidates.iter().map(|c| c.spec.name.as_str()).collect();
+    let state = shared.tiers.read().unwrap_or_else(|p| p.into_inner());
+    let mut selection = Selection::default();
+    let mut excluded = HashSet::new();
+    for tier in tiers {
+        let reason = if (request.local_only && !tier.node_local)
+            || (lane == RouteLane::LocalChat && tier.billing() != BillingClass::Local)
+        {
+            "local_only"
+        } else if private && !tier.privacy_ok_for_private_memory() {
+            "privacy"
+        } else if tier.condition == TierCondition::SmallRequest && !small {
+            "request_too_large"
+        } else if !compatible_tools(tier, tool_required) {
+            "tools_unsupported"
+        } else if state.get(&tier.name).is_some_and(|probe| {
+            probe.detail["configured_model_listed"] == false
+        }) {
+            "configured_model_missing"
+        } else if !tier.route_available() {
+            "unavailable"
+        } else if tier.context_limit_tokens.is_some_and(|limit| prompt_tokens > limit)
+            || tier.approx_tpm_limit.is_some_and(|limit| prompt_tokens > limit)
+        {
+            "context_limit"
+        } else if !eligible.contains(tier.name.as_str()) {
+            "health_cooldown"
+        } else {
+            continue;
+        };
+        excluded.insert(tier.name.as_str());
+        selection.skipped.push(RouteSkip { tier: tier.name.clone(), reason });
     }
-    Ok(chosen.into_iter().map(|t| (t, t.model.clone())).collect())
+
+    let mut down = Vec::new();
+    let mut unprobed = Vec::new();
+    for candidate in candidates {
+        let tier = candidate.spec;
+        if excluded.contains(tier.name.as_str()) {
+            continue;
+        }
+        let mut choice = Choice { tier, model: tier.model.clone(), reason: candidate.reason.as_str() };
+        match state.get(&tier.name) {
+            Some(probe) if probe.healthy => selection.choices.push(choice),
+            Some(probe) if probe.checked_at != 0 => {
+                choice.reason = "last_resort";
+                down.push(choice);
+            }
+            _ => {
+                choice.reason = "unprobed";
+                unprobed.push(choice);
+            }
+        }
+    }
+    selection.choices.extend(unprobed);
+    if selection.choices.is_empty() {
+        selection.choices = down;
+    } else {
+        selection.skipped.extend(down.into_iter().map(|choice| RouteSkip {
+            tier: choice.tier.name.clone(),
+            reason: "probe_failed",
+        }));
+    }
+    Ok(selection)
 }
 /// The body actually sent to `tier`: routing-owned fields set, host-only
 /// hints removed, and the tier's own field adjustments applied.
@@ -324,11 +414,13 @@ fn upstream_body(
 /// that a guard priced is the JSON on the wire.
 fn call_tier(
     tier: &TierConfig,
-    upstream: &Value,
+    mut upstream: Value,
     identity_pin: Option<&str>,
     identity_pins: Option<&Value>,
-) -> Result<Value, String> {
-    let mut headers: Vec<Header> = bearer(tier.auth_env.as_deref())?;
+    lease: &Lease<'_>,
+    deadline: Deadline,
+) -> Result<WireReply, DispatchError> {
+    let mut headers: Vec<Header> = bearer(tier.auth_env.as_deref()).map_err(DispatchError::Policy)?;
     if tier.peer_local_only {
         headers.push(Header {
             name: ROUTE_HEADER.to_owned(),
@@ -341,46 +433,79 @@ fn call_tier(
             value: pin.to_owned(),
         });
     }
-    let mut upstream = upstream.clone();
     if identity_pin.is_some()
         && let Some(pins) = identity_pins
     {
         upstream
             .as_object_mut()
-            .ok_or("invalid upstream request")?
+            .ok_or_else(|| DispatchError::Policy("invalid upstream request".into()))?
             .insert("kamimusuhi_identity_pins".to_owned(), pins.clone());
     }
-    let endpoint = Endpoint::parse(&tier.base_url, "/chat/completions")?;
-    let response = http::post_json(
+    let endpoint = Endpoint::parse(&tier.base_url, "/chat/completions")
+        .map_err(DispatchError::Policy)?;
+    let serialized = upstream.to_string();
+    deadline.timeout()?;
+    let capacity = lease.admit().map_err(DispatchError::Capacity)?;
+    let timeout = deadline.timeout()?;
+    let started = Instant::now();
+    let response = http::request(
+        "POST",
         &endpoint,
-        &upstream.to_string(),
+        &serialized,
         &headers,
-        Duration::from_secs(tier.timeout_secs),
+        timeout,
         &TrustAnchors::Webpki,
     )
-    .map_err(|e| describe(&e))?;
-    if !response.is_success() {
-        return Err(format!("HTTP {}", response.status));
+    .map_err(|error| DispatchError::upstream(describe(&error)))?;
+    if !(200..300).contains(&response.status) {
+        if response.status == 429 {
+            lease.cool_down(retry_after(&response.headers, SystemTime::now()));
+        }
+        return Err(DispatchError::Upstream {
+            message: format!("HTTP {}", response.status),
+            affects_health: !matches!(response.status, 400 | 413 | 422 | 429),
+        });
     }
     let value: Value =
-        serde_json::from_str(&response.body).map_err(|_| "reply is not JSON".to_owned())?;
+        serde_json::from_str(&response.body).map_err(|_| DispatchError::upstream("reply is not JSON".into()))?;
     let has_choice = value
         .get("choices")
         .and_then(Value::as_array)
         .is_some_and(|c| !c.is_empty());
     if !has_choice {
-        return Err("reply has no choices".to_owned());
+        return Err(DispatchError::upstream("reply has no choices".into()));
     }
     if response_kind(&value).is_none() {
         // Reasoning is not a final expression or an executable tool call.
         // Do not accept a reasoning-only 200 and prevent a usable fallback.
         // Only a closed metadata vocabulary can enter diagnostic records.
-        return Err(format!(
+        return Err(DispatchError::upstream(format!(
             "reply has no usable content, tool calls or refusal (finish_reason={})",
             completion_finish_reason(&value)
-        ));
+        )));
     }
-    Ok(value)
+    if !satisfies_tool_choice(&value, &upstream["tool_choice"]) {
+        return Err(DispatchError::Upstream {
+            message: "reply omitted the required tool call".into(),
+            affects_health: false,
+        });
+    }
+    Ok(WireReply { body: value, latency: started.elapsed(), capacity })
+}
+
+fn retry_after(headers: &[(String, String)], now: SystemTime) -> Duration {
+    headers.iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .filter_map(|(_, value)| {
+            let value = value.trim();
+            value.parse::<u64>().ok().map(Duration::from_secs).or_else(|| {
+                let time = httpdate::parse_http_date(value).ok()?;
+                Some(time.duration_since(now).unwrap_or(Duration::ZERO))
+            })
+        })
+        .max()
+        .unwrap_or(Duration::from_secs(60))
+        .clamp(Duration::from_secs(1), Duration::from_secs(31 * 86400))
 }
 
 fn nonblank_string(value: &Value) -> bool {
@@ -397,6 +522,10 @@ fn response_kind(value: &Value) -> Option<&'static str> {
     if nonblank_string(&message["content"]) {
         return Some("content");
     }
+    valid_calls(message).map(|_| "tool_calls")
+}
+
+fn valid_calls(message: &Value) -> Option<&[Value]> {
     let calls = message["tool_calls"].as_array()?;
     (!calls.is_empty()
         && calls.iter().all(|call| {
@@ -405,7 +534,20 @@ fn response_kind(value: &Value) -> Option<&'static str> {
                 && nonblank_string(&call["function"]["name"])
                 && call["function"]["arguments"].is_string()
         }))
-    .then_some("tool_calls")
+    .then_some(calls.as_slice())
+}
+
+fn satisfies_tool_choice(reply: &Value, choice: &Value) -> bool {
+    if choice != "required" && !choice.is_object() {
+        return true;
+    }
+    let message = &reply["choices"][0]["message"];
+    nonblank_string(&message["refusal"])
+        || valid_calls(message).is_some_and(|calls| {
+            choice.pointer("/function/name").and_then(Value::as_str).is_none_or(|name| {
+                calls.iter().all(|call| call["function"]["name"] == name)
+            })
+        })
 }
 
 /// Upstream metadata is untrusted too; never copy arbitrary provider text
@@ -425,19 +567,152 @@ fn completion_finish_reason(value: &Value) -> &'static str {
     }
 }
 
-pub(crate) struct GuardedReply {
-    pub body: Value,
+struct WireReply {
+    body: Value,
+    latency: Duration,
+    capacity: Admission,
+}
+
+struct GuardedReply {
+    wire: WireReply,
+    usage: TurnUsage,
     cost_usd: Option<f64>,
     cost_kind: Option<&'static str>,
 }
 
-pub(crate) fn call_tier_guarded(
+#[derive(Clone, Copy)]
+struct Deadline {
+    started: Instant,
+    budget: Duration,
+}
+
+impl Deadline {
+    fn remaining(self) -> Duration {
+        self.budget.saturating_sub(self.started.elapsed())
+    }
+
+    fn timeout(self) -> Result<Duration, DispatchError> {
+        let left = self.remaining();
+        if left < Duration::from_millis(1) {
+            return Err(DispatchError::Deadline);
+        }
+        Ok(left)
+    }
+}
+
+enum DispatchError {
+    Capacity(Denied),
+    Deadline,
+    MeteredBusy,
+    Policy(String),
+    Upstream { message: String, affects_health: bool },
+}
+
+impl DispatchError {
+    fn upstream(message: String) -> Self {
+        Self::Upstream { message, affects_health: true }
+    }
+
+    fn skip_reason(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Capacity(denied) => denied.code(),
+            Self::Deadline => "deadline_exhausted",
+            Self::MeteredBusy => "metered_busy",
+            Self::Policy(message) if message.starts_with("cost guard:") => "cost_guard",
+            Self::Policy(_) => "local_policy",
+            Self::Upstream { .. } => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Policy(message) | Self::Upstream { message, .. } => message,
+            _ => self.skip_reason().unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(test)]
+fn call_tier_guarded(
     shared: &Shared,
     tier: &TierConfig,
     model: &str,
     body: &Value,
-) -> Result<GuardedReply, String> {
+) -> Result<Value, String> {
+    let deadline = Deadline { started: Instant::now(), budget: Duration::from_secs(tier.timeout_secs) };
+    dispatch_tier(shared, tier, model, body, deadline, None)
+        .map(|reply| reply.wire.body)
+        .map_err(|error| error.to_string())
+}
+
+fn dispatch_tier(
+    shared: &Shared,
+    tier: &TierConfig,
+    model: &str,
+    body: &Value,
+    deadline: Deadline,
+    wait_until: Option<Instant>,
+) -> Result<GuardedReply, DispatchError> {
+    deadline.timeout()?;
+    let group = tier.capacity_group();
+    let lease = shared.provider_capacity.acquire(
+        group,
+        shared.config.routing.provider_capacity.get(group),
+        wait_until,
+    ).map_err(DispatchError::Capacity)?;
     let identity_pins = body.get("kamimusuhi_identity_pins");
+    let identity_pin = request_identity_pin(shared, tier, identity_pins).map_err(DispatchError::Policy)?;
+    let metered = tier.billing == Some(TierBilling::Metered);
+    let upstream = upstream_body(tier, model, body, metered.then_some(shared.config.routing.max_completion_tokens_for_cost));
+    if !metered {
+        let wire = call_tier(tier, upstream, identity_pin.as_deref(), identity_pins, &lease, deadline)?;
+        let usage = usage_of(&wire.body);
+        let (cost_usd, cost_kind) = cost_of(tier, &usage);
+        return Ok(GuardedReply { wire, usage, cost_usd, cost_kind });
+    }
+
+    let price = tier.input_usd_per_mtok.zip(tier.output_usd_per_mtok)
+        .ok_or_else(|| DispatchError::Policy("cost guard: metered tier has no declared price".into()))?;
+    let prompt_tokens = prompt_tokens_est(&upstream);
+    let max_completion_tokens = completion_tokens_for_cost(shared, &upstream)
+        .map_err(DispatchError::Policy)?;
+    // Paid calls still share the production spend lock. Do not wait with a
+    // provider slot held when a different paid call is already in progress.
+    let mut guard = match shared.cost_guard.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err(DispatchError::MeteredBusy),
+    };
+    let estimate = guard.estimate(Some(price), prompt_tokens, max_completion_tokens);
+    guard.permit(estimate).map_err(|error| DispatchError::Policy(format!("cost guard: {error}")))?;
+    let result = call_tier(tier, upstream, identity_pin.as_deref(), identity_pins, &lease, deadline);
+    let (cost, reply) = match result {
+        Ok(wire) => {
+            let usage = usage_of(&wire.body);
+            let (reported_cost, reported_kind) = cost_of(tier, &usage);
+            let cost_usd = reported_cost.or(estimate);
+            let cost_kind = reported_kind.or_else(|| estimate.map(|_| "estimate"));
+            (cost_usd, Ok(GuardedReply { wire, usage, cost_usd, cost_kind }))
+        }
+        // A failed upstream attempt may still have been billed.
+        Err(error @ DispatchError::Upstream { .. }) => (estimate, Err(error)),
+        Err(error) => return Err(error),
+    };
+    if let Some(cost) = cost {
+        guard.record_cost(cost);
+    } else {
+        guard.record_unpriced();
+    }
+    reply
+}
+
+fn request_identity_pin(
+    shared: &Shared,
+    tier: &TierConfig,
+    identity_pins: Option<&Value>,
+) -> Result<Option<String>, String> {
     if let Some(pins) = identity_pins {
         crate::identity::supplied_pins(pins)?;
     }
@@ -458,76 +733,7 @@ pub(crate) fn call_tier_guarded(
     if tier.peer_local_only && identity_pin.is_none() {
         return Err("IDENTITY_PEER_UNVERIFIED".to_owned());
     }
-    if tier.billing != Some(TierBilling::Metered) {
-        let reply = call_tier(
-            tier,
-            &upstream_body(tier, model, body, None),
-            identity_pin.as_deref(),
-            identity_pins,
-        )?;
-        let usage = usage_of(&reply);
-        let (cost_usd, cost_kind) = cost_of(tier, &usage);
-        return Ok(GuardedReply {
-            body: reply,
-            cost_usd,
-            cost_kind,
-        });
-    }
-    let price = tier
-        .input_usd_per_mtok
-        .zip(tier.output_usd_per_mtok)
-        .ok_or_else(|| "cost guard: metered tier has no declared price".to_owned())?;
-    // The guard prices the exact body the provider will receive:
-    // strip_fields / extra_body can remove, keep or raise the output cap
-    // the client sent — or add one it did not — so the estimate and the
-    // permit decision are computed from the shaped body, and that same
-    // body is what goes on the wire.
-    let upstream = upstream_body(
-        tier,
-        model,
-        body,
-        Some(shared.config.routing.max_completion_tokens_for_cost),
-    );
-    let prompt_tokens = prompt_tokens_est(&upstream);
-    let max_completion_tokens = completion_tokens_for_cost(shared, &upstream)?;
-    // Keep the guard locked through the paid call. Metered fallbacks are
-    // rare, and serializing only those calls prevents concurrent requests
-    // from both reserving the same remaining daily/monthly budget.
-    let mut guard = shared.cost_guard.lock().unwrap_or_else(|p| p.into_inner());
-    let estimate = guard.estimate(Some(price), prompt_tokens, max_completion_tokens);
-    guard
-        .permit(estimate)
-        .map_err(|error| format!("cost guard: {error}"))?;
-    match call_tier(tier, &upstream, identity_pin.as_deref(), identity_pins) {
-        Ok(reply) => {
-            let usage = usage_of(&reply);
-            let (reported_cost, reported_kind) = cost_of(tier, &usage);
-            let cost_usd = reported_cost.or(estimate);
-            let cost_kind = reported_kind.or_else(|| estimate.map(|_| "estimate"));
-            if let Some(cost) = cost_usd {
-                guard.record_cost(cost);
-            } else {
-                guard.record_unpriced();
-            }
-            Ok(GuardedReply {
-                body: reply,
-                cost_usd,
-                cost_kind,
-            })
-        }
-        Err(error) => {
-            // A provider may bill work even when the reply times out, is
-            // malformed, or is rejected by our final-response checks. Charge
-            // the pre-flight upper-bound estimate to the local budget rather
-            // than assuming a failed request was free.
-            if let Some(estimate) = estimate {
-                guard.record_cost(estimate);
-            } else {
-                guard.record_unpriced();
-            }
-            Err(error)
-        }
-    }
+    Ok(identity_pin)
 }
 
 pub fn route(shared: &Shared, request: &RouteRequest) -> Routed {
@@ -788,8 +994,16 @@ fn usage_of(body: &Value) -> TurnUsage {
 /// Cost basis for one served request. Actual billed cost wins; a tier with
 /// configured prices yields an estimate; otherwise `None` — an undeclared
 /// plan's cost is unknown, not free.
+///
+/// The upstream cost is untrusted JSON. A negative, NaN or infinite value is
+/// not a valid charge: accepting it would either let a malformed reply report
+/// `$0` (bypassing the pre-flight estimate) or book a nonsense amount. Such a
+/// value is ignored, so the estimate (or `None`) stands instead.
 fn cost_of(tier: &TierConfig, usage: &TurnUsage) -> (Option<f64>, Option<&'static str>) {
-    if let Some(cost) = usage.actual_cost_usd {
+    if let Some(cost) = usage.actual_cost_usd
+        && cost.is_finite()
+        && cost >= 0.0
+    {
         return (Some(cost), Some("actual"));
     }
     if let (Some(input), Some(output), Some(prompt_tokens), Some(completion_tokens)) = (
@@ -1058,7 +1272,7 @@ mod tests {
         );
     }
 
-    fn completion_server(reply: Value) -> (String, std::thread::JoinHandle<()>) {
+    pub(super) fn completion_server(reply: Value) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
 
@@ -2043,5 +2257,186 @@ mod tests {
         .expect("JSON chunk");
         assert_eq!(chunk["choices"][0]["delta"]["refusal"], "対応できません");
         assert!(chunk["choices"][0]["delta"].get("content").is_none());
+    }
+}
+
+/// Wave 2 invariants: untrusted upstream cost and missing usage never
+/// reduce what the local budget books.
+#[cfg(test)]
+mod wave2_pbt {
+    use super::tests::completion_server;
+    use super::*;
+    use crate::config::Config;
+    use crate::spool::Spool;
+    use proptest::prelude::*;
+
+    fn shared_with_tier(tier_json: Value) -> (Shared, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config: Config = serde_json::from_value(json!({
+            "node": {"id": "pi", "role": "continuity", "listen": "127.0.0.1:0"},
+            "paths": {"root": dir.path()},
+            "tiers": [tier_json],
+        }))
+        .expect("config");
+        let spool = Spool::new(dir.path().join("spool"), "pi").expect("spool");
+        (Shared::new(config, spool, 1, None), dir)
+    }
+
+    fn base_tier() -> TierConfig {
+        let (s, _dir) = shared_with_tier(json!({
+            "name": "metered", "billing": "metered", "base_url": "http://127.0.0.1:9/v1",
+            "model": "m", "privacy_ok_for_private_memory": true,
+        }));
+        s.config.tiers[0].clone()
+    }
+
+    fn usage(prompt: Option<u64>, completion: Option<u64>, actual: Option<f64>) -> TurnUsage {
+        TurnUsage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            actual_cost_usd: actual,
+            ..TurnUsage::default()
+        }
+    }
+
+    fn bad_upstream_cost() -> impl Strategy<Value = f64> {
+        prop_oneof![
+            -1.0e9f64..-f64::MIN_POSITIVE,
+            Just(f64::NAN),
+            Just(f64::INFINITY),
+            Just(f64::NEG_INFINITY),
+        ]
+    }
+
+    fn optional_tokens() -> impl Strategy<Value = Option<u64>> {
+        proptest::option::of(0u64..2_000_000)
+    }
+
+    fn optional_price() -> impl Strategy<Value = Option<f64>> {
+        proptest::option::of(0.0f64..100.0)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn negative_nan_or_infinite_upstream_cost_is_never_reported_as_actual(
+            cost in bad_upstream_cost(),
+            prompt in optional_tokens(),
+            completion in optional_tokens(),
+            input in optional_price(),
+            output in optional_price(),
+        ) {
+            let mut tier = base_tier();
+            tier.input_usd_per_mtok = input;
+            tier.output_usd_per_mtok = output;
+            let (reported, kind) = cost_of(&tier, &usage(prompt, completion, Some(cost)));
+            prop_assert_ne!(kind, Some("actual"));
+            if let Some(value) = reported {
+                prop_assert!(value.is_finite() && value >= 0.0, "booked {value}");
+            }
+            // With no token-priced basis there is nothing to book, so the
+            // caller falls back to the pre-flight estimate (never $0).
+            let priced = input.is_some()
+                && output.is_some()
+                && prompt.is_some()
+                && completion.is_some();
+            if !priced {
+                prop_assert_eq!(reported, None);
+            }
+        }
+
+        #[test]
+        fn valid_upstream_cost_is_taken_as_reported(cost in 0.0f64..1.0e6) {
+            let mut tier = base_tier();
+            tier.input_usd_per_mtok = Some(1.0);
+            tier.output_usd_per_mtok = Some(1.0);
+            let got = cost_of(&tier, &usage(Some(1), Some(1), Some(cost)));
+            prop_assert_eq!(got, (Some(cost), Some("actual")));
+        }
+
+        #[test]
+        fn missing_tokens_never_report_some_zero(
+            prompt in optional_tokens(),
+            completion in optional_tokens(),
+            input in optional_price(),
+            output in optional_price(),
+        ) {
+            prop_assume!(prompt.is_none() || completion.is_none());
+            let mut tier = base_tier();
+            tier.input_usd_per_mtok = input;
+            tier.output_usd_per_mtok = output;
+            let (reported, kind) = cost_of(&tier, &usage(prompt, completion, None));
+            prop_assert_eq!(reported, None);
+            prop_assert_eq!(kind, None);
+        }
+    }
+
+    /// A metered call that fails (connection refused) still charges the
+    /// pre-flight upper-bound estimate to the local budget.
+    #[test]
+    fn failed_metered_call_books_the_preflight_estimate() {
+        let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(8));
+        runner
+            .run(&(1usize..3000), |chars| {
+                let (s, _dir) = shared_with_tier(json!({
+                    "name": "metered", "billing": "metered", "base_url": "http://127.0.0.1:9/v1",
+                    "model": "m", "auth_env": null, "privacy_ok_for_private_memory": true,
+                    "input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0,
+                }));
+                let tier = s.config.tiers[0].clone();
+                let body = json!({"model": "kamimusuhi",
+                    "messages": [{"role": "user", "content": "x".repeat(chars)}]});
+                prop_assert!(call_tier_guarded(&s, &tier, "m", &body).is_err());
+                let upstream = upstream_body(
+                    &tier,
+                    "m",
+                    &body,
+                    Some(s.config.routing.max_completion_tokens_for_cost),
+                );
+                let guard = s.cost_guard.lock().unwrap_or_else(|p| p.into_inner());
+                let expected = guard
+                    .estimate(
+                        Some((1.0, 2.0)),
+                        prompt_tokens_est(&upstream),
+                        completion_tokens_for_cost(&s, &upstream).expect("cap"),
+                    )
+                    .expect("priced");
+                prop_assert!(expected > 0.0);
+                prop_assert!((guard.spent_usd() - expected).abs() < 1e-12);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A successful metered reply whose upstream `cost_usd` is negative is
+    /// priced from its own token counts, not from the negative value.
+    #[test]
+    fn negative_upstream_cost_on_a_metered_reply_is_not_booked() {
+        let (url, server) = completion_server(json!({
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 50, "cost_usd": -5.0},
+        }));
+        let (s, _dir) = shared_with_tier(json!({
+            "name": "metered", "billing": "metered", "base_url": url,
+            "model": "m", "auth_env": null, "privacy_ok_for_private_memory": true,
+            "input_usd_per_mtok": 1.0, "output_usd_per_mtok": 1.0,
+        }));
+        let tier = s.config.tiers[0].clone();
+        let body = json!({"model": "kamimusuhi", "messages": [{"role": "user", "content": "hi"}]});
+        let reply = call_tier_guarded(&s, &tier, "m", &body).expect("reply");
+        server.join().expect("fixture finished");
+        assert_eq!(reply.cost_kind, Some("estimate"));
+        let booked = reply.cost_usd.expect("priced");
+        assert!((booked - 150.0 / 1e6).abs() < 1e-12, "booked {booked}");
+        assert!(
+            (s.cost_guard
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .spent_usd()
+                - booked)
+                .abs()
+                < 1e-12
+        );
     }
 }

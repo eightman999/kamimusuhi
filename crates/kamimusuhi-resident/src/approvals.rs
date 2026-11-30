@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::state::Shared;
-use crate::util::{atomic_write, iso8601, run_with_timeout, unix_now};
+use crate::util::{atomic_write_json, iso8601, load_json_or_default, run_with_timeout, unix_now};
 
 const MAX_PENDING: usize = 50;
 const EXPIRE_SECS: u64 = 7 * 24 * 3600;
@@ -71,19 +71,10 @@ pub struct ApprovalQueue {
 
 impl ApprovalQueue {
     pub fn load(path: PathBuf) -> Self {
-        let items = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let items = load_json_or_default(&path);
         Self {
             path,
             items: Mutex::new(items),
-        }
-    }
-
-    fn persist(&self, items: &[Approval]) {
-        if let Ok(bytes) = serde_json::to_vec_pretty(items) {
-            let _ = atomic_write(&self.path, &bytes);
         }
     }
 
@@ -135,7 +126,7 @@ impl ApprovalQueue {
             task_id,
         };
         items.push(approval.clone());
-        self.persist(&items);
+        atomic_write_json(&self.path, &*items, serde_json::to_vec_pretty);
         Ok(approval)
     }
 
@@ -145,7 +136,7 @@ impl ApprovalQueue {
         if let Some(item) = items.iter_mut().find(|a| a.id == id) {
             item.task_id = Some(task_id.to_owned());
         }
-        self.persist(&items);
+        atomic_write_json(&self.path, &*items, serde_json::to_vec_pretty);
     }
 
     pub fn list(&self, pending_only: bool) -> Vec<Approval> {
@@ -173,7 +164,7 @@ impl ApprovalQueue {
         item.state = state;
         item.decided_at = Some(unix_now());
         let claimed = item.clone();
-        self.persist(&items);
+        atomic_write_json(&self.path, &*items, serde_json::to_vec_pretty);
         Ok(claimed)
     }
 
@@ -183,7 +174,7 @@ impl ApprovalQueue {
             item.state = state;
             item.result = Some(result);
         }
-        self.persist(&items);
+        atomic_write_json(&self.path, &*items, serde_json::to_vec_pretty);
     }
 }
 

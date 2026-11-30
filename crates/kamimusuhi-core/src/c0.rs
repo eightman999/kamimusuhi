@@ -513,10 +513,10 @@ impl OperativeParams {
         })
     }
 
-    /// Set a parameter by key. Caller has already bounds-checked the value;
-    /// `set` re-checks vocabulary and fails on unknown keys rather than
-    /// silently ignoring a write.
+    /// Set a parameter by key, enforcing `PARAM_BOUNDS` and integer constraints
+    /// via [`Self::check`].
     pub fn set(&mut self, key: &str, value: serde_json::Value) -> Result<(), C0Error> {
+        Self::check(key, &value)?;
         let number = value.as_f64().ok_or_else(|| C0Error::MalformedProposal {
             reason: format!("param {key} requires a numeric value"),
         })?;
@@ -1089,7 +1089,9 @@ pub fn compare_replay(baseline: &[TurnMetrics], candidate: &[TurnMetrics]) -> Re
         .iter()
         .filter(|(axis, higher_is_better)| {
             deltas.iter().find(|d| &d.axis == axis).is_some_and(|d| {
-                if *higher_is_better {
+                if !d.baseline.is_finite() || !d.candidate.is_finite() || !d.delta.is_finite() {
+                    true
+                } else if *higher_is_better {
                     d.delta < 0.0
                 } else {
                     d.delta > 0.0
@@ -1134,6 +1136,15 @@ pub fn gate_decision(proposal: &ImprovementProposal, report: &ReplayReport) -> G
     if !report.regressions.is_empty() {
         return GateDecision::Reject {
             reason: format!("guard regression on {}", report.regressions.join(", ")),
+        };
+    }
+    if report
+        .deltas
+        .iter()
+        .any(|d| !d.baseline.is_finite() || !d.candidate.is_finite() || !d.delta.is_finite())
+    {
+        return GateDecision::Reject {
+            reason: "candidate replay produced non-finite metric".to_owned(),
         };
     }
     match proposal.kind {

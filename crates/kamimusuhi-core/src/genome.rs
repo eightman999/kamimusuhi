@@ -659,7 +659,8 @@ impl Phenotype {
         if configured_turns == 0 {
             return 0;
         }
-        scale_count(configured_turns as usize, self.reflection_interval_scale).max(1) as u32
+        let scaled = scale_count(configured_turns as usize, self.reflection_interval_scale).max(1);
+        u32::try_from(scaled).unwrap_or(u32::MAX)
     }
 
     /// Apply `context_span_scale` to the configured conversation-history
@@ -717,12 +718,13 @@ impl SplitMix64 {
 
 impl fmt::Display for Genome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix_end = self.hash.floor_char_boundary(self.hash.len().min(19));
         write!(
             f,
             "{} v{} {}",
             self.genome_id,
             self.version,
-            &self.hash[..self.hash.len().min(19)]
+            &self.hash[..prefix_end]
         )
     }
 }

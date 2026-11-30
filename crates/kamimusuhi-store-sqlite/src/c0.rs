@@ -730,7 +730,12 @@ impl SqliteStore {
         let mut conn = self.conn().map_err(|e| C0Error::Backend {
             message: e.to_string(),
         })?;
-        let tx = conn.transaction().map_err(backend)?;
+        // IMMEDIATE takes the write lock up front. A DEFERRED transaction
+        // reads the head first and upgrades later, which fails with
+        // SQLITE_BUSY when another writer committed in between.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend)?;
         let activation = apply_activation_in(&tx, proposal_id, activation_id, now)?;
         tx.commit().map_err(backend)?;
         Ok(activation)

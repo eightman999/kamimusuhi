@@ -398,6 +398,17 @@ impl Intercom {
                 });
             }
             let index = Self::conv_index(&s, &conv_id).expect("present");
+            // A conversation belongs to the peer that opened it. A different
+            // configured peer naming this id must not be able to inject into
+            // or close another peer's thread. `accepted:false` is the
+            // permanent refusal the sender dead-letters on (a 4xx would be
+            // retried until max_attempts). Nothing is mutated or queued.
+            if s.conversations[index].peer != env.from {
+                return (
+                    200,
+                    json!({"accepted": false, "reason": "conversation belongs to another peer"}),
+                );
+            }
             let conv = &mut s.conversations[index];
             conv.updated_at = now;
             conv.hop = conv.hop.max(env.hop);
@@ -561,6 +572,15 @@ impl Intercom {
         }
         if !shared.config.peers.iter().any(|p| p.id == to) {
             return Err(format!("{to:?} is not a configured peer"));
+        }
+        // Optional ids travel into the outbox and name durable records;
+        // accepting an empty/garbage id would make the queued envelope
+        // unaddressable. Reject before enqueueing.
+        if conversation.as_deref().is_some_and(|c| !valid_id(c)) {
+            return Err("invalid conversation id".to_owned());
+        }
+        if in_reply_to.as_deref().is_some_and(|r| !valid_id(r)) {
+            return Err("invalid in_reply_to id".to_owned());
         }
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let result =
@@ -1527,6 +1547,10 @@ mod tests {
         });
         (url, rx, handle)
     }
+
+    // Wave 2 poison bound: an envelope that keeps interrupting its turn is
+    // dead-lettered after at most this many starts.
+    const _: () = assert!(MAX_TURN_STARTS <= 3);
 
     #[test]
     fn accept_validates_and_deduplicates() {

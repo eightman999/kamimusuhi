@@ -94,18 +94,17 @@ pub fn probe_tier(tier: &TierConfig) -> Result<Value, String> {
         });
     }
     let models = get_json(&tier.base_url, "/models", &headers, Duration::from_secs(6))?;
-    let ids: Vec<Value> = models
+    let catalog = models
         .get("data")
         .and_then(Value::as_array)
-        .map(|d| d.iter().filter_map(|m| m.get("id").cloned()).collect())
-        .unwrap_or_default();
-    if ids.is_empty() {
-        return Err("backend lists no models".to_owned());
+        .ok_or("backend returned no model catalog")?;
+    let mut has_model = false;
+    for entry in catalog {
+        let id = entry["id"].as_str().filter(|id| !id.trim().is_empty())
+            .ok_or("backend returned an invalid model catalog")?;
+        has_model |= id == tier.model;
     }
-    let has_model = ids
-        .iter()
-        .any(|id| id.as_str() == Some(tier.model.as_str()));
-    Ok(json!({"models": ids.len(), "configured_model_listed": has_model}))
+    Ok(json!({"models": catalog.len(), "configured_model_listed": has_model}))
 }
 
 /// Probe one peer: the address that last answered first, then the
@@ -151,7 +150,7 @@ pub fn spawn_all(shared: &Arc<Shared>) {
             Duration::from_secs(tier.probe_interval_secs),
             move || {
                 let (outcome, ms) = timed(|| probe_tier(&tier));
-                s.set_tier(&tier.name, outcome, ms);
+                s.set_tier_probe(&tier.name, outcome, ms);
             },
         );
     }

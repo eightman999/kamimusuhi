@@ -8,7 +8,7 @@
 use std::str::FromStr;
 
 use kamimusuhi_core::continuity::ContinuityError;
-use kamimusuhi_core::evidence::{EvidenceError, EvidenceSnapshot, resolve_roots};
+use kamimusuhi_core::evidence::EvidenceSnapshot;
 use kamimusuhi_core::ids::{CommitId, EvidenceId, IndividualId, MemoryId};
 use kamimusuhi_core::memory::{
     AttributedMemory, LifecycleState, MemoryError, MemoryQuery, MemoryRepository, MemoryUsage,
@@ -18,7 +18,7 @@ use kamimusuhi_core::mutation::{MutationDomain, MutationOperation};
 use kamimusuhi_core::time::UtcTimestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::evidence::{facts_in, link_graph};
+use crate::evidence::facts_in;
 use crate::store::SqliteStore;
 
 fn corrupt(detail: impl Into<String>) -> MemoryError {
@@ -116,7 +116,43 @@ fn evidence_refs_of(
         .collect()
 }
 
-fn build_state(conn: &Connection, row: StateRow) -> Result<StateRecord, MemoryError> {
+fn evidence_refs_batch(
+    conn: &Connection,
+    state_record_ids: &[MemoryId],
+) -> Result<std::collections::HashMap<MemoryId, Vec<EvidenceId>>, MemoryError> {
+    let mut map: std::collections::HashMap<MemoryId, Vec<EvidenceId>> =
+        std::collections::HashMap::with_capacity(state_record_ids.len());
+    for chunk in state_record_ids.chunks(USAGE_BATCH) {
+        let sql = format!(
+            "SELECT state_record_id, evidence_id FROM state_record_evidence
+             WHERE state_record_id IN ({})
+             ORDER BY state_record_id, evidence_id",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
+        let raw_ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let params: Vec<&dyn rusqlite::ToSql> =
+            raw_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        for (raw_sid, raw_eid) in rows {
+            let sid: MemoryId = parse("state_record_evidence.state_record_id", &raw_sid)?;
+            let eid: EvidenceId = parse("state_record_evidence.evidence_id", &raw_eid)?;
+            map.entry(sid).or_default().push(eid);
+        }
+    }
+    Ok(map)
+}
+
+fn build_state_with_refs(
+    row: StateRow,
+    evidence_refs: Vec<EvidenceId>,
+) -> Result<StateRecord, MemoryError> {
     let (
         state_record_id,
         individual_id,
@@ -152,9 +188,15 @@ fn build_state(conn: &Connection, row: StateRow) -> Result<StateRecord, MemoryEr
             "state_records.superseded_by_state_record_id",
             superseded_by,
         )?,
-        evidence_refs: evidence_refs_of(conn, state_record_id)?,
+        evidence_refs,
         created_at: UtcTimestamp::from_unix_millis(created_at),
     })
+}
+
+fn build_state(conn: &Connection, row: StateRow) -> Result<StateRecord, MemoryError> {
+    let state_record_id: MemoryId = parse("state_records.state_record_id", &row.0)?;
+    let refs = evidence_refs_of(conn, state_record_id)?;
+    build_state_with_refs(row, refs)
 }
 
 fn get_state_in(
@@ -250,16 +292,25 @@ impl MemoryRepository for SqliteStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sqlite)?;
 
-        rows.into_iter()
-            .map(|row| {
-                let record = build_state(&conn, row)?;
-                let snapshot =
-                    facts_in(&conn, &record.evidence_refs).map_err(|e| MemoryError::Backend {
-                        message: e.to_string(),
-                    })?;
-                Ok(attribute(record, &snapshot))
-            })
-            .collect()
+        let record_ids: Vec<MemoryId> = rows
+            .iter()
+            .map(|r| parse("state_records.state_record_id", &r.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut refs_map = evidence_refs_batch(&conn, &record_ids)?;
+        let mut records = Vec::with_capacity(rows.len());
+        let mut all_evidence_ids = Vec::new();
+        for (row, id) in rows.into_iter().zip(record_ids) {
+            let refs = refs_map.remove(&id).unwrap_or_default();
+            all_evidence_ids.extend(refs.iter().copied());
+            records.push(build_state_with_refs(row, refs)?);
+        }
+        let snapshot = facts_in(&conn, &all_evidence_ids).map_err(|e| MemoryError::Backend {
+            message: e.to_string(),
+        })?;
+        Ok(records
+            .into_iter()
+            .map(|record| attribute(record, &snapshot))
+            .collect())
     }
 
     fn get_state_record(
@@ -272,7 +323,7 @@ impl MemoryRepository for SqliteStore {
         get_state_in(&conn, state_record_id)
     }
 
-    /// One `IN (...)` query instead of the trait default's per-id loop.
+    /// Batched `IN (...)` queries instead of per-id loops.
     /// Results follow the requested id order; absent ids are skipped.
     fn get_state_records(&self, ids: &[MemoryId]) -> Vec<StateRecord> {
         if ids.is_empty() {
@@ -281,21 +332,33 @@ impl MemoryRepository for SqliteStore {
         let Ok(conn) = self.conn() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = conn.prepare(&format!(
-            "SELECT {STATE_COLUMNS} FROM state_records WHERE state_record_id IN ({})",
-            placeholders(ids.len())
-        )) else {
-            return Vec::new();
-        };
-        let id_args: Vec<String> = ids.iter().map(ToString::to_string).collect();
-        let params: Vec<&dyn rusqlite::ToSql> =
-            id_args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
-        let Ok(rows) = stmt.query_map(params.as_slice(), read_state_row) else {
-            return Vec::new();
-        };
-        let mut found = std::collections::HashMap::new();
-        for row in rows.flatten() {
-            if let Ok(record) = build_state(&conn, row) {
+        let mut raw_rows = Vec::new();
+        let mut parsed_ids = Vec::new();
+        for chunk in ids.chunks(USAGE_BATCH) {
+            let Ok(mut stmt) = conn.prepare(&format!(
+                "SELECT {STATE_COLUMNS} FROM state_records WHERE state_record_id IN ({})",
+                placeholders(chunk.len())
+            )) else {
+                continue;
+            };
+            let id_args: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            let params: Vec<&dyn rusqlite::ToSql> =
+                id_args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+            let Ok(rows) = stmt.query_map(params.as_slice(), read_state_row) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                if let Ok(id) = parse::<MemoryId>("state_records.state_record_id", &row.0) {
+                    parsed_ids.push(id);
+                    raw_rows.push((id, row));
+                }
+            }
+        }
+        let mut refs_map = evidence_refs_batch(&conn, &parsed_ids).unwrap_or_default();
+        let mut found = std::collections::HashMap::with_capacity(raw_rows.len());
+        for (id, row) in raw_rows {
+            let refs = refs_map.remove(&id).unwrap_or_default();
+            if let Ok(record) = build_state_with_refs(row, refs) {
                 found.insert(record.state_record_id, record);
             }
         }
@@ -314,37 +377,112 @@ fn placeholders(count: usize) -> String {
 /// the canonical `state_records` row (`kamimusuhi_core::memory::MemoryUsage`).
 /// These operations are deliberately infallible at the signature level:
 /// recall must fail soft, so a store error reads as "no usage recorded".
+/// Ids per SQLite statement for usage reads and writes. Far below
+/// `SQLITE_MAX_VARIABLE_NUMBER` (historically 999), so a large slice is
+/// split instead of failing as a whole.
+const USAGE_BATCH: usize = 500;
+
+/// Distinct ids in first-seen order. A repeated id counts once per call.
+fn distinct_ids(ids: &[MemoryId]) -> Vec<MemoryId> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+}
+
+/// A stored `use_count` as the public `u32`. A negative value is never
+/// valid bookkeeping and reads as zero; it must not wrap to `u32::MAX`.
+fn clamp_use_count(raw: i64) -> u32 {
+    u32::try_from(raw.max(0)).unwrap_or(u32::MAX)
+}
+
+/// The usage upsert for one batch: `ids` followed by the shared timestamp.
+fn mark_used_batch(
+    tx: &Transaction<'_>,
+    ids: &[MemoryId],
+    now: UtcTimestamp,
+) -> Result<(), rusqlite::Error> {
+    let now_index = ids.len() + 1;
+    let mut sql = String::from(
+        "INSERT INTO state_record_usage(state_record_id, last_used_at, use_count) VALUES ",
+    );
+    for i in 1..=ids.len() {
+        if i > 1 {
+            sql.push(',');
+        }
+        sql.push_str(&format!("(?{i}, ?{now_index}, 1)"));
+    }
+    sql.push_str(
+        " ON CONFLICT(state_record_id) DO UPDATE SET
+         use_count = use_count + 1, last_used_at = excluded.last_used_at",
+    );
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = ids
+        .iter()
+        .map(|id| Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>)
+        .collect();
+    args.push(Box::new(now.unix_millis()));
+    let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(AsRef::as_ref).collect();
+    tx.execute(&sql, params.as_slice()).map(|_| ())
+}
+
+/// Usage rows for one batch, merged into `found`.
+fn read_usage_batch(
+    conn: &Connection,
+    ids: &[MemoryId],
+    found: &mut std::collections::HashMap<MemoryId, RecordUsage>,
+) -> Result<(), rusqlite::Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT state_record_id, last_used_at, use_count FROM state_record_usage
+         WHERE state_record_id IN ({})",
+        placeholders(ids.len())
+    ))?;
+    let id_args: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let params: Vec<&dyn rusqlite::ToSql> =
+        id_args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+    let rows = stmt.query_map(params.as_slice(), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (raw_id, last_used_at, use_count) = row?;
+        let Ok(id) = raw_id.parse::<MemoryId>() else {
+            continue;
+        };
+        found.insert(
+            id,
+            RecordUsage {
+                last_used_at: UtcTimestamp::from_unix_millis(last_used_at),
+                use_count: clamp_use_count(use_count),
+            },
+        );
+    }
+    Ok(())
+}
+
 impl MemoryUsage for SqliteStore {
-    /// One statement: every listed id gets `use_count + 1`,
-    /// `last_used_at = now`, whether the row exists yet or not.
+    /// Every distinct listed id gets `use_count + 1` and
+    /// `last_used_at = now`, whether the row exists yet or not. Batches run
+    /// in one transaction, so the call is all-or-nothing: a store error
+    /// records nothing, as it always has.
     fn mark_used(&self, ids: &[MemoryId], now: UtcTimestamp) {
+        let ids = distinct_ids(ids);
         if ids.is_empty() {
             return;
         }
-        let Ok(conn) = self.conn() else {
+        let Ok(mut conn) = self.conn() else {
             return;
         };
-        let now_index = ids.len() + 1;
-        let mut sql = String::from(
-            "INSERT INTO state_record_usage(state_record_id, last_used_at, use_count) VALUES ",
-        );
-        for i in 1..=ids.len() {
-            if i > 1 {
-                sql.push(',');
+        let Ok(tx) = conn.transaction() else {
+            return;
+        };
+        for batch in ids.chunks(USAGE_BATCH) {
+            if mark_used_batch(&tx, batch, now).is_err() {
+                // Dropping `tx` rolls the whole call back.
+                return;
             }
-            sql.push_str(&format!("(?{i}, ?{now_index}, 1)"));
         }
-        sql.push_str(
-            " ON CONFLICT(state_record_id) DO UPDATE SET
-             use_count = use_count + 1, last_used_at = excluded.last_used_at",
-        );
-        let mut args: Vec<Box<dyn rusqlite::ToSql>> = ids
-            .iter()
-            .map(|id| Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>)
-            .collect();
-        args.push(Box::new(now.unix_millis()));
-        let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(AsRef::as_ref).collect();
-        let _ = conn.execute(&sql, params.as_slice());
+        let _ = tx.commit();
     }
 
     fn usage(&self, id: &MemoryId) -> Option<RecordUsage> {
@@ -360,48 +498,27 @@ impl MemoryUsage for SqliteStore {
         .flatten()
         .map(|(last_used_at, use_count)| RecordUsage {
             last_used_at: UtcTimestamp::from_unix_millis(last_used_at),
-            use_count: u32::try_from(use_count).unwrap_or(u32::MAX),
+            use_count: clamp_use_count(use_count),
         })
     }
 
+    /// Batched reads. A batch that fails contributes nothing, which reads
+    /// as "no usage recorded" for its ids: the same fail-soft contract as
+    /// [`Self::usage`]. Output follows the first occurrence of each id.
     fn usages(&self, ids: &[MemoryId]) -> Vec<(MemoryId, RecordUsage)> {
+        let ids = distinct_ids(ids);
         if ids.is_empty() {
             return Vec::new();
         }
         let Ok(conn) = self.conn() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = conn.prepare(&format!(
-            "SELECT state_record_id, last_used_at, use_count FROM state_record_usage
-             WHERE state_record_id IN ({})",
-            placeholders(ids.len())
-        )) else {
-            return Vec::new();
-        };
-        let id_args: Vec<String> = ids.iter().map(ToString::to_string).collect();
-        let params: Vec<&dyn rusqlite::ToSql> =
-            id_args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
-        let Ok(rows) = stmt.query_map(params.as_slice(), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        }) else {
-            return Vec::new();
-        };
         let mut found = std::collections::HashMap::new();
-        for (raw_id, last_used_at, use_count) in rows.flatten() {
-            let Ok(id) = raw_id.parse::<MemoryId>() else {
-                continue;
-            };
-            found.insert(
-                id,
-                RecordUsage {
-                    last_used_at: UtcTimestamp::from_unix_millis(last_used_at),
-                    use_count: u32::try_from(use_count).unwrap_or(u32::MAX),
-                },
-            );
+        for batch in ids.chunks(USAGE_BATCH) {
+            let mut batch_found = std::collections::HashMap::new();
+            if read_usage_batch(&conn, batch, &mut batch_found).is_ok() {
+                found.extend(batch_found);
+            }
         }
         // Same ordering rule as `get_state_records`: follow the request.
         ids.iter()
@@ -529,44 +646,79 @@ pub(crate) fn invalidate_records_rooted_in(
     let backend = |e: rusqlite::Error| ContinuityError::Backend {
         message: e.to_string(),
     };
-    let to_continuity = |e: EvidenceError| ContinuityError::Evidence(e);
 
-    let links = link_graph(tx).map_err(to_continuity)?;
+    // Walk backward from `corrected` along support-collapsing edges
+    // (`derived_from`, `duplicates`) using indexed joins instead of scanning
+    // all `evidence_links` and all active `state_records`.
+    // Only root nodes in `corrected` propagate via `resolve_roots`, while every
+    // node in `corrected` matches direct citations.
+    let mut candidate_rows: Vec<(i64, String)> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let ind_str = individual_id.to_string();
 
-    let mut stmt = tx
-        .prepare(
-            "SELECT state_record_id FROM state_records
-             WHERE individual_id = ?1 AND lifecycle_state = 'active'
-             ORDER BY created_at, state_record_id",
-        )
-        .map_err(backend)?;
-    let active = stmt
-        .query_map(params![individual_id.to_string()], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(backend)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(backend)?;
-    drop(stmt);
+    for chunk in corrected.chunks(USAGE_BATCH) {
+        let seed_values = (1..=chunk.len())
+            .map(|i| format!("(?{i})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ind_param = chunk.len() + 1;
+        let sql = format!(
+            "WITH RECURSIVE
+             seeds(id) AS (VALUES {seed_values}),
+             root_seeds(id) AS (
+                 SELECT s.id FROM seeds s
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM evidence_links l
+                     WHERE l.from_evidence_id = s.id
+                       AND l.relation IN ('derived_from', 'duplicates')
+                 )
+             ),
+             derived(id) AS (
+                 SELECT id FROM root_seeds
+                 UNION
+                 SELECT l.from_evidence_id
+                 FROM evidence_links l
+                 JOIN derived d ON l.to_evidence_id = d.id
+                 WHERE l.relation IN ('derived_from', 'duplicates')
+             ),
+             touched(id) AS (
+                 SELECT id FROM seeds
+                 UNION
+                 SELECT id FROM derived
+             )
+             SELECT DISTINCT sr.created_at, sr.state_record_id
+             FROM state_records sr
+             JOIN state_record_evidence sre ON sre.state_record_id = sr.state_record_id
+             JOIN touched t ON t.id = sre.evidence_id
+             WHERE sr.individual_id = ?{ind_param} AND sr.lifecycle_state = 'active'
+             ORDER BY sr.created_at, sr.state_record_id"
+        );
+        let mut stmt = tx.prepare(&sql).map_err(backend)?;
+        let raw_ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let mut params: Vec<&dyn rusqlite::ToSql> =
+            raw_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        params.push(&ind_str);
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(backend)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(backend)?;
+        for (created_at, raw_id) in rows {
+            if seen_ids.insert(raw_id.clone()) {
+                candidate_rows.push((created_at, raw_id));
+            }
+        }
+    }
+    candidate_rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut affected = Vec::new();
-    for raw_id in active {
+    for (_, raw_id) in candidate_rows {
         let record_id: MemoryId = raw_id.parse().map_err(|e| ContinuityError::Corrupt {
             detail: format!("state_records.state_record_id holds {raw_id:?}: {e}"),
         })?;
         if except == Some(record_id) {
-            continue;
-        }
-        let evidence_refs = evidence_refs_of(tx, record_id).map_err(ContinuityError::Memory)?;
-        // Both the cited records and everything they rest on: a citation may
-        // itself be the corrected record, or a derivation of it.
-        let touched = evidence_refs.iter().any(|cited| {
-            corrected.contains(cited)
-                || resolve_roots(*cited, &links)
-                    .iter()
-                    .any(|root| corrected.contains(root))
-        });
-        if !touched {
             continue;
         }
         tx.execute(

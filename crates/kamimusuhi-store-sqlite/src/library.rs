@@ -157,6 +157,67 @@ fn read_chunk_row(
     ))
 }
 
+/// SQLite's `lower()` only folds ASCII. The two non-ASCII characters whose
+/// Unicode lowercase mapping contains an ASCII letter are U+0130 (İ -> "i")
+/// and U+212A (Kelvin sign -> "k"), so normalising those before `lower()`
+/// makes the prefilter exact for ASCII terms.
+const SQL_LOWER_TEXT: &str = "lower(replace(replace(c.text, char(304), 'i'), char(8490), 'k'))";
+
+/// A term whose uppercase form is itself has no case to fold (CJK, digits,
+/// punctuation), so a direct substring test is exact for it.
+fn term_is_caseless(term: &str) -> bool {
+    term.to_uppercase() == term
+}
+
+fn term_prefilter(term: &str, placeholder: usize) -> Option<String> {
+    if term.is_ascii() {
+        Some(format!("instr({SQL_LOWER_TEXT}, ?{placeholder}) > 0"))
+    } else if term_is_caseless(term) {
+        Some(format!("instr(c.text, ?{placeholder}) > 0"))
+    } else {
+        // Arbitrary non-ASCII case folding is not expressible with SQLite's
+        // ASCII-only lower(); skip the prefilter rather than risk missing a
+        // chunk that Rust scoring would match.
+        None
+    }
+}
+
+type JoinedRow = (
+    String,
+    String,
+    i64,
+    Option<String>,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
+fn read_joined_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JoinedRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+    ))
+}
+
 impl LibraryRepository for SqliteStore {
     fn import(&self, artifact: NewLibraryArtifact) -> Result<LibraryArtifact, LibraryError> {
         if artifact.artifact_id.is_nil() {
@@ -300,37 +361,88 @@ impl LibraryRepository for SqliteStore {
             message: e.to_string(),
         })?;
 
-        // Scoring lives in the core contract, so the SQL only has to produce a
-        // stable candidate order: (artifact, ordinal) breaks every tie.
-        let mut sql = format!("SELECT {CHUNK_COLUMNS} FROM library_chunks");
+        // Scoring lives in the core contract. The SQL prefilter is only there
+        // to avoid loading rows that cannot score above zero; the final score
+        // and ordering still come from `score_chunk` below.
+        let mut sql = String::from(
+            "SELECT c.chunk_id, c.artifact_id, c.ordinal, c.heading, c.char_offset, c.text, \
+             a.artifact_id, a.source_uri, a.title, a.media_type, a.content_digest, \
+             a.chunker_version, a.chunk_count, a.imported_at \
+             FROM library_chunks c \
+             LEFT JOIN library_artifacts a ON a.artifact_id = c.artifact_id",
+        );
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        let mut conditions: Vec<String> = Vec::new();
         if let Some(artifact_id) = query.artifact_id {
             args.push(Box::new(artifact_id.to_string()));
-            sql.push_str(" WHERE artifact_id = ?1");
+            conditions.push(format!("c.artifact_id = ?{}", args.len()));
         }
-        sql.push_str(" ORDER BY artifact_id, ordinal");
+        let term_conditions: Option<Vec<String>> = terms
+            .iter()
+            .enumerate()
+            .map(|(index, term)| term_prefilter(term, args.len() + index + 1))
+            .collect();
+        if let Some(term_conditions) = term_conditions {
+            for term in &terms {
+                args.push(Box::new(term.clone()));
+            }
+            conditions.push(format!("({})", term_conditions.join(" OR ")));
+        }
+        if !conditions.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conditions.join(" AND "));
+        }
+        // (artifact, ordinal) is the stable candidate order that breaks every
+        // score tie, so the final stable sort preserves it.
+        sql.push_str(" ORDER BY c.artifact_id, c.ordinal");
 
         let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
         let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(AsRef::as_ref).collect();
         let rows = stmt
-            .query_map(params.as_slice(), read_chunk_row)
+            .query_map(params.as_slice(), read_joined_row)
             .map_err(map_sqlite)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sqlite)?;
 
         let mut hits: Vec<LibraryHit> = Vec::new();
         for row in rows {
-            let chunk = build_chunk(row)?;
+            let (
+                chunk_id,
+                artifact_id,
+                ordinal,
+                heading,
+                char_offset,
+                text,
+                joined_artifact_id,
+                source_uri,
+                title,
+                media_type,
+                content_digest,
+                chunker_version,
+                chunk_count,
+                imported_at,
+            ) = row;
+            let chunk = build_chunk((chunk_id, artifact_id, ordinal, heading, char_offset, text))?;
             let matched_terms = score_chunk(&chunk.text, &terms);
             if matched_terms == 0 {
                 continue;
             }
-            let artifact = get_artifact_in(&conn, chunk.artifact_id)?.ok_or_else(|| {
+            let missing_artifact = || {
                 corrupt(format!(
                     "chunk {} references missing artifact {}",
                     chunk.chunk_id, chunk.artifact_id
                 ))
-            })?;
+            };
+            let artifact = build_artifact((
+                joined_artifact_id.ok_or_else(&missing_artifact)?,
+                source_uri,
+                title,
+                media_type.ok_or_else(&missing_artifact)?,
+                content_digest.ok_or_else(&missing_artifact)?,
+                chunker_version.ok_or_else(&missing_artifact)?,
+                chunk_count.ok_or_else(&missing_artifact)?,
+                imported_at.ok_or_else(&missing_artifact)?,
+            ))?;
             hits.push(LibraryHit {
                 chunk,
                 artifact,

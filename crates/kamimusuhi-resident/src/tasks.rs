@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::spool::Spool;
-use crate::util::{atomic_write, iso8601, unix_now, unix_now_ms};
+use crate::util::{atomic_write_json, iso8601, load_json_or_default, unix_now, unix_now_ms};
 
 const KEEP_TASKS: usize = 400;
 const DONE_VISIBLE_SECS: u64 = 3 * 24 * 3600;
@@ -129,10 +129,7 @@ fn title_limit(text: &str) -> String {
 
 impl TaskBoard {
     pub fn load(path: PathBuf) -> Self {
-        let mut tasks: Vec<Task> = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut tasks: Vec<Task> = load_json_or_default(&path);
         // Anything still "running" after a restart was interrupted; a
         // delegated task still queued lost its worker too. Commitment
         // tracks are exempt: the commitment engine owns them and decides
@@ -142,7 +139,8 @@ impl TaskBoard {
             let running = task.status == TaskStatus::InProgress
                 && task.kind != "manual"
                 && task.kind != "agent"
-                && task.kind != "commitment";
+                && task.kind != "commitment"
+                && task.kind != "workflow";
             let orphaned = task.kind == "delegated" && !task.status.finished();
             if running || orphaned {
                 task.status = TaskStatus::Failed;
@@ -165,19 +163,33 @@ impl TaskBoard {
         if len > KEEP_TASKS {
             tasks.drain(..len - KEEP_TASKS);
         }
-        if let Ok(bytes) = serde_json::to_vec(tasks) {
-            let _ = atomic_write(&self.path, &bytes);
-        }
+        atomic_write_json(&self.path, tasks, serde_json::to_vec);
     }
 
     pub fn create(&self, spool: &Spool, new: NewTask<'_>) -> String {
+        self.insert(spool, new, None)
+            .expect("generated task id is unique")
+    }
+
+    /// Mirror a durable workflow or attempt onto the board with its existing ID.
+    pub(crate) fn create_named(&self, spool: &Spool, new: NewTask<'_>, id: &str) -> bool {
+        self.insert(spool, new, Some(id)).is_some()
+    }
+
+    fn insert(&self, spool: &Spool, new: NewTask<'_>, named: Option<&str>) -> Option<String> {
         let now = unix_now();
         let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
-        // Ids are millisecond stamps; bump on collision.
-        let mut id = format!("t{:x}", unix_now_ms());
-        while tasks.iter().any(|t| t.id == id) {
-            id.push('x');
-        }
+        let id = match named {
+            Some(id) if tasks.iter().any(|task| task.id == id) => return None,
+            Some(id) => id.to_owned(),
+            None => {
+                let mut id = format!("t{:x}", unix_now_ms());
+                while tasks.iter().any(|task| task.id == id) {
+                    id.push('x');
+                }
+                id
+            }
+        };
         let task = Task {
             id: id.clone(),
             title: title_limit(new.title),
@@ -197,7 +209,7 @@ impl TaskBoard {
         self.persist(&mut tasks);
         drop(tasks);
         let _ = spool.append_sync("logs/tasks", json!({"event": "created", "task": view}));
-        id
+        Some(id)
     }
 
     /// Update status and/or append a note. Unknown ids are ignored.

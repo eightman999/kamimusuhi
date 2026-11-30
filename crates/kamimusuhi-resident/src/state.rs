@@ -95,6 +95,13 @@ pub struct RouteEvent {
     /// `free_tier`/`metered`); `None` = undeclared.
     pub billing: Option<String>,
     pub attempts: Vec<String>,
+    /// Candidates rejected by local policy, health or capacity before dispatch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<RouteSkip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<ProviderAdmission>,
     pub latency_ms: u64,
     pub ok: bool,
     pub prompt_tokens: Option<u64>,
@@ -110,6 +117,14 @@ pub struct RouteEvent {
     /// `actual` | `estimate`; absent when `cost_usd` is.
     pub cost_kind: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteSkip {
+    pub tier: String,
+    pub reason: &'static str,
+}
+
+pub use crate::provider_capacity::Admission as ProviderAdmission;
 
 pub struct Shared {
     pub config: Config,
@@ -137,6 +152,7 @@ pub struct Shared {
     pub usage: crate::usage::UsageStore,
     /// Live request observations consumed by the shared RouteGate.
     pub route_health: Mutex<ProviderStateBook>,
+    pub(crate) provider_capacity: crate::provider_capacity::ProviderCapacity,
     /// Persistent production spend guard. Metered calls hold this lock for
     /// the duration of the call so concurrent fallbacks cannot overbook a cap.
     pub cost_guard: Mutex<CostGuard>,
@@ -214,6 +230,9 @@ impl Shared {
             workspace_mutation: Mutex::new(()),
             usage: crate::usage::UsageStore::open(
                 config.paths.current_state().join("usage.sqlite"),
+            ),
+            provider_capacity: crate::provider_capacity::ProviderCapacity::new(
+                config.paths.current_state().join("provider-capacity.sqlite"),
             ),
             mcp,
             approvals,
@@ -354,6 +373,25 @@ impl Shared {
             .entry(name.to_owned())
             .or_default()
             .record(outcome, latency_ms);
+    }
+
+    /// A successful catalog request is only discovery evidence. A response
+    /// listing other models marks this configured route as unavailable.
+    pub(crate) fn set_tier_probe(
+        &self,
+        name: &str,
+        outcome: Result<Value, String>,
+        latency_ms: u64,
+    ) {
+        let mut tiers = self.tiers.write().unwrap_or_else(|p| p.into_inner());
+        let entry = tiers.entry(name.to_owned()).or_default();
+        match outcome {
+            Ok(detail) if detail["configured_model_listed"] == false => {
+                entry.record(Err("configured model missing from /models".into()), latency_ms);
+                entry.detail = detail;
+            }
+            outcome => entry.record(outcome, latency_ms),
+        }
     }
 
     pub fn nas_healthy(&self) -> bool {

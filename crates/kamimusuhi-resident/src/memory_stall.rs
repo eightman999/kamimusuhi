@@ -8,10 +8,12 @@
 //! `kamimusuhi status` (which then exits non-zero), and a `logs/memory_stall`
 //! journal line whenever the verdict changes.
 //!
-//! Like the memory endpoint, the resident never opens the canonical store
-//! itself: it runs `kamimusuhi-runtime memory-stall`, which opens the store
-//! without a writer epoch and only runs `SELECT`s. The poller only observes.
-//! It never triggers a reflection, retries anything, or edits configuration.
+//! Like the memory endpoint, the resident keeps no store handle of its own:
+//! it asks `kamimusuhi-runtime` for a read-only report, which opens the store
+//! without a writer epoch and only runs `SELECT`s. The bundled runtime is
+//! asked in-process; a fixture or wrapper runs as a bounded child. The poller
+//! only observes. It never triggers a reflection, retries anything, or edits
+//! configuration.
 
 use std::sync::Arc;
 use std::thread;
@@ -19,8 +21,9 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::memory::{ReportFailure, read_report};
 use crate::state::Shared;
-use crate::util::{iso8601, run_with_timeout_env, unix_now};
+use crate::util::{iso8601, unix_now};
 
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 
@@ -136,7 +139,6 @@ pub fn check(shared: &Shared) -> Value {
         return unavailable(shared, "MEMORY_STALL_INDIVIDUAL_UNINITIALIZED");
     }
     let dir = dialogue.dir.to_string_lossy().into_owned();
-    let binary = dialogue.runtime_binary.to_string_lossy().into_owned();
     let utterances = config.min_user_utterances.to_string();
     let quiet = config.min_quiet_secs.to_string();
     let args = [
@@ -148,23 +150,38 @@ pub fn check(shared: &Shared) -> Value {
         "--min-quiet-secs",
         quiet.as_str(),
     ];
-    let Some(output) = run_with_timeout_env(
-        &binary,
+    let thresholds = config.thresholds();
+    let parsed = match read_report(
+        &dialogue.runtime_binary,
+        &dialogue.dir,
         &args,
-        &[],
         Duration::from_secs(config.timeout_secs),
-    ) else {
-        return unavailable(shared, "MEMORY_STALL_TIMEOUT_OR_START_FAILED");
+        Some(MAX_REPORT_BYTES),
+        move |runtime| {
+            kamimusuhi_runtime::memory_stall::report(runtime, thresholds)
+                .ok()
+                .and_then(|report| serde_json::to_value(report).ok())
+        },
+    ) {
+        Ok(parsed) => parsed,
+        Err(ReportFailure::TimedOut) => {
+            return unavailable(shared, "MEMORY_STALL_TIMEOUT_OR_START_FAILED");
+        }
+        Err(ReportFailure::Child(output)) if !output.success => {
+            return unavailable(shared, "MEMORY_STALL_PROCESS_FAILED");
+        }
+        Err(ReportFailure::Child(output)) if output.stdout.len() > MAX_REPORT_BYTES => {
+            return unavailable(shared, "MEMORY_STALL_REPORT_TOO_LARGE");
+        }
+        Err(ReportFailure::Child(_)) => {
+            return unavailable(shared, "MEMORY_STALL_INVALID_REPORT");
+        }
     };
-    if !output.success {
-        return unavailable(shared, "MEMORY_STALL_PROCESS_FAILED");
-    }
-    if output.stdout.len() > MAX_REPORT_BYTES {
-        return unavailable(shared, "MEMORY_STALL_REPORT_TOO_LARGE");
-    }
-    let Ok(parsed) = serde_json::from_str::<Value>(&output.stdout) else {
-        return unavailable(shared, "MEMORY_STALL_INVALID_REPORT");
-    };
+    publish_report(shared, parsed)
+}
+
+/// Validate, trim and publish a report obtained in-process or as a child.
+fn publish_report(shared: &Shared, parsed: Value) -> Value {
     if verdict(&parsed).is_none() || !parsed.get("reason").is_some_and(Value::is_string) {
         return unavailable(shared, "MEMORY_STALL_INVALID_REPORT");
     }
@@ -384,6 +401,32 @@ mod tests {
         assert_eq!(
             check(&shared)["reason"],
             "MEMORY_STALL_INDIVIDUAL_UNINITIALIZED"
+        );
+    }
+
+    #[test]
+    fn stock_runtime_reports_are_asked_in_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("individual");
+        let binary = dir.path().join("kamimusuhi-runtime");
+        let shared = shared(
+            dir.path(),
+            "",
+            json!({"dialogue": {"runtime_binary": binary, "dir": runtime, "privacy": "unconstrained"}}),
+        );
+        kamimusuhi_runtime::Runtime::init(
+            &runtime,
+            kamimusuhi_runtime::RuntimeOptions::deterministic(1),
+            kamimusuhi_runtime::config::ResourceImplementation::FakeA,
+        )
+        .unwrap();
+        // The configured binary does not exist: only the in-process path can
+        // produce either report.
+        assert_eq!(check(&shared)["state"], "ok");
+        let (status, memory) = crate::memory::memory(&shared, &json!({}));
+        assert_eq!(
+            (status, memory["cached_for_secs"].as_u64()),
+            (200, Some(20))
         );
     }
 

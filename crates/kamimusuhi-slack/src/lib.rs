@@ -1,8 +1,7 @@
 //! Allowlisted Socket Mode conversation surface; the resident owns all dialogue state.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -241,19 +240,20 @@ pub fn enqueue(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The baseline allowlisted environment shared by the tests.
+    fn env(key: &str) -> String {
+        match key {
+            "SLACK_APP_TOKEN" => "xapp-fake",
+            "SLACK_BOT_TOKEN" => "xoxb-fake",
+            "SLACK_TEAM_ID" => "T123",
+            "SLACK_ALLOWED_USER_IDS" => "U123",
+            "SLACK_ALLOWED_CHANNEL_IDS" => "C123",
+            _ => "",
+        }
+        .into()
+    }
     fn config() -> Config {
-        Config::parse(|key| {
-            match key {
-                "SLACK_APP_TOKEN" => "xapp-fake",
-                "SLACK_BOT_TOKEN" => "xoxb-fake",
-                "SLACK_TEAM_ID" => "T123",
-                "SLACK_ALLOWED_USER_IDS" => "U123",
-                "SLACK_ALLOWED_CHANNEL_IDS" => "C123",
-                _ => "",
-            }
-            .into()
-        })
-        .unwrap()
+        Config::parse(env).unwrap()
     }
     fn payload() -> Value {
         json!({"type":"event_callback","team_id":"T123","event_id":"Ev1",
@@ -268,34 +268,14 @@ mod tests {
             "SLACK_ALLOWED_USER_IDS",
             "SLACK_ALLOWED_CHANNEL_IDS",
         ] {
-            assert!(
-                Config::parse(|k| if k == key {
-                    String::new()
-                } else {
-                    match k {
-                        "SLACK_APP_TOKEN" => "xapp-fake",
-                        "SLACK_BOT_TOKEN" => "xoxb-fake",
-                        "SLACK_TEAM_ID" => "T123",
-                        "SLACK_ALLOWED_USER_IDS" => "U123",
-                        "SLACK_ALLOWED_CHANNEL_IDS" => "C123",
-                        _ => "",
-                    }
-                    .into()
-                })
-                .is_err()
-            );
+            assert!(Config::parse(|k| if k == key { String::new() } else { env(k) }).is_err());
         }
         assert!(
             Config::parse(|k| match k {
-                "SLACK_APP_TOKEN" => "xapp-fake",
-                "SLACK_BOT_TOKEN" => "xoxb-fake",
-                "SLACK_TEAM_ID" => "T123",
-                "SLACK_ALLOWED_USER_IDS" => "U123,U456",
-                "SLACK_ALLOWED_CHANNEL_IDS" => "C123",
-                "SLACK_OPERATOR_SUBJECT" => "eightman",
-                _ => "",
-            }
-            .into())
+                "SLACK_ALLOWED_USER_IDS" => "U123,U456".into(),
+                "SLACK_OPERATOR_SUBJECT" => "eightman".into(),
+                _ => env(k),
+            })
             .is_err()
         );
     }

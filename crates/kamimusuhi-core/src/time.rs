@@ -62,7 +62,8 @@ impl UtcTimestamp {
         let minute = field(text, 14, 2)?;
         let second = field(text, 17, 2)?;
         if !(1..=12).contains(&month)
-            || !(1..=31).contains(&day)
+            || day < 1
+            || day > days_in_month(year, month)
             || hour > 23
             || minute > 59
             || second > 60
@@ -127,6 +128,18 @@ impl UtcTimestamp {
 impl fmt::Display for UtcTimestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_rfc3339())
+    }
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            if is_leap { 29 } else { 28 }
+        }
+        _ => 0,
     }
 }
 

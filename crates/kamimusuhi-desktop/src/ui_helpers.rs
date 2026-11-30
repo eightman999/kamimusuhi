@@ -424,34 +424,51 @@ pub(crate) fn handle_zoom_shortcuts(ctx: &egui::Context, zoom: &mut f32) -> Opti
 }
 
 pub(crate) fn apply_theme_base(ctx: &egui::Context) {
+    ctx.set_theme(egui::ThemePreference::Dark);
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = PANEL;
     visuals.window_fill = PANEL;
-    visuals.faint_bg_color = BG;
-    visuals.extreme_bg_color = BG;
+    visuals.window_stroke = Stroke::new(1.0, BORDER);
+    visuals.faint_bg_color = Color32::from_rgb(15, 27, 41);
+    visuals.extreme_bg_color = Color32::from_rgb(10, 18, 28);
     let radius = egui::CornerRadius::same(6);
+
     visuals.widgets.noninteractive.bg_fill = PANEL;
+    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
     visuals.widgets.noninteractive.fg_stroke.color = TEXT;
     visuals.widgets.noninteractive.corner_radius = radius;
+
     visuals.widgets.inactive.bg_fill = PANEL_RAISED;
+    visuals.widgets.inactive.weak_bg_fill = PANEL_RAISED;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.fg_stroke.color = MUTED;
+    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(200, 214, 232);
     visuals.widgets.inactive.corner_radius = radius;
+
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(26, 51, 79);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(26, 51, 79);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(70, 118, 178));
-    visuals.widgets.hovered.fg_stroke.color = TEXT;
+    visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
     visuals.widgets.hovered.corner_radius = radius;
+
     visuals.widgets.active.bg_fill = Color32::from_rgb(29, 79, 138);
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 79, 138);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, BLUE);
-    visuals.widgets.active.fg_stroke.color = TEXT;
+    visuals.widgets.active.fg_stroke.color = Color32::WHITE;
     visuals.widgets.active.corner_radius = radius;
+
     visuals.widgets.open.bg_fill = PANEL_RAISED;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.open.weak_bg_fill = PANEL_RAISED;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BLUE);
+    visuals.widgets.open.fg_stroke.color = TEXT;
     visuals.widgets.open.corner_radius = radius;
+
     visuals.selection.bg_fill = BLUE;
     visuals.selection.stroke.color = Color32::WHITE;
-    ctx.set_visuals(visuals);
+
+    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+    ctx.set_visuals_of(egui::Theme::Light, visuals);
     // Avoid double-scaling alongside `handle_zoom_shortcuts`.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }

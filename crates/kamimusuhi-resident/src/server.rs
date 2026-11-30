@@ -64,6 +64,28 @@ pub fn serve(shared: &Arc<Shared>) -> std::io::Result<()> {
     serve_listener(shared, listener)
 }
 
+/// One admitted connection's slot in the `active` counter. Dropped when the
+/// handler returns normally, when it panics, or when the thread could not be
+/// spawned at all — any of which releases the slot. A leaked count would
+/// eventually pin the server at `MAX_CONNECTIONS` and answer every new
+/// connection `503 busy` forever.
+struct ConnectionSlot {
+    active: Arc<AtomicUsize>,
+}
+
+impl ConnectionSlot {
+    /// Reserve a slot. Call only after the counter has been incremented.
+    fn new(active: Arc<AtomicUsize>) -> Self {
+        Self { active }
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Accept loop on an already-bound listener. Tests bind an ephemeral
 /// port (`127.0.0.1:0`) and still get the real request path.
 pub fn serve_listener(shared: &Arc<Shared>, listener: TcpListener) -> std::io::Result<()> {
@@ -75,13 +97,15 @@ pub fn serve_listener(shared: &Arc<Shared>, listener: TcpListener) -> std::io::R
             continue;
         }
         active.fetch_add(1, Ordering::SeqCst);
+        // The slot decrements on drop: normal return, panic in `handle`, or a
+        // failed spawn (the un-run closure drops its captures).
+        let slot = ConnectionSlot::new(Arc::clone(&active));
         let shared = Arc::clone(shared);
-        let active = Arc::clone(&active);
         let _ = thread::Builder::new()
             .name("http".to_owned())
             .spawn(move || {
+                let _slot = slot;
                 handle(&shared, stream);
-                active.fetch_sub(1, Ordering::SeqCst);
             });
     }
     Ok(())
@@ -853,6 +877,144 @@ mod usage_tests {
             for needle in needles {
                 assert!(response.contains(needle), "{request} → {response}");
             }
+        }
+    }
+}
+
+/// Wave 2 invariants: proxied requests always need the bearer token, and the
+/// `active` connection slot is released on every exit path.
+#[cfg(test)]
+mod wave2_pbt {
+    use super::*;
+    use crate::config::Config;
+    use crate::spool::Spool;
+    use proptest::prelude::*;
+    use std::net::TcpListener;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    const PROXY_HEADERS: [&str; 5] = [
+        "cf-connecting-ip",
+        "cf-ray",
+        "x-forwarded-for",
+        "x-real-ip",
+        "forwarded",
+    ];
+
+    fn with_case(name: &str, upper: &[bool]) -> String {
+        name.chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if upper.get(i).copied().unwrap_or(false) {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
+
+    fn shared_with_token() -> (Shared, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config: Config = serde_json::from_value(json!({
+            "node": {"id": "test", "role": "cognition", "listen": "127.0.0.1:0"},
+            "paths": {"root": dir.path()},
+        }))
+        .expect("config");
+        let spool = Spool::new(dir.path().join("spool"), "test").expect("spool");
+        (Shared::new(config, spool, 1, Some("tok".into())), dir)
+    }
+
+    /// Server-side end of a real loopback connection (peer is 127.0.0.1).
+    fn loopback_stream() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        (server, client)
+    }
+
+    fn request(headers: Vec<(String, String)>) -> Request {
+        Request {
+            method: "GET".to_owned(),
+            path: "/v1/tasks".to_owned(),
+            headers,
+            body: Vec::new(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn proxy_header_forces_bearer_auth_even_on_loopback(
+            index in 0usize..PROXY_HEADERS.len(),
+            upper in proptest::collection::vec(any::<bool>(), 0..24),
+            value in "[ -~]{0,40}",
+        ) {
+            let (shared, _dir) = shared_with_token();
+            let (stream, _client) = loopback_stream();
+            let name = with_case(PROXY_HEADERS[index], &upper);
+            let proxied = request(vec![(name.clone(), value.clone())]);
+            prop_assert!(is_proxied_request(&proxied), "{name} not detected");
+            prop_assert!(!authorized(&shared, &stream, &proxied));
+            // A correct bearer still passes, so the header only raises the bar.
+            let with_token = request(vec![
+                (name, value),
+                ("Authorization".to_owned(), "Bearer tok".to_owned()),
+            ]);
+            prop_assert!(authorized(&shared, &stream, &with_token));
+        }
+
+        #[test]
+        fn plain_loopback_without_proxy_headers_needs_no_token(
+            upper in proptest::collection::vec(any::<bool>(), 0..24),
+            value in "[ -~]{0,40}",
+        ) {
+            let (shared, _dir) = shared_with_token();
+            let (stream, _client) = loopback_stream();
+            // An unrelated header must not count as a proxy marker.
+            let plain = request(vec![(with_case("x-request-id", &upper), value)]);
+            prop_assert!(!is_proxied_request(&plain));
+            prop_assert!(authorized(&shared, &stream, &plain));
+        }
+
+    }
+
+    proptest! {
+        // Fewer cases: each panic case prints a panic message to stderr.
+        #![proptest_config(ProptestConfig::with_cases(24))]
+
+        #[test]
+        fn connection_slots_release_on_normal_return_panic_and_unspawned_drop(
+            outcomes in proptest::collection::vec(0u8..3, 1..16),
+        ) {
+            let active = Arc::new(AtomicUsize::new(0));
+            for outcome in outcomes {
+                active.fetch_add(1, Ordering::SeqCst);
+                let slot = ConnectionSlot::new(Arc::clone(&active));
+                match outcome {
+                    // Normal handler return.
+                    0 => {
+                        let _slot = slot;
+                    }
+                    // Handler panic: the slot unwinds with the thread.
+                    1 => {
+                        let _ = catch_unwind(AssertUnwindSafe(move || {
+                            let _slot = slot;
+                            panic!("handler panic");
+                        }));
+                    }
+                    // thread::Builder::spawn failure: the closure is dropped
+                    // without running, dropping its captured slot.
+                    _ => {
+                        let closure = move || {
+                            let _slot = slot;
+                        };
+                        drop(closure);
+                    }
+                }
+                prop_assert!(active.load(Ordering::SeqCst) < MAX_CONNECTIONS);
+            }
+            prop_assert_eq!(active.load(Ordering::SeqCst), 0);
         }
     }
 }

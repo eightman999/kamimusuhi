@@ -785,7 +785,7 @@ impl Router for RuleRouter {
             verdicts.push(CandidateVerdict {
                 slot: candidate.slot.clone(),
                 resource_id: candidate.descriptor.resource_id,
-                reason: if candidate.slot == chosen.slot {
+                reason: if std::ptr::eq(candidate, chosen) {
                     RoutingReason::Selected
                 } else {
                     RoutingReason::NotPreferred

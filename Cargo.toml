@@ -50,6 +50,7 @@ rustls-pki-types = { version = "1", features = ["std"] }
 webpki-roots = "1"
 rcgen = "0.14"
 tempfile = "3"
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

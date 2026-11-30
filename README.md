@@ -2,6 +2,35 @@
 
 **日本語（本ページ）** | [English](./README.en.md)
 
+## 30 秒でわかるかみむすび / 30-second overview
+
+**かみむすび（Kamimusuhi）は、モデルやハードウェアが交換されても同じ個体として続く、永続・分散型の人工認知アーキテクチャです。**
+
+普通の LLM エージェント / ChatGPT ラッパーと違う点:
+
+- **個体は context の外に居る。** セッション・プロセス・モデル・端末が変わっても、同じ `individual_id` と canonical head が復元されます。
+- **正本は原証拠、要約は派生。** 記憶・関係・Library は由来と domain を保った typed proposal → Mutation Policy → Continuity Kernel の atomic commit で更新され、要約や索引は再生成可能な下流表現です。
+- **認知資源は借りるが、委譲は記録する。** 外部 LLM / 検索 / ツール / peer node の結果は `EXTERNAL_RESOURCE_RESULT` として由来付きで workspace に入り、個体の信念や自伝へ自動昇格しません。
+
+### 実装状況（2026-11 時点）
+
+> 「実装済み」は Rust crate と自動テストで確認できる範囲だけを指します。実モデルの応答品質や fleet の自律性を保証するものではありません。
+
+| 区分 | 範囲 | 根拠 (crates / tests) |
+|---|---|---|
+| **Implemented** | canonical continuity（single writer / writer fencing / atomic activation / restart 復元）、evidence・episodic/relationship memory、provenance 付き Library、domain separation、deterministic cognitive resource router（privacy / cost guard）、TLS adapter、resident の OpenAI 互換 API・対話・peer 委譲・MCP / 承認・K-CORE 監督、Commitment Engine、Task Plane、intercom、CLI / TUI / Desktop / Discord / Slack 接続面 | `kamimusuhi-core`、`kamimusuhi-store-sqlite`、`kamimusuhi-resource-http`、`kamimusuhi-resident`、`kamimusuhi-runtime` と各 `tests/`（例: `crates/kamimusuhi-store-sqlite/tests/continuity_activation.rs`、`crates/kamimusuhi-resource-http/tests/tls_provider.rs`、`crates/kamimusuhi-resident/tests/node_delegation.rs`） |
+| **Experimental / in progress** | Persona Core の実モデル境界評価、K-Nerve / 学習器官（H0/R0/S0/T0/O0 は Shadow のみ）、C0 replay / activation gate、idle cognition / 背景自律、computational embodiment テレメトリ、承認付きコード自己改善、複数ノード fleet 運用 | `kamimusuhi-persona-http`、`crates/kamimusuhi-runtime/src/{organs,c0,idle_cognition,self_improvement}.rs`、`crates/kamimusuhi-runtime/tests/{c0_lane,idle_cognition_cli,self_improvement}.rs`、`docs/implementation/experimental-organ-integration.md`、`deploy/resident/README.md` |
+| **Planned / research direction** | Persona Core の学習・重み更新、sleep/dream の consolidation、self domain の mutation、retention/deletion の強制、音声 / 感覚 / アクチュエータ、K-Edge / K-Core の認知階層としての実装（現在は K-CORE supervisor のみ）、multi-writer / split-brain 耐性、完全な自律性・人工生命 | `spec.md`、`architecture.md`、`docs/implementation/phase-1-implementation-result.md` の Known limits、`docs/` の研究記録（未実装） |
+
+最小の確認コマンド:
+
+```bash
+cargo test --workspace   # workspace 全体のテスト（CI と同じ）
+kamimusuhi status        # 稼働中 resident の健全性: 0=healthy / 1=degraded / 2=unreachable
+```
+
+`kamimusuhi status` には常設ノード上の resident（設定と認証トークン）が必要です。fleet の構成は [`deploy/resident/README.md`](./deploy/resident/README.md) を参照してください。
+
 **かみむすび（Kamimusuhi）**は、ひとつのモデルに閉じず、必要な感覚器・認知器官・計算資源を複数の計算機へ配置できる、**永続・発達する人工認知個体 / 情報空間上の人工生命体**を作るための実験的アーキテクチャです。
 
 目標は「長い system prompt を持つチャットボット」ではありません。セッション、モデル、端末、推論基盤が変わっても、**同じ個体としての自己・履歴・関係・権限系譜を継続できるシステム**を作ります。

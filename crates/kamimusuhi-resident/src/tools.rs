@@ -547,7 +547,13 @@ fn call_inner(shared: &Shared, request: &Value, turn: Option<&str>) -> (u16, Val
     let name = request["name"].as_str().unwrap_or("");
     if matches!(
         name,
-        "git" | "service_control" | "agenthub" | "agora" | "browser" | "self_improve" | "self_inspect"
+        "git"
+            | "service_control"
+            | "agenthub"
+            | "agora"
+            | "browser"
+            | "self_improve"
+            | "self_inspect"
     ) {
         let args = match &request["arguments"] {
             Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),

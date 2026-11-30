@@ -1046,6 +1046,13 @@ pub struct TierConfig {
     /// Approximate per-minute token budget used to avoid predictable 429s.
     #[serde(default)]
     pub approx_tpm_limit: Option<u64>,
+    /// Optional account shared with other tiers using the same capacity.
+    /// The tier name is used when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_group: Option<String>,
+    /// Set false when this backend cannot accept tool calls/results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tools: Option<bool>,
     /// Whether the tier can suppress reasoning for latency-sensitive chat.
     #[serde(default)]
     pub reasoning_suppression: Option<bool>,
@@ -1066,6 +1073,10 @@ pub struct TierConfig {
 }
 
 impl TierConfig {
+    pub(crate) fn capacity_group(&self) -> &str {
+        self.capacity_group.as_deref().unwrap_or(&self.name)
+    }
+
     pub fn validate_identity_model_aliases(&self) -> Result<(), String> {
         if self.identity_model_aliases.len() > 16
             || self.identity_model_aliases.iter().any(|alias| {
@@ -1086,6 +1097,22 @@ const fn default_tier_timeout() -> u64 {
 
 const fn default_probe_interval() -> u64 {
     20
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCapacityConfig {
+    #[serde(default)]
+    pub max_concurrent: Option<usize>,
+    #[serde(default)]
+    pub windows: Vec<ProviderRequestWindow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRequestWindow {
+    pub seconds: u64,
+    pub max_requests: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1114,6 +1141,16 @@ pub struct RoutingConfig {
     /// marks a request public.
     #[serde(default = "default_true")]
     pub private_by_default: bool,
+    /// End-to-end dispatch budget including any capacity wait. Without an
+    /// override, use the longest eligible tier timeout, once per request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_secs: Option<u64>,
+    /// Maximum wait for a slot after checking all eligible alternatives.
+    #[serde(default = "default_capacity_wait_ms")]
+    pub capacity_wait_ms: u64,
+    /// Capacity shared by tiers in each account group.
+    #[serde(default = "default_provider_capacity")]
+    pub provider_capacity: BTreeMap<String, ProviderCapacityConfig>,
     /// Completion-token assumption used for metered pre-flight estimates
     /// when the request does not carry an explicit limit.
     #[serde(default = "default_max_completion_tokens_for_cost")]
@@ -1137,6 +1174,9 @@ impl Default for RoutingConfig {
             memory_heavy_prompt_tokens: default_memory_heavy_prompt_tokens(),
             fast_chat_max_input_chars: default_fast_chat_max_input_chars(),
             private_by_default: true,
+            request_timeout_secs: None,
+            capacity_wait_ms: default_capacity_wait_ms(),
+            provider_capacity: default_provider_capacity(),
             max_completion_tokens_for_cost: default_max_completion_tokens_for_cost(),
             max_request_cost_usd: default_max_request_cost_usd(),
             max_session_cost_usd: default_max_session_cost_usd(),
@@ -1144,6 +1184,20 @@ impl Default for RoutingConfig {
             max_monthly_cost_usd: default_max_monthly_cost_usd(),
         }
     }
+}
+
+fn default_provider_capacity() -> BTreeMap<String, ProviderCapacityConfig> {
+    BTreeMap::from([(
+        "hai".to_owned(),
+        ProviderCapacityConfig {
+            max_concurrent: Some(1),
+            windows: Vec::new(),
+        },
+    )])
+}
+
+const fn default_capacity_wait_ms() -> u64 {
+    2_000
 }
 
 const fn default_small_chars() -> usize {
@@ -1393,6 +1447,9 @@ impl Config {
             if tier.timeout_secs == 0 || tier.probe_interval_secs == 0 {
                 return Err(format!("tier {}: intervals must be positive", tier.name));
             }
+            if !id_ok(tier.capacity_group()) {
+                return Err(format!("tier {}: invalid capacity_group", tier.name));
+            }
             let billing = tier
                 .billing
                 .ok_or_else(|| format!("tier {}: billing must be declared", tier.name))?;
@@ -1419,6 +1476,20 @@ impl Config {
                     "tier {}: free_tier must not declare non-zero token prices",
                     tier.name
                 ));
+            }
+        }
+        if self.routing.request_timeout_secs == Some(0) || self.routing.capacity_wait_ms > 60_000 {
+            return Err("invalid routing request timeout or capacity wait".to_owned());
+        }
+        for (group, limits) in &self.routing.provider_capacity {
+            if !id_ok(group)
+                || limits.max_concurrent == Some(0)
+                || limits.windows.len() > 8
+                || limits.windows.iter().any(|window| {
+                    !(1..=31 * 86400).contains(&window.seconds) || window.max_requests == 0
+                })
+            {
+                return Err(format!("invalid capacity limits for provider group {group:?}"));
             }
         }
         let finite_non_negative = |v: f64| v.is_finite() && v >= 0.0;

@@ -1421,7 +1421,23 @@ impl CostGuard {
 
     /// Whether the request may be sent. Refuses when the estimate exceeds
     /// the per-request cap or any cumulative window is already at its cap.
+    ///
+    /// Fail-closed: a non-finite or negative estimate, spend or cap makes
+    /// the guard refuse rather than compare its way past a NaN.
     pub fn permit(&self, estimate_usd: Option<f64>) -> Result<(), String> {
+        if !usd_is_valid(self.spent_session_usd)
+            || !usd_is_valid(self.caps.request_usd)
+            || !usd_is_valid(self.caps.session_usd)
+            || self.caps.daily_usd.is_some_and(|cap| !usd_is_valid(cap))
+            || self.caps.monthly_usd.is_some_and(|cap| !usd_is_valid(cap))
+        {
+            return Err("cost guard has a non-finite or negative spend or cap".to_owned());
+        }
+        if let Some(estimate) = estimate_usd
+            && !usd_is_valid(estimate)
+        {
+            return Err("cost estimate is non-finite or negative".to_owned());
+        }
         if let Some(estimate) = estimate_usd
             && estimate > self.caps.request_usd
         {
@@ -1460,9 +1476,11 @@ impl CostGuard {
         }
     }
 
-    /// Record a known USD spend (metered actuals or estimates).
+    /// Record a known USD spend (metered actuals or estimates). Non-finite
+    /// and non-positive values are ignored: NaN must never reach the totals,
+    /// where it would disable every cap comparison.
     pub fn record_cost(&mut self, cost_usd: f64) {
-        if cost_usd <= 0.0 {
+        if !cost_usd.is_finite() || cost_usd <= 0.0 {
             return;
         }
         self.spent_session_usd += cost_usd;
@@ -1497,6 +1515,11 @@ impl CostGuard {
     pub fn remaining_usd(&self) -> f64 {
         (self.caps.session_usd - self.spent_session_usd).max(0.0)
     }
+}
+
+/// A USD amount the guard may compare: finite and not negative.
+fn usd_is_valid(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
 }
 
 /// The routing vocabulary Jev is asked to choose from. These are *classes

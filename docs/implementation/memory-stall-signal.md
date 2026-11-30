@@ -22,6 +22,7 @@ kamimusuhi-runtime memory-stall --dir <d> [--min-user-utterances N] [--min-quiet
    │  → memory_stall::assess（純関数）→ JSON
    ▼
 resident memory_stall poller（既定 900 秒ごと・dialogue のある node のみ）
+   │  stock runtime は in-process、fixture / wrapper は bounded child process で読む
    ├─ GET /status の "memory_stall"
    ├─ kamimusuhi status の MEMORY 行（stalled で終了コード 1）
    └─ logs/memory_stall（判定が変わったときだけ 1 行）
@@ -108,8 +109,9 @@ Ephemeral の発話は設計上記憶へ昇格させにくいので数えない�
 既存の運用者向け経路のうち、`/status` と `kamimusuhi status` を選んだ。
 反省サイクルの状態（`cognition`）が既にここに出ており、同じ画面で
 「反省は動いているか」と「記憶は増えているか」を並べて読めるため。
-resident は正本の store を自分で開かず runtime の子プロセスに読ませる、という
-`/v1/kamimusuhi/memory` と同じ規則に従う。`kamimusuhi-monitoring` は Prometheus の
+resident は正本の store を自分では保持せず、stock runtime では runtime library に
+in-process で読ませる。fixture / wrapper が設定されている場合は従来どおり bounded child
+process に読ませる。`/v1/kamimusuhi/memory` と同じ規則に従う。`kamimusuhi-monitoring` は Prometheus の
 usage 指標から Grafana dashboard を生成するもので、状態の判定を載せる経路ではないため使わない。
 
 `kamimusuhi status` の表示例:
@@ -133,7 +135,7 @@ MEMORY  [WARN] state=stalled reason=STALLED_NO_REFLECTION utterances_since_memor
 | store | `crates/kamimusuhi-store-sqlite/src/activity.rs` | `MemoryActivity`・`SqliteStore::memory_activity`（SELECT のみ・単一読み取り transaction） |
 | runtime | `crates/kamimusuhi-runtime/src/memory_stall.rs` | `MemoryStallThresholds`（既定・検証）、純関数 `assess`、`report` / `report_at`、理由コード |
 | runtime | `crates/kamimusuhi-runtime/src/main.rs` | `memory-stall` コマンドと `--min-user-utterances` / `--min-quiet-secs`（他コマンドでは usage error） |
-| resident | `crates/kamimusuhi-resident/src/memory_stall.rs` | poller・子プロセス実行・フィールドの許可リスト・判定変化時の journal |
+| resident | `crates/kamimusuhi-resident/src/memory_stall.rs` | poller・in-process / fixture 子プロセス実行・フィールドの許可リスト・判定変化時の journal |
 | resident | `config.rs` / `state.rs` / `status.rs` / `main.rs` | `MemoryStallConfig`、`Shared::memory_stall`、`/status` への掲載、`MEMORY` 行の描画、起動 |
 
 identity manifest 対象のファイル（`idle_cognition.rs`、`c0/reflection.rs`、`memory_writeback.rs` 等）は変更していない。
@@ -152,7 +154,7 @@ identity manifest 対象のファイル（`idle_cognition.rs`、`c0/reflection.r
   quiet 境界（3600 秒ちょうど stalled、3601 秒で ok）→ 読み取りで commit 数が変わらない →
   `FakeReflector` の反省サイクルで記憶が増えると ok に戻る。CLI の JSON 出力・既定閾値・
   フラグの適用範囲・不正閾値の拒否。
-- resident unit（`memory_stall.rs` 内 5 件・fixture の runtime script）: 既定値・範囲・未知キー拒否、
+- resident unit（`memory_stall.rs` 内 6 件・fixture の runtime script と stock runtime の in-process 経路）: 既定値・範囲・未知キー拒否、
   stalled が `/status`・`MEMORY [WARN]`・終了判定へ届き（Ephemeral の参考値も `since then` 行まで通る）、
   journal は判定変化時の 1 行だけ、
   ok は全体判定を落とさない、失敗時の安定コードと `last_verdict` 保持・stderr 非公開、
@@ -179,8 +181,8 @@ identity manifest 対象のファイル（`idle_cognition.rs`、`c0/reflection.r
 - 記憶の「増加」は行の作成で数える。訂正（supersede）も新しい行なので増加に含まれる。
 - 通知は `/status` と journal のみ。Slack 等への自動送信、Prometheus 指標化、
   dashboard の専用表示は追加していない。
-- 確認は `check_interval_secs` ごとの子プロセス起動で、store open 時の migration など
-  `memory` コマンドと同じ前提に従う。
+- 確認は `check_interval_secs` ごとに行う。stock runtime では in-process、fixture / wrapper
+  では子プロセス起動で、store open 時の migration など `memory` コマンドと同じ前提に従う。
 
 ## 関連
 

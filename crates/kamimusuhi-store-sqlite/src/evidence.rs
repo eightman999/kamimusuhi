@@ -210,43 +210,185 @@ fn links_in(
         .collect()
 }
 
-/// Every link declared by any record, for lineage resolution.
-///
-/// W2 keeps the whole edge set in memory: the graph is small (one edge per
-/// derivation) and a bounded recursive query buys nothing yet. If the edge set
-/// ever stops fitting, this becomes a recursive CTE without changing the
-/// contract.
-pub(crate) fn link_graph(
+const FACTS_BATCH: usize = 500;
+
+fn placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+struct EvidenceMeta {
+    individual_id: IndividualId,
+    kind: EvidenceKind,
+    origin_class: OriginClass,
+}
+
+fn load_evidence_meta(
     conn: &Connection,
+    ids: &[EvidenceId],
+) -> Result<HashMap<EvidenceId, EvidenceMeta>, EvidenceError> {
+    let mut out = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(FACTS_BATCH) {
+        let sql = format!(
+            "SELECT evidence_id, individual_id, kind, origin_class
+             FROM evidence_records
+             WHERE evidence_id IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
+        let raw_ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let params: Vec<&dyn rusqlite::ToSql> =
+            raw_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        for (raw_eid, raw_ind, raw_kind, raw_origin) in rows {
+            let eid: EvidenceId = parse("evidence_records.evidence_id", &raw_eid)?;
+            out.insert(
+                eid,
+                EvidenceMeta {
+                    individual_id: parse("evidence_records.individual_id", &raw_ind)?,
+                    kind: parse::<EvidenceKind>("evidence_records.kind", &raw_kind)?,
+                    origin_class: parse::<OriginClass>(
+                        "evidence_records.origin_class",
+                        &raw_origin,
+                    )?,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Load only the forward `derived_from`/`duplicates` subgraph reachable from `seeds`.
+fn load_support_subgraph(
+    conn: &Connection,
+    seeds: &[EvidenceId],
 ) -> Result<HashMap<EvidenceId, Vec<EvidenceLink>>, EvidenceError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT from_evidence_id, to_evidence_id, relation, created_at FROM evidence_links",
-        )
-        .map_err(map_sqlite)?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })
-        .map_err(map_sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_sqlite)?;
     let mut map: HashMap<EvidenceId, Vec<EvidenceLink>> = HashMap::new();
-    for (from, to, relation, created_at) in rows {
-        let link = EvidenceLink {
-            from_evidence_id: parse("evidence_links.from_evidence_id", &from)?,
-            to_evidence_id: parse("evidence_links.to_evidence_id", &to)?,
-            relation: parse::<EvidenceRelation>("evidence_links.relation", &relation)?,
-            created_at: UtcTimestamp::from_unix_millis(created_at),
-        };
-        map.entry(link.from_evidence_id).or_default().push(link);
+    for chunk in seeds.chunks(FACTS_BATCH) {
+        let seed_values = (1..=chunk.len())
+            .map(|i| format!("(?{i})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "WITH RECURSIVE reach(id) AS (
+                VALUES {seed_values}
+                UNION
+                SELECT l.to_evidence_id
+                FROM evidence_links l
+                JOIN reach r ON l.from_evidence_id = r.id
+                WHERE l.relation IN ('derived_from', 'duplicates')
+            )
+            SELECT l.from_evidence_id, l.to_evidence_id, l.relation, l.created_at
+            FROM evidence_links l
+            JOIN reach r ON l.from_evidence_id = r.id
+            WHERE l.relation IN ('derived_from', 'duplicates')"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
+        let raw_ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let params: Vec<&dyn rusqlite::ToSql> =
+            raw_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        for (from, to, relation, created_at) in rows {
+            let link = EvidenceLink {
+                from_evidence_id: parse("evidence_links.from_evidence_id", &from)?,
+                to_evidence_id: parse("evidence_links.to_evidence_id", &to)?,
+                relation: parse::<EvidenceRelation>("evidence_links.relation", &relation)?,
+                created_at: UtcTimestamp::from_unix_millis(created_at),
+            };
+            let entry = map.entry(link.from_evidence_id).or_default();
+            if !entry
+                .iter()
+                .any(|e| e.to_evidence_id == link.to_evidence_id && e.relation == link.relation)
+            {
+                entry.push(link);
+            }
+        }
     }
     Ok(map)
+}
+
+fn load_outgoing_corrections(
+    conn: &Connection,
+    from_ids: &[EvidenceId],
+) -> Result<HashMap<EvidenceId, Vec<EvidenceId>>, EvidenceError> {
+    let mut map: HashMap<EvidenceId, Vec<EvidenceId>> = HashMap::new();
+    for chunk in from_ids.chunks(FACTS_BATCH) {
+        let sql = format!(
+            "SELECT from_evidence_id, to_evidence_id
+             FROM evidence_links
+             WHERE relation = 'corrects' AND from_evidence_id IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
+        let raw_ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let params: Vec<&dyn rusqlite::ToSql> =
+            raw_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        for (from, to) in rows {
+            let from_id: EvidenceId = parse("evidence_links.from_evidence_id", &from)?;
+            let to_id: EvidenceId = parse("evidence_links.to_evidence_id", &to)?;
+            map.entry(from_id).or_default().push(to_id);
+        }
+    }
+    Ok(map)
+}
+
+fn load_corrected_targets(
+    conn: &Connection,
+    target_ids: &[EvidenceId],
+) -> Result<std::collections::HashSet<EvidenceId>, EvidenceError> {
+    let mut set = std::collections::HashSet::new();
+    for chunk in target_ids.chunks(FACTS_BATCH) {
+        let sql = format!(
+            "SELECT DISTINCT to_evidence_id
+             FROM evidence_links
+             WHERE relation = 'corrects' AND to_evidence_id IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(map_sqlite)?;
+        let raw_ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let params: Vec<&dyn rusqlite::ToSql> =
+            raw_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| r.get::<_, String>(0))
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        for raw_to in rows {
+            set.insert(parse("evidence_links.to_evidence_id", &raw_to)?);
+        }
+    }
+    Ok(set)
 }
 
 /// Resolve the policy-facing facts for `evidence_ids` against an open
@@ -259,38 +401,54 @@ pub(crate) fn facts_in(
     if evidence_ids.is_empty() {
         return Ok(EvidenceSnapshot::default());
     }
-    let links = link_graph(conn)?;
-    let corrected_by: HashMap<EvidenceId, Vec<EvidenceId>> =
-        links.values().flatten().fold(HashMap::new(), |mut acc, l| {
-            if l.relation == EvidenceRelation::Corrects {
-                acc.entry(l.to_evidence_id)
-                    .or_default()
-                    .push(l.from_evidence_id);
-            }
-            acc
-        });
+    let mut unique_ids = Vec::with_capacity(evidence_ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(evidence_ids.len());
+    for &id in evidence_ids {
+        if seen.insert(id) {
+            unique_ids.push(id);
+        }
+    }
 
-    let mut facts = Vec::new();
-    for evidence_id in evidence_ids {
-        let Some(record) = get_in(conn, *evidence_id)? else {
+    let meta = load_evidence_meta(conn, &unique_ids)?;
+    let existing_ids: Vec<EvidenceId> = unique_ids
+        .into_iter()
+        .filter(|id| meta.contains_key(id))
+        .collect();
+    if existing_ids.is_empty() {
+        return Ok(EvidenceSnapshot::default());
+    }
+
+    let links = load_support_subgraph(conn, &existing_ids)?;
+    let outgoing_corrects = load_outgoing_corrections(conn, &existing_ids)?;
+
+    let mut roots_by_id: HashMap<EvidenceId, Vec<EvidenceId>> =
+        HashMap::with_capacity(existing_ids.len());
+    let mut check_corrected_set = std::collections::HashSet::with_capacity(existing_ids.len() * 2);
+    for &id in &existing_ids {
+        let roots = resolve_roots(id, &links);
+        check_corrected_set.insert(id);
+        for &r in &roots {
+            check_corrected_set.insert(r);
+        }
+        roots_by_id.insert(id, roots);
+    }
+    let check_corrected_vec: Vec<EvidenceId> = check_corrected_set.into_iter().collect();
+    let corrected_targets = load_corrected_targets(conn, &check_corrected_vec)?;
+
+    let mut facts = Vec::with_capacity(existing_ids.len());
+    for &evidence_id in &existing_ids {
+        let Some(record) = meta.get(&evidence_id) else {
             continue;
         };
-        let corrects = links
-            .get(evidence_id)
-            .map(|ls| {
-                ls.iter()
-                    .filter(|l| l.relation == EvidenceRelation::Corrects)
-                    .map(|l| l.to_evidence_id)
-                    .collect()
-            })
+        let corrects = outgoing_corrects
+            .get(&evidence_id)
+            .cloned()
             .unwrap_or_default();
-        // A record whose *source* was corrected is no longer current either:
-        // correcting the original does not leave a summary of it standing.
-        let root_evidence = resolve_roots(*evidence_id, &links);
-        let is_corrected = corrected_by.contains_key(evidence_id)
-            || root_evidence.iter().any(|r| corrected_by.contains_key(r));
+        let root_evidence = roots_by_id.remove(&evidence_id).unwrap_or_default();
+        let is_corrected = corrected_targets.contains(&evidence_id)
+            || root_evidence.iter().any(|r| corrected_targets.contains(r));
         facts.push(EvidenceFacts {
-            evidence_id: *evidence_id,
+            evidence_id,
             individual_id: record.individual_id,
             kind: record.kind,
             origin_class: record.origin_class,

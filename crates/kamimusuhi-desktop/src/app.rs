@@ -16,9 +16,9 @@ use crate::worker::{ConnectionSummary, ReadyState, WorkerCommand, WorkerEvent};
 pub(crate) const BG: Color32 = Color32::from_rgb(8, 15, 24);
 pub(crate) const PANEL: Color32 = Color32::from_rgb(13, 24, 36);
 pub(crate) const PANEL_RAISED: Color32 = Color32::from_rgb(19, 32, 47);
-pub(crate) const BORDER: Color32 = Color32::from_rgb(37, 57, 78);
+pub(crate) const BORDER: Color32 = Color32::from_rgb(44, 67, 92);
 pub(crate) const TEXT: Color32 = Color32::from_rgb(224, 233, 244);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(139, 160, 185);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(156, 176, 200);
 pub(crate) const BLUE: Color32 = Color32::from_rgb(49, 129, 235);
 pub(crate) const GREEN: Color32 = Color32::from_rgb(47, 206, 132);
 pub(crate) const AMBER: Color32 = Color32::from_rgb(243, 181, 62);
@@ -892,7 +892,7 @@ pub(crate) fn configure_theme(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
-    ctx.style_mut(|style| {
+    ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style
@@ -1152,10 +1152,12 @@ fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: Col
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(10.0)
         .show(ui, |ui| {
-            ui.set_min_width(96.0);
-            ui.label(RichText::new(label).small().color(MUTED));
-            ui.label(RichText::new(value).strong().size(20.0).color(color));
-            ui.label(RichText::new(note).small().color(MUTED));
+            ui.vertical(|ui| {
+                ui.set_min_width(96.0);
+                ui.label(RichText::new(label).small().color(MUTED));
+                ui.label(RichText::new(value).strong().size(20.0).color(color));
+                ui.label(RichText::new(note).small().color(MUTED));
+            });
         });
 }
 
@@ -1166,6 +1168,7 @@ pub(crate) fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egu
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(12.0)
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new(title).strong().color(TEXT));
             ui.add_space(6.0);
             content(ui);

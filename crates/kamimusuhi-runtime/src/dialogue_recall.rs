@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kamimusuhi_core::c0::OperativeParams;
-use kamimusuhi_core::evidence::{EvidenceKind, EvidenceLookup, EvidenceRecord};
+use kamimusuhi_core::evidence::{EvidenceKind, EvidenceRecord};
 use kamimusuhi_core::ids::{EvidenceId, IndividualId, MemoryId};
-use kamimusuhi_core::memory::{AttributedMemory, MemoryQuery, MemoryRepository, StateRecord};
+use kamimusuhi_core::memory::{AttributedMemory, StateRecord};
 use kamimusuhi_core::mutation::MutationDomain;
 use kamimusuhi_core::time::UtcTimestamp;
 use kamimusuhi_store_sqlite::SqliteStore;
@@ -21,7 +21,7 @@ use crate::dialogue_recall_links::{
 use crate::llm_jev::{ConversationError, RecallCandidate, RecallRelevance};
 use crate::{RuntimeError, c0};
 
-const EPISODIC_POOL_LIMIT: usize = 64;
+const EPISODIC_POOL_LIMIT: usize = c0::RECALL_EPISODIC_LIMIT;
 const CANDIDATES_PER_DOMAIN: usize = 4;
 const NEW_CANDIDATE_SLOTS: usize = 2;
 /// Bound the complete serialized candidate content, never a truncated view.
@@ -43,7 +43,7 @@ struct RecallGroup<T> {
 }
 
 /// What one turn's recall pass observed, surfaced for inspection.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RecallStats {
     /// In-scope records rejected because their declared `valid_to`/`valid_from`
     /// window does not cover the turn's `now`.
@@ -133,52 +133,29 @@ impl RecallPool {
         exclude: &BTreeSet<EvidenceId>,
         now: UtcTimestamp,
     ) -> Result<Self, RuntimeError> {
-        let baseline_memories =
-            c0::retrieve_memories(store, individual_id, subject, query, params)?;
-        let baseline_evidence =
-            c0::recall_evidence(store, individual_id, source_id, query, params, exclude)?;
-        let episodic_pool = if params.retrieval.episodic_top_k == 0 {
-            Vec::new()
-        } else {
-            MemoryRepository::retrieve(
-                store,
-                &MemoryQuery::current(individual_id)
-                    .in_domain(MutationDomain::Episodic)
-                    .about(subject)
-                    .limited(EPISODIC_POOL_LIMIT),
-            )?
-        };
-        let mut evidence_pool = if params.retrieval.evidence_top_k == 0 {
-            Vec::new()
-        } else {
-            store.c0_evidence_pool(individual_id, params.retrieval.evidence_pool)?
-        };
-        let facts = store.facts(
-            &evidence_pool
-                .iter()
-                .map(|r| r.evidence_id)
-                .collect::<Vec<_>>(),
+        // One read of each pool feeds every recall stage below. The fact
+        // cache carries lineage across the baseline, pool admission, index
+        // and declared-path checks for the whole turn.
+        let mut facts = c0::FactCache::new();
+        let c0::RecallInputs {
+            baseline_memories,
+            baseline_evidence,
+            episodic_pool,
+            evidence_pool,
+        } = c0::recall_inputs(
+            store,
+            individual_id,
+            subject,
+            source_id,
+            query,
+            params,
+            exclude,
+            &mut facts,
         )?;
-        evidence_pool.retain(|r| {
-            facts
-                .get(r.evidence_id)
-                .is_some_and(|f| !f.is_corrected && !f.root_evidence.is_empty())
-        });
-        let mut current_pool = Vec::new();
-        for memory in episodic_pool {
-            if crate::self_context::current_sources(
-                store,
-                individual_id,
-                &memory.record.evidence_refs,
-            )? {
-                current_pool.push(memory);
-            }
-        }
-        let episodic_pool = current_pool;
         // The full-text index reaches utterances the bounded pool no longer
         // holds. It is a derived projection, so a failure degrades to "no
         // extra candidates" instead of failing the turn.
-        let (index_hits, index_unavailable) = match c0::search_utterance_index(
+        let (index_hits, index_unavailable) = match c0::search_utterance_index_cached(
             store,
             individual_id,
             source_id,
@@ -186,6 +163,7 @@ impl RecallPool {
             params,
             exclude,
             now,
+            &mut facts,
         ) {
             Ok(hits) => (hits, false),
             Err(_) => (Vec::new(), true),
@@ -199,24 +177,24 @@ impl RecallPool {
         };
         // Declared-path expansion runs over the records this turn's scope
         // admits; `admits_record` keeps out-of-pool link targets inside the
-        // same gates.
+        // same gates. The cache is behind a `RefCell` because the admission
+        // closure is `Fn`: repeated citations still cost no extra read.
         let admissible: Vec<AttributedMemory> = episodic_pool
             .iter()
             .filter(|memory| scope.admits_memory(memory))
             .cloned()
             .collect();
+        let facts = std::cell::RefCell::new(facts);
         let declared = select_declared(
             store,
             store,
             &admissible,
             |record| {
                 scope.admits_record(record)
-                    && crate::self_context::current_sources(
-                        store,
-                        individual_id,
-                        &record.evidence_refs,
-                    )
-                    .unwrap_or(false)
+                    && facts
+                        .borrow_mut()
+                        .current_sources_of(store, individual_id, &record.evidence_refs)
+                        .unwrap_or(false)
             },
             query,
             &params.retrieval,
@@ -635,11 +613,18 @@ impl<T> OfferedRecord<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kamimusuhi_core::evidence::{EvidenceSource, RetentionClass};
-    use kamimusuhi_core::ids::{CommitId, MemoryId};
-    use kamimusuhi_core::memory::{LifecycleState, StateRecord};
-    use kamimusuhi_core::mutation::OriginClass;
+    use kamimusuhi_core::evidence::{
+        EvidenceLookup, EvidenceSource, EvidenceStore, NewEvidence, RetentionClass,
+    };
+    use kamimusuhi_core::ids::{CommitId, MemoryId, ProposalId};
+    use kamimusuhi_core::memory::{LifecycleState, MemoryQuery, MemoryRepository, StateRecord};
+    use kamimusuhi_core::mutation::{
+        MutationOperation, MutationPolicyV0, MutationProposal, OriginClass,
+    };
     use kamimusuhi_core::time::UtcTimestamp;
+    use serde_json::Value;
+
+    use crate::{ResourceImplementation, Runtime, RuntimeOptions};
 
     fn memory(id: u128, domain: MutationDomain, text: &str) -> AttributedMemory {
         AttributedMemory {
@@ -1235,5 +1220,291 @@ mod tests {
         );
         assert_eq!(pool.stats().index_hits, 0);
         assert!(pool.candidates().is_empty());
+    }
+
+    const DEDUP_SUBJECT: &str = "alice";
+    const DEDUP_SOURCE: &str = "text-chat:alice";
+    const DEDUP_QUERY: &str = "通勤";
+
+    fn append_source_evidence(runtime: &Runtime, text: &str) -> EvidenceId {
+        let evidence_id = EvidenceId::generate(runtime.ids().as_ref());
+        runtime
+            .store()
+            .append(NewEvidence {
+                evidence_id,
+                individual_id: runtime.individual_id(),
+                session_id: None,
+                turn_id: None,
+                kind: EvidenceKind::UserUtterance,
+                origin_class: OriginClass::Reported,
+                payload: json!({"text": text}),
+                source: EvidenceSource {
+                    source_id: Some(DEDUP_SOURCE.to_owned()),
+                    source_sequence: None,
+                    content_digest: Some(format!("dedup-{evidence_id}")),
+                },
+                retention_class: RetentionClass::Standard,
+            })
+            .unwrap();
+        evidence_id
+    }
+
+    /// Activate one state record through the canonical path and return its id.
+    fn activate_record(
+        runtime: &Runtime,
+        domain: MutationDomain,
+        operation: MutationOperation,
+        candidate: Value,
+    ) -> MemoryId {
+        let evidence = append_source_evidence(
+            runtime,
+            candidate["text"].as_str().unwrap_or("recall fixture"),
+        );
+        let writer = runtime.claim_writer().unwrap();
+        let proposal_id = ProposalId::generate(runtime.ids().as_ref());
+        let proposal = MutationProposal {
+            proposal_id,
+            individual_id: runtime.individual_id(),
+            domain,
+            operation,
+            subject_key: Some(DEDUP_SUBJECT.to_owned()),
+            candidate: candidate.clone(),
+            expected_head: runtime.head().unwrap().expected(),
+            evidence_refs: vec![evidence],
+            supersedes: None,
+            origin_class: OriginClass::Reported,
+            requested_by: writer,
+            policy_version: MutationPolicyV0::VERSION,
+            idempotency_key: format!("recall-dedup-{proposal_id}"),
+            created_at: runtime.now(),
+        };
+        assert!(
+            runtime
+                .kernel()
+                .submit(&proposal)
+                .unwrap()
+                .receipt()
+                .is_some(),
+            "{operation:?} in {domain} must activate"
+        );
+        MemoryRepository::retrieve(
+            runtime.store(),
+            &MemoryQuery::current(runtime.individual_id())
+                .in_domain(domain)
+                .about(DEDUP_SUBJECT),
+        )
+        .unwrap()
+        .into_iter()
+        .find(|memory| memory.record.payload == candidate)
+        .map(|memory| memory.record.state_record_id)
+        .expect("the just-activated record must be retrievable")
+    }
+
+    fn candidate_view(pool: &RecallPool) -> Vec<(String, Value, bool)> {
+        pool.candidates()
+            .into_iter()
+            .map(|candidate| (candidate.id, candidate.content, candidate.baseline))
+            .collect()
+    }
+
+    /// The pre-dedup pipeline, written out explicitly over the public read
+    /// paths plus per-record source checks. `RecallPool::load` must match it
+    /// output-for-output while reading each pool and fact batch far less.
+    #[allow(clippy::too_many_arguments)]
+    fn reference_load(
+        store: &SqliteStore,
+        individual_id: IndividualId,
+        params: &OperativeParams,
+        exclude: &BTreeSet<EvidenceId>,
+        now: UtcTimestamp,
+    ) -> RecallPool {
+        let baseline_memories =
+            c0::retrieve_memories(store, individual_id, DEDUP_SUBJECT, DEDUP_QUERY, params)
+                .unwrap();
+        let baseline_evidence = c0::recall_evidence(
+            store,
+            individual_id,
+            DEDUP_SOURCE,
+            DEDUP_QUERY,
+            params,
+            exclude,
+        )
+        .unwrap();
+        let episodic_pool: Vec<AttributedMemory> = if params.retrieval.episodic_top_k == 0 {
+            Vec::new()
+        } else {
+            MemoryRepository::retrieve(
+                store,
+                &MemoryQuery::current(individual_id)
+                    .in_domain(MutationDomain::Episodic)
+                    .about(DEDUP_SUBJECT)
+                    .limited(EPISODIC_POOL_LIMIT),
+            )
+            .unwrap()
+            .into_iter()
+            .filter(|memory| {
+                crate::self_context::current_sources(
+                    store,
+                    individual_id,
+                    &memory.record.evidence_refs,
+                )
+                .unwrap()
+            })
+            .collect()
+        };
+        let mut evidence_pool = if params.retrieval.evidence_top_k == 0 {
+            Vec::new()
+        } else {
+            store
+                .c0_evidence_pool(individual_id, params.retrieval.evidence_pool)
+                .unwrap()
+        };
+        let facts = store
+            .facts(
+                &evidence_pool
+                    .iter()
+                    .map(|record| record.evidence_id)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        evidence_pool.retain(|record| {
+            facts
+                .get(record.evidence_id)
+                .is_some_and(|f| !f.is_corrected && !f.root_evidence.is_empty())
+        });
+        let index_hits = c0::search_utterance_index(
+            store,
+            individual_id,
+            DEDUP_SOURCE,
+            DEDUP_QUERY,
+            params,
+            exclude,
+            now,
+        )
+        .unwrap();
+        let scope = RecallScope {
+            individual_id,
+            subject: DEDUP_SUBJECT,
+            source_id: DEDUP_SOURCE,
+            exclude,
+            now,
+        };
+        let admissible: Vec<AttributedMemory> = episodic_pool
+            .iter()
+            .filter(|memory| scope.admits_memory(memory))
+            .cloned()
+            .collect();
+        let declared = select_declared(
+            store,
+            store,
+            &admissible,
+            |record| {
+                scope.admits_record(record)
+                    && crate::self_context::current_sources(
+                        store,
+                        individual_id,
+                        &record.evidence_refs,
+                    )
+                    .unwrap_or(false)
+            },
+            DEDUP_QUERY,
+            &params.retrieval,
+            now,
+        );
+        RecallPool::from_records(
+            baseline_memories,
+            baseline_evidence,
+            episodic_pool,
+            evidence_pool,
+            index_hits,
+            false,
+            &scope,
+            params,
+            declared,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn load_matches_the_reference_pipeline_while_batching_store_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::init(
+            dir.path(),
+            RuntimeOptions::deterministic(93),
+            ResourceImplementation::FakeA,
+        )
+        .unwrap();
+
+        // Twenty episodic records, each citing its own utterance: the old
+        // path resolved every citation separately, twice (direct + roots).
+        for index in 0..20 {
+            activate_record(
+                &runtime,
+                MutationDomain::Episodic,
+                MutationOperation::Capture,
+                json!({
+                    "text": if index % 2 == 0 {
+                        format!("通勤の思い出 {index}")
+                    } else {
+                        format!("別の記録 {index}")
+                    },
+                    "marker": index,
+                }),
+            );
+        }
+        activate_record(
+            &runtime,
+            MutationDomain::Relationship,
+            MutationOperation::Fact,
+            json!({"preference": "通勤はロードバイク", "marker": "relationship"}),
+        );
+        // Uncited utterances still part of the evidence pool: their facts are
+        // a second batch, not one read per record.
+        for index in 0..3 {
+            append_source_evidence(&runtime, &format!("通勤の証言 {index}"));
+        }
+
+        let params = OperativeParams::default();
+        let exclude = BTreeSet::new();
+        let now = runtime.now();
+        let reference = reference_load(
+            runtime.store(),
+            runtime.individual_id(),
+            &params,
+            &exclude,
+            now,
+        );
+
+        c0::reset_recall_test_counters();
+        let actual = RecallPool::load(
+            runtime.store(),
+            runtime.individual_id(),
+            DEDUP_SUBJECT,
+            DEDUP_SOURCE,
+            DEDUP_QUERY,
+            &params,
+            &exclude,
+            now,
+        )
+        .unwrap();
+        let counters = c0::recall_test_counters();
+
+        assert_eq!(actual.baseline(), reference.baseline());
+        assert_eq!(candidate_view(&actual), candidate_view(&reference));
+        assert_eq!(actual.stats(), reference.stats());
+
+        // Each pool is read once per turn, and all citation checks share a
+        // handful of fact batches instead of two reads per record.
+        assert_eq!(counters.episodic_pool_fetches, 1);
+        assert_eq!(counters.evidence_pool_fetches, 1);
+        assert!(
+            counters.fact_batches <= 3,
+            "expected a few batched fact reads, got {}",
+            counters.fact_batches
+        );
+        assert!(
+            counters.fact_batches < 20,
+            "fact reads must not scale with the number of records"
+        );
     }
 }

@@ -768,8 +768,12 @@ impl RemoteApp {
             } else {
                 "↻ 更新 (⌘R)"
             };
-            if ui
-                .button(btn_label)
+            let resp = if self.sidebar_compact {
+                ui.button("↻")
+            } else {
+                ui.add_sized([ui.available_width(), 28.0], egui::Button::new(btn_label))
+            };
+            if resp
                 .on_hover_text("更新（未接続時は再接続） (⌘R)")
                 .clicked()
             {
@@ -2743,10 +2747,12 @@ fn kpi_tile(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: Colo
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(10.0)
         .show(ui, |ui| {
-            ui.set_min_width(136.0);
-            ui.label(RichText::new(label).small().color(MUTED));
-            ui.label(RichText::new(value).strong().size(18.0).color(color));
-            ui.label(RichText::new(note).small().color(MUTED));
+            ui.vertical(|ui| {
+                ui.set_min_width(136.0);
+                ui.label(RichText::new(label).small().color(MUTED));
+                ui.label(RichText::new(value).strong().size(18.0).color(color));
+                ui.label(RichText::new(note).small().color(MUTED));
+            });
         });
 }
 

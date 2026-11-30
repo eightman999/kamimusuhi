@@ -15,14 +15,19 @@
 //!   the runtime layer, outside the canonical domain interface.
 
 pub mod audit;
+pub mod bitemporal;
 pub mod c0;
+pub mod cognitive_budget;
 pub mod commitment;
 pub mod continuity;
 pub mod digest;
 pub mod domain_separation;
 pub mod evidence;
+pub mod failure_recall;
 pub mod genome;
+pub mod heat_policy;
 pub mod ids;
+pub mod interoception;
 pub mod library;
 pub mod memory;
 pub mod mutation;
@@ -31,7 +36,10 @@ pub mod persona;
 pub mod persona_seed;
 pub mod resources;
 pub mod routing;
+pub mod self_diagnose;
 pub mod self_note;
+pub mod state_path;
+pub mod task_dag;
 pub mod time;
 pub mod trace;
 pub mod workspace;

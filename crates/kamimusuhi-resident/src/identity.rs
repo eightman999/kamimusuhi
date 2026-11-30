@@ -140,6 +140,9 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
             "output_usd_per_mtok": tier.output_usd_per_mtok,
             "context_limit_tokens": tier.context_limit_tokens,
             "approx_tpm_limit": tier.approx_tpm_limit,
+            "capacity_group": hash(tier.capacity_group()),
+            "supports_tools": tier.supports_tools,
+            "timeout_secs": tier.timeout_secs,
             "extra_body": body_hash(&tier.extra_body)?,
             "strip_fields": tier.strip_fields,
             "prefer_lanes": tier.prefer_lanes,
@@ -149,6 +152,9 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
     if models.len() > MAX_MODELS {
         return Err("IDENTITY_MODEL_LIMIT".to_owned());
     }
+    let capacity = config.routing.provider_capacity.iter()
+        .map(|(group, limits)| (hash(group), limits))
+        .collect::<BTreeMap<_, _>>();
     let components = json!({
         "node": hash(&config.node.id),
         "tiers": tiers,
@@ -163,8 +169,13 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
             "fast_chat_max_input_chars": config.routing.fast_chat_max_input_chars,
             "private_by_default": config.routing.private_by_default,
             "max_completion_tokens_for_cost": config.routing.max_completion_tokens_for_cost,
+            "request_timeout_secs": config.routing.request_timeout_secs,
+            "capacity_wait_ms": config.routing.capacity_wait_ms,
+            "provider_capacity": capacity,
         },
         "router_implementation": hash(include_str!("router.rs")),
+        "capacity_implementation": hash(include_str!("provider_capacity.rs")),
+        "route_gate_implementation": hash(include_str!("../../kamimusuhi-runtime/src/route_gate.rs")),
     });
     let mut value = json!({"version":1, "node_hash":hash(&config.node.id),
         "model_hashes":models, "components":components});

@@ -56,7 +56,9 @@ use crate::config::CommitmentsConfig;
 use crate::spool::Spool;
 use crate::state::Shared;
 use crate::tasks::{NewTask, TaskStatus};
-use crate::util::{atomic_write, iso8601, run_with_timeout, unix_now, unix_now_ms};
+use crate::util::{
+    atomic_write_json, iso8601, load_json_or_default, run_with_timeout, unix_now, unix_now_ms,
+};
 
 const KEEP_COMMITMENTS: usize = 200;
 const KEEP_ATTEMPTS: usize = 60;
@@ -604,10 +606,7 @@ impl Commitments {
     /// flagged `interrupted` so the next tick resumes it instead of
     /// replanning. `resume_after_restart = false` escalates instead.
     pub fn load(path: PathBuf, config: CommitmentsConfig) -> Self {
-        let mut items: Vec<Commitment> = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut items: Vec<Commitment> = load_json_or_default(&path);
         for c in &mut items {
             if matches!(c.state, CommitmentState::Active | CommitmentState::Sleeping) {
                 c.interruptions += 1;
@@ -642,9 +641,7 @@ impl Commitments {
         if len > KEEP_COMMITMENTS {
             items.drain(..len - KEEP_COMMITMENTS);
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(items) {
-            let _ = atomic_write(&self.path, &bytes);
-        }
+        atomic_write_json(&self.path, items, serde_json::to_vec_pretty);
     }
 
     pub fn get(&self, id: &str) -> Option<Commitment> {

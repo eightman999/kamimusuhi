@@ -68,6 +68,11 @@ impl SqliteStore {
         conn.busy_timeout(config.busy_timeout).map_err(map_sqlite)?;
         apply_and_verify_pragmas(&conn)?;
         let schema_version = migrations::migrate(&mut conn, clock.now_utc())?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS evidence_records_by_individual_source_kind
+             ON evidence_records(individual_id, source_id, kind);",
+        )
+        .map_err(map_sqlite)?;
         Ok(Self {
             conn: Mutex::new(conn),
             clock,

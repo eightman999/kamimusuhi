@@ -61,6 +61,7 @@ thiserror = { workspace = true }
 # view cannot mask what is on disk.
 rusqlite = { workspace = true }
 tempfile = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

@@ -41,6 +41,9 @@ use crate::task_worktree::{self, Worktree};
 use crate::tasks::{NewTask, TaskBoard, TaskStatus};
 use crate::util::{atomic_write, iso8601, run_with_timeout, unix_now};
 
+#[path = "task_workflow.rs"]
+mod workflow;
+
 /// Tools the individual gets when this node (or a peer) has a task plane.
 pub const TOOL_NAMES: [&str; 6] = [
     "task_delegate",
@@ -106,6 +109,7 @@ pub struct TaskPlane {
     force_refresh: AtomicBool,
     ledger: CostLedger,
     history: HistoryStore,
+    workflows: workflow::Store,
     /// `<root>/worktrees`: one git worktree per write task.
     worktrees_dir: PathBuf,
 }
@@ -269,6 +273,7 @@ impl TaskPlane {
             force_refresh: AtomicBool::new(true),
             ledger: CostLedger::load(paths.current_state().join("task-cost-ledger.json")),
             history: HistoryStore::new(paths.current_state()),
+            workflows: workflow::Store::new(&paths.current_state().join("task-workflows.sqlite")),
             worktrees_dir: paths.root.join("worktrees"),
             config,
         }
@@ -457,6 +462,17 @@ impl TaskPlane {
         }
     }
 
+    fn try_acquire(self: &Arc<Self>, executor: &ExecutorSpec) -> Option<RunSlot> {
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let mine = slots.per_executor.get(&executor.name).copied().unwrap_or(0);
+        if slots.total >= self.config.max_concurrent || mine >= executor.max_concurrent {
+            return None;
+        }
+        slots.total += 1;
+        *slots.per_executor.entry(executor.name.clone()).or_default() += 1;
+        Some(RunSlot::new(self, &executor.name))
+    }
+
     fn release(&self, executor: &str) {
         let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         slots.total = slots.total.saturating_sub(1);
@@ -477,13 +493,14 @@ impl TaskPlane {
             .and_then(|b| serde_json::from_slice(&b).ok())
     }
 
-    fn store_result(&self, spool: &Spool, record: &Value) {
+    fn store_result(&self, spool: &Spool, record: &Value) -> bool {
         let id = record["task_id"].as_str().unwrap_or("unknown");
         let _ = std::fs::create_dir_all(&self.results_dir);
-        let _ = atomic_write(
+        let stored = atomic_write(
             &self.result_path(id),
             &serde_json::to_vec_pretty(record).unwrap_or_default(),
-        );
+        )
+        .is_ok();
         let _ = spool.append_sync("logs/task-results", record.clone());
         // Keep the newest results locally.
         if let Ok(dir) = std::fs::read_dir(&self.results_dir) {
@@ -498,6 +515,7 @@ impl TaskPlane {
                 }
             }
         }
+        stored
     }
 
     /// Board-independent view for `/status`.
@@ -559,6 +577,7 @@ pub fn spawn(shared: &Arc<Shared>) {
     let Some(plane) = shared.task_plane.clone() else {
         return;
     };
+    workflow::spawn(shared);
     let _ = std::thread::Builder::new()
         .name("task-plane".to_owned())
         .spawn(move || {
@@ -585,6 +604,26 @@ fn plane(shared: &Shared) -> Result<&Arc<TaskPlane>, (u16, Value)> {
         .ok_or((404, json!({"error": "this node has no task plane"})))
 }
 
+struct RunSlot {
+    plane: Arc<TaskPlane>,
+    executor: String,
+}
+
+impl RunSlot {
+    fn new(plane: &Arc<TaskPlane>, executor: &str) -> Self {
+        Self {
+            plane: Arc::clone(plane),
+            executor: executor.to_owned(),
+        }
+    }
+}
+
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        self.plane.release(&self.executor);
+    }
+}
+
 /// Everything a worker needs, detached from `Shared`.
 struct Job {
     plane: Arc<TaskPlane>,
@@ -600,6 +639,8 @@ struct Job {
     reservation: Reservation,
     eval: Option<(String, EvalCase)>,
     shadow_choice: Option<String>,
+    workflow: Option<workflow::RunCheck>,
+    slot: Option<RunSlot>,
     /// For write tasks: the worktree to continue in (else a new one).
     reuse_worktree: Option<Worktree>,
 }
@@ -648,6 +689,48 @@ fn candidates(
         .collect()
 }
 
+fn select_task(
+    plane: &TaskPlane,
+    kind: TaskKind,
+    executor: Option<&str>,
+    model: Option<&str>,
+    candidates: &[ax::Candidate<'_>],
+    catalog: &ModelCatalog,
+) -> (Result<ax::Selection, String>, Option<String>) {
+    let static_pick = ax::select(kind, executor, model, candidates, catalog);
+    if executor.is_some() || model.is_some() {
+        return (static_pick, None);
+    }
+    let historical_pick = match plane.config.routing_mode {
+        RoutingMode::Static => None,
+        _ => {
+            let history = plane.history.snapshot();
+            ax::policy::select_by_history(
+                kind,
+                candidates,
+                catalog,
+                &ax::history::stats(&history.records, &history.feedback),
+                plane.config.history_min_samples,
+            )
+        }
+    };
+    let label = |s: &ax::Selection| {
+        format!(
+            "{}:{}",
+            s.executor,
+            s.model.as_deref().unwrap_or("(default)")
+        )
+    };
+    match (plane.config.routing_mode, historical_pick) {
+        (RoutingMode::History, Some(pick)) => {
+            let other = static_pick.as_ref().ok().map(label);
+            (Ok(pick), other)
+        }
+        (RoutingMode::Shadow, Some(pick)) => (static_pick, Some(label(&pick))),
+        _ => (static_pick, None),
+    }
+}
+
 /// The single admission path for delegation, continuation and
 /// evaluation: budget and quota checks, the board task, the worker.
 fn start_task(
@@ -655,12 +738,30 @@ fn start_task(
     plane: &Arc<TaskPlane>,
     start: Start,
 ) -> Result<Value, (u16, Value)> {
-    let Some(executor) = plane.registry().get(&start.selection.executor) else {
+    let admission = admit(plane, &start.selection)?;
+    start_admitted_task(shared, plane, start, admission, None)
+}
+
+struct Admission {
+    executor: Arc<dyn TaskExecutor>,
+    reservation: Reservation,
+}
+
+fn admit(plane: &TaskPlane, selection: &ax::Selection) -> Result<Admission, (u16, Value)> {
+    let Some(executor) = plane.registry().get(&selection.executor) else {
         return Err((
             400,
-            json!({"error": format!("executor {} は設定されていない", start.selection.executor)}),
+            json!({"error": format!("executor {} は設定されていない", selection.executor)}),
         ));
     };
+    admit_executor(plane, selection, executor)
+}
+
+fn admit_executor(
+    plane: &TaskPlane,
+    selection: &ax::Selection,
+    executor: Arc<dyn TaskExecutor>,
+) -> Result<Admission, (u16, Value)> {
     let spec = executor.spec();
     if let Some(until) = plane.auth_retry_after(&spec.name) {
         return Err((
@@ -669,57 +770,87 @@ fn start_task(
         ));
     }
     let total_quota = plane.config.quota.clone().unwrap_or_default();
-    if start.selection.billing == AgentBilling::Metered
+    if selection.billing == AgentBilling::Metered
         && !(spec.quota.has_usd_budget() || total_quota.has_usd_budget())
     {
         return Err((
             400,
             json!({"error": format!(
                 "{} は従量課金。executor か task_plane の quota に費用上限（max_usd_per_day/month）がない限り使わない",
-                start.selection.executor)}),
+                selection.executor)}),
         ));
     }
     let reservation = plane
         .ledger
         .reserve(&spec.name, &spec.quota, &total_quota, unix_now())
         .map_err(|e| (429, json!({"error": e})))?;
+    Ok(Admission {
+        executor,
+        reservation,
+    })
+}
+
+fn start_admitted_task(
+    shared: &Shared,
+    plane: &Arc<TaskPlane>,
+    start: Start,
+    admission: Admission,
+    workflow: Option<(workflow::RunCheck, RunSlot)>,
+) -> Result<Value, (u16, Value)> {
+    let Admission {
+        executor,
+        reservation,
+    } = admission;
+    let spec = executor.spec();
     let selection = start.selection;
     let model_ref = selection
         .model
         .as_deref()
         .map(|m| format!("{}:{m}", selection.executor));
-    let task_id = shared.tasks.create(
-        &shared.spool,
-        NewTask {
-            title: &start.title,
-            kind: "delegated",
-            node: &shared.config.node.id,
-            owner: &start.by,
-            status: TaskStatus::Waiting,
-            depends_on: start.depends_on,
-            detail: json!({
-                "plane": "task",
-                "task_kind": start.request.kind.as_str(),
-                "lane": start.request.kind.lane(),
-                "executor": selection.executor,
-                "protocol": spec.protocol.as_str(),
-                "model": selection.model,
-                "model_ref": model_ref,
-                "billing": selection.billing.as_str(),
-                "billing_source": selection.billing_source,
-                "routing": selection.reason,
-                "shadow_routing": start.shadow_choice,
-                "warnings": selection.warnings,
-                "workspace": start.workspace_name,
-                "permissions": start.request.permissions.as_str(),
-                "continues": start.continues,
-                "eval": start.eval.as_ref().map(|(run, case)| json!({"run_id": run, "case": case.id})),
-                "worktree": start.reuse_worktree.as_ref().map(|w| w.path.display().to_string()),
-                "branch": start.reuse_worktree.as_ref().map(|w| w.branch.clone()),
-                "base_commit": start.reuse_worktree.as_ref().map(|w| w.base.clone()),
-            }),
-        },
-    );
+    let mut detail = json!({
+        "plane": "task",
+        "task_kind": start.request.kind.as_str(),
+        "lane": start.request.kind.lane(),
+        "executor": selection.executor,
+        "protocol": spec.protocol.as_str(),
+        "model": selection.model,
+        "model_ref": model_ref,
+        "billing": selection.billing.as_str(),
+        "billing_source": selection.billing_source,
+        "routing": selection.reason,
+        "shadow_routing": start.shadow_choice,
+        "warnings": selection.warnings,
+        "workspace": start.workspace_name,
+        "permissions": start.request.permissions.as_str(),
+        "continues": start.continues,
+        "eval": start.eval.as_ref().map(|(run, case)| json!({"run_id": run, "case": case.id})),
+        "worktree": start.reuse_worktree.as_ref().map(|w| w.path.display().to_string()),
+        "branch": start.reuse_worktree.as_ref().map(|w| w.branch.clone()),
+        "base_commit": start.reuse_worktree.as_ref().map(|w| w.base.clone()),
+    });
+    if let Some((check, _)) = &workflow {
+        detail["workflow_id"] = json!(check.workflow_id);
+        detail["workflow_step"] = json!(check.step_id);
+    }
+    let new = NewTask {
+        title: &start.title,
+        kind: "delegated",
+        node: &shared.config.node.id,
+        owner: &start.by,
+        status: TaskStatus::Waiting,
+        depends_on: start.depends_on,
+        detail,
+    };
+    let (check, slot, task_id) = if let Some((check, slot)) = workflow {
+        let id = start.request.task_id.clone();
+        if !shared.tasks.create_named(&shared.spool, new, &id) {
+            plane.ledger.settle(&reservation, None, None, true);
+            return Err((409, json!({"error": "workflow attempt already exists"})));
+        }
+        (Some(check), Some(slot), id)
+    } else {
+        (None, None, shared.tasks.create(&shared.spool, new))
+    };
     let mut request = start.request;
     request.task_id.clone_from(&task_id);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -752,6 +883,8 @@ fn start_task(
         reservation: reservation.clone(),
         eval: start.eval,
         shadow_choice: start.shadow_choice,
+        workflow: check,
+        slot,
         reuse_worktree: start.reuse_worktree,
     };
     let spawned = std::thread::Builder::new()
@@ -790,6 +923,9 @@ fn delegate_in_turn(shared: &Shared, args: &Value, by: &str, turn: Option<&str>)
         Ok(p) => Arc::clone(p),
         Err(e) => return e,
     };
+    if args.get("steps").is_some() {
+        return workflow::delegate(shared, &plane, args, by, turn);
+    }
     let objective = args["objective"].as_str().unwrap_or("").trim();
     if objective.is_empty() || objective.chars().count() > OBJECTIVE_CHARS {
         return (400, json!({"error": "objective must be 1..8000 chars"}));
@@ -843,40 +979,8 @@ fn delegate_in_turn(shared: &Shared, args: &Value, by: &str, turn: Option<&str>)
         .as_str()
         .filter(|e| !e.is_empty() && *e != "auto");
     let model_arg = args["model"].as_str().filter(|m| !m.trim().is_empty());
-    let explicit = executor_arg.is_some() || model_arg.is_some();
-    let static_pick = ax::select(kind, executor_arg, model_arg, &cands, &catalog);
-    let (selection, shadow_choice) = if explicit {
-        (static_pick, None)
-    } else {
-        let history = match plane.config.routing_mode {
-            RoutingMode::Static => None,
-            _ => {
-                let (records, feedback) = plane.history.load();
-                ax::policy::select_by_history(
-                    kind,
-                    &cands,
-                    &catalog,
-                    &ax::history::stats(&records, &feedback),
-                    plane.config.history_min_samples,
-                )
-            }
-        };
-        let label = |s: &ax::Selection| {
-            format!(
-                "{}:{}",
-                s.executor,
-                s.model.as_deref().unwrap_or("(default)")
-            )
-        };
-        match (plane.config.routing_mode, history) {
-            (RoutingMode::History, Some(h)) => {
-                let other = static_pick.as_ref().ok().map(label);
-                (Ok(h), other)
-            }
-            (RoutingMode::Shadow, Some(h)) => (static_pick, Some(label(&h))),
-            (_, _) => (static_pick, None),
-        }
-    };
+    let (selection, shadow_choice) =
+        select_task(&plane, kind, executor_arg, model_arg, &cands, &catalog);
     let selection = match selection {
         Ok(s) => s,
         Err(e) => return (400, json!({"error": e})),
@@ -1076,6 +1180,8 @@ fn run_job(job: Job) {
         reservation,
         eval,
         shadow_choice,
+        workflow,
+        slot,
         reuse_worktree,
     } = job;
     let mut request = request;
@@ -1094,16 +1200,24 @@ fn run_job(job: Job) {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&task_id);
+        if workflow.is_some() {
+            plane.slot_freed.notify_all();
+        }
     };
-    if !plane.acquire(&spec, &cancel) {
+    let slot = slot.or_else(|| {
+        plane
+            .acquire(&spec, &cancel)
+            .then(|| RunSlot::new(&plane, &spec.name))
+    });
+    let Some(slot) = slot.filter(|_| !cancel.load(Ordering::Relaxed)) else {
         plane.ledger.settle(&reservation, None, None, true);
         finish(TaskStatus::Cancelled, "開始前に取り消された", json!({}));
         return;
-    }
+    };
     // A preceding queued task may have discovered expired credentials
     // while this one waited for its slot. Do not run the same broken executor.
     if plane.auth_retry_after(&spec.name).is_some() {
-        plane.release(&spec.name);
+        drop(slot);
         plane.ledger.settle(&reservation, None, None, true);
         finish(
             TaskStatus::Failed,
@@ -1148,7 +1262,7 @@ fn run_job(job: Job) {
                 Some(wt)
             }
             Err(e) => {
-                plane.release(&spec.name);
+                drop(slot);
                 plane.ledger.settle(&reservation, None, None, true);
                 finish(
                     TaskStatus::Failed,
@@ -1197,7 +1311,7 @@ fn run_job(job: Job) {
     };
     let outcome: TaskOutcome = executor.run(&request, &cancel, &mut on_event);
     plane.record_auth_outcome(&spec.name, &outcome);
-    plane.release(&spec.name);
+    drop(slot);
     let after = tree_state(&main_workspace);
     let (main_changes, tree_changed) = match (&before, &after) {
         (Some(b), Some(a)) => tree_changes(b, a),
@@ -1229,10 +1343,14 @@ fn run_job(job: Job) {
     };
     let finished_at = unix_now();
     let evidence_id = format!("ev-task-{task_id}");
-    let status = if violation || capture_error.is_some() {
+    let verification = workflow.as_ref().map(|check| {
+        outcome.end == RunEnd::Succeeded && !violation && check.verify(&outcome.summary)
+    });
+    let mut status = if violation || capture_error.is_some() {
         TaskStatus::Failed
     } else {
         match outcome.end {
+            RunEnd::Succeeded if verification == Some(false) => TaskStatus::Failed,
             RunEnd::Succeeded => TaskStatus::Done,
             RunEnd::Cancelled => TaskStatus::Cancelled,
             RunEnd::Failed | RunEnd::TimedOut => TaskStatus::Failed,
@@ -1332,7 +1450,14 @@ fn run_job(job: Job) {
     record["candidate_head"] = json!(candidate_head);
     record["diff_stat"] = json!(diff_stat);
     record["patch"] = json!(patch_path);
-    plane.store_result(&spool, &record);
+    if let Some(check) = &workflow {
+        record["workflow"] = json!({"id": check.workflow_id, "step": check.step_id,
+            "artifact_check_passed": verification});
+    }
+    let stored = plane.store_result(&spool, &record);
+    if workflow.is_some() && !stored {
+        status = TaskStatus::Failed;
+    }
     if outcome.end != RunEnd::Cancelled {
         let history = HistoryRecord {
             task_id: task_id.clone(),
@@ -1360,7 +1485,9 @@ fn run_job(job: Job) {
     if let (Some(wt), Some(_)) = (&worktree, &eval) {
         let _ = task_worktree::remove(&main_workspace, &wt.path, &wt.branch, true);
     }
-    let note = if violation {
+    let note = if workflow.is_some() && !stored {
+        "workflow result could not be saved".to_owned()
+    } else if violation {
         format!(
             "workspace 本体が変更された（隔離違反）: {}",
             main_changes.join(", ")
@@ -1369,6 +1496,8 @@ fn run_job(job: Job) {
         format!("変更を記録できない: {error}")
     } else if let Some(error) = &outcome.error {
         clip(error, 300)
+    } else if verification == Some(false) && outcome.end == RunEnd::Succeeded {
+        "workflow result did not pass artifact checks".to_owned()
     } else {
         clip(&outcome.summary, 300)
     };
@@ -1386,6 +1515,7 @@ fn run_job(job: Job) {
             "diff_stat": diff_stat,
             "eval_passed": grade.as_ref().map(|g| g.passed),
             "candidate_head": candidate_head,
+            "artifact_check_passed": verification,
         }),
     );
 }
@@ -1818,9 +1948,8 @@ pub fn review(shared: &Shared, args: &Value, by: &str) -> (u16, Value) {
     )
 }
 
-fn stats_view(plane: &TaskPlane) -> Vec<Value> {
-    let (records, feedback) = plane.history.load();
-    ax::history::stats(&records, &feedback)
+fn stats_view(records: &[HistoryRecord], feedback: &[Feedback]) -> Vec<Value> {
+    ax::history::stats(records, feedback)
         .into_iter()
         .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
         .collect()
@@ -1829,12 +1958,15 @@ fn stats_view(plane: &TaskPlane) -> Vec<Value> {
 /// `stats`: outcomes per task kind × executor × model.
 pub fn stats(shared: &Shared) -> (u16, Value) {
     match plane(shared) {
-        Ok(p) => (
-            200,
-            json!({"routing_mode": p.config.routing_mode.as_str(),
-                   "min_samples": p.config.history_min_samples,
-                   "stats": stats_view(p)}),
-        ),
+        Ok(p) => {
+            let history = p.history.snapshot();
+            (
+                200,
+                json!({"routing_mode": p.config.routing_mode.as_str(),
+                       "min_samples": p.config.history_min_samples,
+                       "stats": stats_view(&history.records, &history.feedback)}),
+            )
+        }
         Err(e) => e,
     }
 }
@@ -1962,7 +2094,7 @@ pub fn eval_report(shared: &Shared, args: &Value) -> (u16, Value) {
         Err(e) => return e,
     };
     let run_id = args["run_id"].as_str().unwrap_or("");
-    let (records, _) = plane.history.load();
+    let history = plane.history.snapshot();
     let pending = shared
         .tasks
         .list(true)
@@ -1975,7 +2107,7 @@ pub fn eval_report(shared: &Shared, args: &Value) -> (u16, Value) {
     (
         200,
         json!({"run_id": run_id, "pending": pending,
-               "targets": ax::history::eval_report(run_id, &records)}),
+               "targets": ax::history::eval_report(run_id, &history.records)}),
     )
 }
 
@@ -1985,9 +2117,11 @@ pub fn panel(shared: &Shared) -> (u16, Value) {
         Ok(p) => p,
         Err(e) => return e,
     };
-    let (_, feedback) = plane.history.load();
-    // The operator's own verdict; the individual's is `detail.review`.
-    let verdicts: HashMap<&str, Verdict> = feedback
+    // One read of the history: the operator's own verdict here (the
+    // individual's is `detail.review`), the stats below.
+    let history = plane.history.snapshot();
+    let verdicts: HashMap<&str, Verdict> = history
+        .feedback
         .iter()
         .filter(|f| f.source == FeedbackSource::Operator)
         .map(|f| (f.task_id.as_str(), f.verdict))
@@ -2042,7 +2176,7 @@ pub fn panel(shared: &Shared) -> (u16, Value) {
             "health": plane.status(),
             "tasks": tasks,
             "ledger": plane.ledger.view(unix_now(), &quotas),
-            "stats": stats_view(plane),
+            "stats": stats_view(&history.records, &history.feedback),
         }),
     )
 }
@@ -2057,7 +2191,19 @@ pub fn health(shared: &Shared) -> (u16, Value) {
 
 /// `POST /v1/agents` (operator) and the individual's tools.
 pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
-    match request["action"].as_str().unwrap_or("health") {
+    let action = request["action"].as_str().unwrap_or("health");
+    if matches!(action, "status" | "cancel")
+        && let Some((node, id)) = workflow::request_id(request)
+    {
+        if node != shared.config.node.id {
+            return (404, json!({"error": "workflow belongs to another node"}));
+        }
+        return match plane(shared) {
+            Ok(p) => workflow::inspect(shared, p, id, by, action == "cancel"),
+            Err(error) => error,
+        };
+    }
+    match action {
         "health" => health(shared),
         "models" => models(shared, request),
         "refresh" => match plane(shared) {
@@ -2083,13 +2229,44 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum WorkflowRoute<'a> {
+    Unpinned,
+    Pinned(&'a str),
+}
+
+impl WorkflowRoute<'_> {
+    pub(crate) fn allows(self, node: &str) -> bool {
+        match self {
+            Self::Unpinned => true,
+            Self::Pinned(target) => target == node,
+        }
+    }
+}
+
+fn workflow_route<'a>(action: &str, request: &'a Value) -> Option<WorkflowRoute<'a>> {
+    match action {
+        "delegate" if request.get("steps").is_some() => Some(request["workflow_node"].as_str()
+            .map_or(WorkflowRoute::Unpinned, WorkflowRoute::Pinned)),
+        "status" | "cancel" => workflow::request_id(request).map(|(node, _)| WorkflowRoute::Pinned(node)),
+        _ => None,
+    }
+}
+
+pub(crate) fn workflow_tool_route<'a>(name: &str, args: &'a Value) -> Option<WorkflowRoute<'a>> {
+    workflow_route(tool_action(name), args)
+}
+
 /// Operator entry point (`/v1/agents`): this node's task plane, or else
 /// the first peer that has one, so a surface connected to a node without
 /// executors (the Pi) still sees and drives the task plane. Returns the
 /// reply and the node that served it. Forwarded requests carry
 /// `local_only` so they are never forwarded again.
 pub fn handle_or_forward(shared: &Shared, request: &Value, by: &str) -> (u16, Value, String) {
-    if shared.task_plane.is_some() || request["local_only"].as_bool().unwrap_or(false) {
+    let workflow = workflow_route(request["action"].as_str().unwrap_or(""), request);
+    if shared.task_plane.is_some() && workflow.is_none_or(|route| route.allows(&shared.config.node.id))
+        || request["local_only"].as_bool().unwrap_or(false)
+    {
         let mut request = request.clone();
         if let Some(map) = request.as_object_mut() {
             map.remove("local_only");
@@ -2104,6 +2281,9 @@ pub fn handle_or_forward(shared: &Shared, request: &Value, by: &str) -> (u16, Va
         json!({"error": "no task plane on this node or its peers"}),
     );
     for peer in &shared.config.peers {
+        if workflow.is_some_and(|route| !route.allows(&peer.id)) {
+            continue;
+        }
         match crate::tools::post_peer(
             &shared.peer_url(peer),
             "/v1/agents",
@@ -2113,25 +2293,32 @@ pub fn handle_or_forward(shared: &Shared, request: &Value, by: &str) -> (u16, Va
             // work itself; do not hang the caller on a wedged peer.
             Duration::from_secs(60),
         ) {
-            // No task plane (or no resident) there: try the next peer.
+            // An unanswered workflow admission may already have committed.
+            // Never turn its retry into a new workflow on a different node.
+            None if workflow.is_some() => return (503, json!({"error": "workflow node did not reply; retry on the same node"}), peer.id.clone()),
             None | Some((404, _)) => {}
             Some((status, reply)) if status == 200 => return (status, reply, peer.id.clone()),
+            Some((status, reply)) if workflow.is_some() => return (status, reply, peer.id.clone()),
             Some(other) => last = other,
         }
     }
     (last.0, last.1, String::new())
 }
 
-/// Tool-call entry point: wraps replies in the tools' `ok`/`error` shape.
-pub fn tool(shared: &Shared, name: &str, args: &Value, turn: Option<&str>) -> (u16, Value) {
-    let action = match name {
+fn tool_action(name: &str) -> &'static str {
+    match name {
         "task_delegate" => "delegate",
         "task_status" => "status",
         "task_cancel" => "cancel",
         "task_continue" => "continue",
         "agent_models" => "models",
         _ => "health",
-    };
+    }
+}
+
+/// Tool-call entry point: wraps replies in the tools' `ok`/`error` shape.
+pub fn tool(shared: &Shared, name: &str, args: &Value, turn: Option<&str>) -> (u16, Value) {
+    let action = tool_action(name);
     let mut request = if args.is_object() {
         args.clone()
     } else {
@@ -2163,7 +2350,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         f(
             "task_delegate",
-            "Use direct tools for routine inspection. Delegate only explicitly requested or longer work unavailable through direct tools to an external agent (Devin / OpenCode / Command Code …). Returns a task id immediately; do not wait — check later with task_status. Read-only unless permissions=workspace_write (isolated branch, merged only by the operator).",
+            "Delegate explicitly requested or longer work to external agents. Returns a task id immediately; check later with task_status. For a job with independent parts or dependencies, use steps and a stable idempotency_key. Workflows are read-only. Single tasks may use workspace_write in an isolated branch.",
             json!({"type": "object", "properties": {
                 "objective": {"type": "string", "description": "what to find out or do, self-contained"},
                 "kind": {"type": "string", "enum": ["research", "coding", "review", "debug", "planning", "background", "general"]},
@@ -2172,18 +2359,29 @@ pub fn definitions() -> Vec<Value> {
                 "model": {"type": "string", "description": "model id, or executor:model from agent_models"},
                 "success_criteria": {"type": "array", "items": {"type": "string"}},
                 "context": {"type": "string", "description": "excerpts the agent needs; never private memories or credentials"},
+                "idempotency_key": {"type": "string", "description": "required with steps, stable on retries, letters, digits, hyphen and underscore"},
+                "workflow_node": {"type": "string", "description": "optionally pin the workflow to a configured node"},
+                "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3, "description": "applies to workflows; retries can use a different local or free-tier executor"},
+                "admission_timeout_secs": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "maximum time for each ready step to wait for an executor slot, default 60"},
+                "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {
+                    "id": {"type": "string"}, "objective": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["research", "coding", "review", "debug", "planning", "background", "general"]},
+                    "depends_on": {"type": "array", "items": {"type": "string"}},
+                    "must_contain_all": {"type": "array", "items": {"type": "string"}, "description": "literal strings the completed report must contain"},
+                    "include_dependency_context": {"type": "boolean", "description": "forward excerpts from successful predecessors to this executor"}},
+                    "required": ["id", "objective"]}},
                 "permissions": {"type": "string", "enum": ["read_only", "workspace_write"],
                                 "description": "workspace_write runs in an isolated git worktree/branch; the operator decides whether to merge it"}},
                 "required": ["objective"]}),
         ),
         f(
             "task_status",
-            "Status of a delegated task; once finished, the external agent's report (evidence, not established fact).",
+            "Status of a delegated task or workflow. Workflow status includes step attempts and evidence references.",
             json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
         ),
         f(
             "task_cancel",
-            "Cancel a queued or running delegated task.",
+            "Cancel a queued or running delegated task or workflow.",
             json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
         ),
         f(

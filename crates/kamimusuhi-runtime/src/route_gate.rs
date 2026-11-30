@@ -159,6 +159,19 @@ impl RouteLane {
     }
 }
 
+/// Horizon used when `at + after` is not representable as an [`Instant`]:
+/// ten years, far beyond any real cooldown. It keeps an extreme `Duration`
+/// from panicking while still benching the provider for a long time.
+const DEADLINE_FALLBACK: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
+/// `at + after`, computed without panicking. Overflow falls back to
+/// [`DEADLINE_FALLBACK`] so an extreme cooldown is still a bounded bench.
+fn deadline(at: Instant, after: Duration) -> Instant {
+    at.checked_add(after)
+        .or_else(|| at.checked_add(DEADLINE_FALLBACK))
+        .unwrap_or(at)
+}
+
 /// Live health of one provider, fed by observed requests. Kept in-process:
 /// this is the routing gate's memory of what recently failed, never the
 /// durable store's business.
@@ -166,6 +179,9 @@ impl RouteLane {
 pub struct ProviderHealth {
     /// Exponentially weighted first-content latency (ms).
     pub ewma_ttft_ms: Option<f64>,
+    /// Full-response latency from callers that only see completed responses.
+    /// Indexed by `RouteLane::CHAT_LANES` and never used as TTFT.
+    pub completion_latency: [Option<CompletionLatency>; RouteLane::CHAT_LANES.len()],
     /// Consecutive failures (any kind).
     pub consecutive_failures: u32,
     /// Requests observed in the current window.
@@ -185,7 +201,25 @@ pub struct ProviderHealth {
     pub last_failure_at: Option<Instant>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CompletionLatency {
+    ewma_ms: f64,
+    observed_at: Instant,
+}
+
 impl ProviderHealth {
+    pub fn observe_completion_latency(&mut self, lane: RouteLane, ms: u64, now: Instant) {
+        let Some(index) = RouteLane::CHAT_LANES.iter().position(|&item| item == lane) else {
+            return;
+        };
+        let sample = &mut self.completion_latency[index];
+        let ms = ms as f64;
+        *sample = Some(CompletionLatency {
+            ewma_ms: sample.map_or(ms, |sample| 0.6 * sample.ewma_ms + 0.4 * ms),
+            observed_at: now,
+        });
+    }
+
     /// Failure rate over the observation window, `None` when no data.
     pub fn failure_rate(&self) -> Option<f64> {
         (self.window_requests > 0)
@@ -203,7 +237,7 @@ impl ProviderHealth {
         cooldown: Duration,
         now: Instant,
     ) {
-        self.window_requests += 1;
+        self.window_requests = self.window_requests.saturating_add(1);
         self.last_observed_at = Some(now);
         if ok {
             self.consecutive_failures = 0;
@@ -213,17 +247,22 @@ impl ProviderHealth {
             self.last_failure_at = None;
             if let Some(ttft) = ttft_ms {
                 let ttft = ttft as f64;
-                self.ewma_ttft_ms = Some(self.ewma_ttft_ms.map_or(ttft, |e| 0.6 * e + 0.4 * ttft));
+                // A non-finite prior EWMA cannot be blended: restart from
+                // the fresh sample rather than carrying NaN forever.
+                self.ewma_ttft_ms = Some(match self.ewma_ttft_ms {
+                    Some(previous) if previous.is_finite() => 0.6 * previous + 0.4 * ttft,
+                    _ => ttft,
+                });
             }
             if let Some(cached) = cached_tokens {
                 self.last_cached_tokens = Some(self.last_cached_tokens.unwrap_or(0).max(cached));
             }
         } else {
-            self.window_failures += 1;
-            self.consecutive_failures += 1;
+            self.window_failures = self.window_failures.saturating_add(1);
+            self.consecutive_failures = self.consecutive_failures.saturating_add(1);
             self.last_failure_at = Some(now);
             if rate_limited {
-                self.rate_limited_until = Some(now + cooldown);
+                self.rate_limited_until = Some(deadline(now, cooldown));
             }
         }
     }
@@ -260,6 +299,18 @@ pub enum RouteReason {
     PrivacyFallback,
     /// Preceding candidate(s) in a 429 cooldown or failing.
     HealthFallback,
+}
+
+impl RouteReason {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::BillingFallback => "billing_fallback",
+            Self::ContextFallback => "context_fallback",
+            Self::PrivacyFallback => "privacy_fallback",
+            Self::HealthFallback => "health_fallback",
+        }
+    }
 }
 
 /// One selectable candidate with the audit trail for its position.
@@ -395,7 +446,7 @@ impl RouteGate {
                         .is_some_and(|rate| rate > self.failure_rate_threshold)
                     && state
                         .last_failure_at
-                        .is_some_and(|at| now < at + self.failure_retry_after)
+                        .is_some_and(|at| now < deadline(at, self.failure_retry_after))
                 {
                     skipped_for_health = true;
                     continue;
@@ -403,12 +454,16 @@ impl RouteGate {
                 // A provider whose measured latency is past the lane's
                 // ceiling is "not usable", the same class of disqualifier
                 // as a 429 — the turn is not free if the user has left.
+                // A non-finite EWMA has no measurable latency, so it is
+                // treated as past the ceiling rather than slipping under it.
                 if lane == RouteLane::FastChat
                     && let Some(ceiling) = self.fast_chat_ttft_ceiling_ms
-                    && state.ewma_ttft_ms.is_some_and(|ewma| ewma > ceiling as f64)
+                    && state
+                        .ewma_ttft_ms
+                        .is_some_and(|ewma| !ewma.is_finite() || ewma > ceiling as f64)
                     && state
                         .last_observed_at
-                        .is_none_or(|at| now < at + self.latency_retry_after)
+                        .is_none_or(|at| now < deadline(at, self.latency_retry_after))
                 {
                     skipped_for_health = true;
                     continue;
@@ -420,6 +475,7 @@ impl RouteGate {
                 est_ttft_ms: health
                     .get(spec.route_id())
                     .and_then(|s| s.ewma_ttft_ms)
+                    .filter(|v| v.is_finite())
                     .map(|v| v as u64),
             });
         }
@@ -465,16 +521,24 @@ impl RouteGate {
             RouteLane::FastChat => self.fast_chat_ttft_ceiling_ms,
             _ => None,
         };
+        let lane_index = RouteLane::CHAT_LANES.iter().position(|&item| item == lane);
         let order_ms = |c: &RouteCandidate<'a, S>| -> u64 {
             let Some(state) = health.get(c.spec.route_id()) else {
                 return 0;
             };
             let Some(ewma) = state.ewma_ttft_ms else {
-                return 0;
+                return lane_index
+                    .and_then(|index| state.completion_latency[index])
+                    .filter(|sample| now < deadline(sample.observed_at, self.latency_explore_after))
+                    .map_or(0, |sample| sample.ewma_ms as u64);
             };
+            // NaN/Inf latency is never "fast": it sorts last, not first.
+            if !ewma.is_finite() {
+                return u64::MAX;
+            }
             let stale = state
                 .last_observed_at
-                .is_none_or(|at| now >= at + self.latency_explore_after);
+                .is_none_or(|at| now >= deadline(at, self.latency_explore_after));
             // A sample past the lane's ceiling is not re-explored on a
             // user-facing lane: it would spend a slow turn to confirm it.
             if stale && ceiling.is_none_or(|limit| ewma <= limit as f64) {

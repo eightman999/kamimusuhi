@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod memory;
 pub mod memory_stall;
 pub mod probes;
+mod provider_capacity;
 pub mod remote;
 pub mod router;
 pub mod self_improvement;

@@ -11,7 +11,7 @@ pub mod eval;
 pub mod reflection;
 pub mod replay;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kamimusuhi_core::c0::{
     Activation, ImprovementKind, ImprovementProposal, OperativeParams, OperativeView,
@@ -19,8 +19,8 @@ use kamimusuhi_core::c0::{
 };
 use kamimusuhi_core::continuity::WriterIdentity;
 use kamimusuhi_core::evidence::{
-    EvidenceKind, EvidenceLookup, EvidenceRecord, EvidenceSource, EvidenceStore, NewEvidence,
-    NewEvidenceLink, RetentionClass,
+    EvidenceFacts, EvidenceKind, EvidenceLookup, EvidenceRecord, EvidenceSource, EvidenceStore,
+    NewEvidence, NewEvidenceLink, RetentionClass,
 };
 use kamimusuhi_core::ids::{
     C0ActivationId, C0ProposalId, EvidenceId, IndividualId, ProposalId, SessionId, TurnId,
@@ -36,6 +36,67 @@ use kamimusuhi_store_sqlite::c0::C0NarratedError;
 use serde::Serialize;
 
 use crate::{Runtime, RuntimeError};
+
+/// Upper bound on the episodic pool a turn reads. Both the lexical baseline
+/// and the candidate pool score the same bounded snapshot.
+pub(crate) const RECALL_EPISODIC_LIMIT: usize = 64;
+
+#[cfg(test)]
+thread_local! {
+    static EPISODIC_POOL_FETCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EVIDENCE_POOL_FETCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FACT_BATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_episodic_pool_fetch() {
+    EPISODIC_POOL_FETCHES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+fn count_episodic_pool_fetch() {}
+
+#[cfg(test)]
+fn count_evidence_pool_fetch() {
+    EVIDENCE_POOL_FETCHES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+fn count_evidence_pool_fetch() {}
+
+#[cfg(test)]
+fn count_fact_batch() {
+    FACT_BATCHES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+fn count_fact_batch() {}
+
+/// Store reads a recall prepass made, for the dedup regression test. Counts
+/// are thread-local so parallel tests cannot disturb one another.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RecallTestCounters {
+    pub episodic_pool_fetches: usize,
+    pub evidence_pool_fetches: usize,
+    pub fact_batches: usize,
+}
+
+#[cfg(test)]
+pub(crate) fn recall_test_counters() -> RecallTestCounters {
+    RecallTestCounters {
+        episodic_pool_fetches: EPISODIC_POOL_FETCHES.with(std::cell::Cell::get),
+        evidence_pool_fetches: EVIDENCE_POOL_FETCHES.with(std::cell::Cell::get),
+        fact_batches: FACT_BATCHES.with(std::cell::Cell::get),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_recall_test_counters() {
+    EPISODIC_POOL_FETCHES.with(|count| count.set(0));
+    EVIDENCE_POOL_FETCHES.with(|count| count.set(0));
+    FACT_BATCHES.with(|count| count.set(0));
+}
 
 impl From<kamimusuhi_core::c0::C0Error> for RuntimeError {
     fn from(e: kamimusuhi_core::c0::C0Error) -> Self {
@@ -102,7 +163,7 @@ pub fn retrieve_memories(
     query_text: &str,
     params: &kamimusuhi_core::c0::OperativeParams,
 ) -> Result<Vec<AttributedMemory>, RuntimeError> {
-    let mut memories = MemoryRepository::retrieve(
+    let relationships = MemoryRepository::retrieve(
         store,
         &MemoryQuery::current(individual_id)
             .in_domain(MutationDomain::Relationship)
@@ -112,27 +173,51 @@ pub fn retrieve_memories(
 
     // Episodic candidates: fetch a bounded pool, score in memory, keep the
     // ranked tail. Same input + same store state = same result.
-    let pool = MemoryRepository::retrieve(
+    let pool = fetch_episodic_pool(store, individual_id, subject)?;
+    let ranked: Vec<AttributedMemory> = rank_episodic(pool, query_text, params.retrieval.min_score)
+        .into_iter()
+        .take(params.retrieval.episodic_top_k)
+        .map(|(_, memory)| memory)
+        .collect();
+    let mut memories = relationships;
+    memories.extend(ranked);
+
+    // Every citation check reads the same evidence facts. Warm them in one
+    // batch per turn instead of resolving lineage record by record.
+    let mut facts = FactCache::new();
+    let source_refs: Vec<Vec<EvidenceId>> = memories
+        .iter()
+        .map(|memory| memory.record.evidence_refs.clone())
+        .collect();
+    facts.warm_sources(store, individual_id, &source_refs)?;
+    Ok(memories
+        .into_iter()
+        .filter(|memory| facts.current_sources(individual_id, &memory.record.evidence_refs))
+        .collect())
+}
+
+fn fetch_episodic_pool(
+    store: &SqliteStore,
+    individual_id: IndividualId,
+    subject: &str,
+) -> Result<Vec<AttributedMemory>, RuntimeError> {
+    count_episodic_pool_fetch();
+    Ok(MemoryRepository::retrieve(
         store,
         &MemoryQuery::current(individual_id)
             .in_domain(MutationDomain::Episodic)
             .about(subject)
-            .limited(64),
-    )?;
-    memories.extend(
-        rank_episodic(pool, query_text, params.retrieval.min_score)
-            .into_iter()
-            .take(params.retrieval.episodic_top_k)
-            .map(|(_, m)| m),
-    );
-    let mut current = Vec::new();
-    for memory in memories {
-        if crate::self_context::current_sources(store, individual_id, &memory.record.evidence_refs)?
-        {
-            current.push(memory);
-        }
-    }
-    Ok(current)
+            .limited(RECALL_EPISODIC_LIMIT),
+    )?)
+}
+
+fn fetch_evidence_pool(
+    store: &SqliteStore,
+    individual_id: IndividualId,
+    limit: usize,
+) -> Result<Vec<EvidenceRecord>, RuntimeError> {
+    count_evidence_pool_fetch();
+    Ok(store.c0_evidence_pool(individual_id, limit)?)
 }
 
 /// Score an episodic pool against the query and rank it best-first. Highest
@@ -158,6 +243,42 @@ pub fn rank_episodic(
     scored
 }
 
+/// Rank an already-admitted evidence pool by lexical overlap.
+fn rank_evidence(
+    pool: Vec<EvidenceRecord>,
+    source_id: &str,
+    query_text: &str,
+    params: &kamimusuhi_core::c0::OperativeParams,
+    exclude: &BTreeSet<EvidenceId>,
+) -> Vec<EvidenceRecord> {
+    let mut scored: Vec<(f64, EvidenceRecord)> = pool
+        .into_iter()
+        .filter(|record| {
+            matches!(
+                record.kind,
+                EvidenceKind::UserUtterance | EvidenceKind::AgentUtterance
+            ) && record.source.source_id.as_deref() == Some(source_id)
+                && !exclude.contains(&record.evidence_id)
+        })
+        .filter_map(|record| {
+            let text = record.payload.get("text").and_then(|t| t.as_str())?;
+            let score = lexical_score(query_text, text);
+            (score >= params.retrieval.min_score).then_some((score, record))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.1.created_at.cmp(&a.1.created_at))
+            .then(b.1.evidence_id.cmp(&a.1.evidence_id))
+    });
+    scored
+        .into_iter()
+        .take(params.retrieval.evidence_top_k)
+        .map(|(_, record)| record)
+        .collect()
+}
+
 /// Raw canonical utterances recalled by lexical match — older or outside the
 /// visible history window, still first-party record. `exclude` holds ids
 /// already presented this turn (current input, visible history).
@@ -172,40 +293,240 @@ pub fn recall_evidence(
     if params.retrieval.evidence_top_k == 0 {
         return Ok(Vec::new());
     }
-    let pool = store.c0_evidence_pool(individual_id, params.retrieval.evidence_pool)?;
-    let facts = store.facts(&pool.iter().map(|r| r.evidence_id).collect::<Vec<_>>())?;
-    let mut scored: Vec<(f64, EvidenceRecord)> = pool
-        .into_iter()
-        .filter(|r| {
-            if facts
-                .get(r.evidence_id)
-                .is_none_or(|f| f.is_corrected || f.root_evidence.is_empty())
-            {
-                return false;
-            }
-            matches!(
-                r.kind,
-                EvidenceKind::UserUtterance | EvidenceKind::AgentUtterance
-            ) && r.source.source_id.as_deref() == Some(source_id)
-                && !exclude.contains(&r.evidence_id)
+    let mut pool = fetch_evidence_pool(store, individual_id, params.retrieval.evidence_pool)?;
+    let mut facts = FactCache::new();
+    facts.retain_uncorrected_rooted(store, &mut pool)?;
+    Ok(rank_evidence(pool, source_id, query_text, params, exclude))
+}
+
+/// Per-turn memo of evidence lineage. Recall reads the same records through
+/// several lanes; resolving their facts once per turn keeps the read path
+/// from re-walking the link graph for every record.
+#[derive(Debug, Default)]
+pub(crate) struct FactCache {
+    facts: BTreeMap<EvidenceId, Option<EvidenceFacts>>,
+}
+
+impl FactCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resolve every id not already cached in one store call. Missing records
+    /// stay cached as absent, so a retry cannot resurrect them mid-turn.
+    fn ensure(&mut self, store: &SqliteStore, ids: &[EvidenceId]) -> Result<(), RuntimeError> {
+        let missing: Vec<EvidenceId> = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.facts.contains_key(id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        count_fact_batch();
+        let snapshot = store.facts(&missing)?;
+        for id in missing {
+            self.facts.insert(id, None);
+        }
+        for fact in snapshot.facts() {
+            self.facts.insert(fact.evidence_id, Some(fact.clone()));
+        }
+        Ok(())
+    }
+
+    /// Warm the cache for a whole turn's direct citations and their roots in
+    /// two batched reads, so per-record source checks become map lookups.
+    /// Roots are only fetched for citations that already pass the direct gate
+    /// — the same short-circuit [`crate::self_context::current_sources`] has.
+    pub(crate) fn warm_sources(
+        &mut self,
+        store: &SqliteStore,
+        individual: IndividualId,
+        source_refs: &[Vec<EvidenceId>],
+    ) -> Result<(), RuntimeError> {
+        let direct: Vec<EvidenceId> = source_refs
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.ensure(store, &direct)?;
+        let roots: Vec<EvidenceId> = source_refs
+            .iter()
+            .filter(|refs| !refs.is_empty() && self.direct_sources_current(individual, refs))
+            .flatten()
+            .filter_map(|id| self.facts.get(id).and_then(Option::as_ref))
+            .flat_map(|facts| facts.root_evidence.iter().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.ensure(store, &roots)
+    }
+
+    /// Same admission rule as [`crate::self_context::current_sources`],
+    /// evaluated against the warmed cache. Callers must warm `refs` (and their
+    /// roots) first; an unwarmed id reads as absent, exactly like a missing
+    /// record.
+    pub(crate) fn current_sources(&self, individual: IndividualId, refs: &[EvidenceId]) -> bool {
+        if refs.is_empty() {
+            return false;
+        }
+        if !self.direct_sources_current(individual, refs) {
+            return false;
+        }
+        let roots: BTreeSet<EvidenceId> = refs
+            .iter()
+            .filter_map(|id| self.facts.get(id).and_then(Option::as_ref))
+            .flat_map(|facts| facts.root_evidence.iter().copied())
+            .collect();
+        roots.iter().all(|id| {
+            self.facts
+                .get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|facts| facts.individual_id == individual && !facts.is_corrected)
         })
-        .filter_map(|r| {
-            let text = r.payload.get("text").and_then(|t| t.as_str())?;
-            let score = lexical_score(query_text, text);
-            (score >= params.retrieval.min_score).then_some((score, r))
+    }
+
+    fn direct_sources_current(&self, individual: IndividualId, refs: &[EvidenceId]) -> bool {
+        refs.iter().all(|id| {
+            self.facts
+                .get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|facts| {
+                    facts.individual_id == individual
+                        && !facts.is_corrected
+                        && !facts.root_evidence.is_empty()
+                })
         })
+    }
+
+    /// Per-record convenience for a caller that discovers citations one at a
+    /// time. The cache still prevents a repeated id from costing a read.
+    pub(crate) fn current_sources_of(
+        &mut self,
+        store: &SqliteStore,
+        individual: IndividualId,
+        refs: &[EvidenceId],
+    ) -> Result<bool, RuntimeError> {
+        if refs.is_empty() {
+            return Ok(false);
+        }
+        self.ensure(store, refs)?;
+        if !self.direct_sources_current(individual, refs) {
+            return Ok(false);
+        }
+        let roots: Vec<EvidenceId> = refs
+            .iter()
+            .filter_map(|id| self.facts.get(id).and_then(Option::as_ref))
+            .flat_map(|facts| facts.root_evidence.iter().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.ensure(store, &roots)?;
+        Ok(self.current_sources(individual, refs))
+    }
+
+    /// Keep the uncorrected, rooted evidence records of a fetched pool.
+    pub(crate) fn retain_uncorrected_rooted(
+        &mut self,
+        store: &SqliteStore,
+        records: &mut Vec<EvidenceRecord>,
+    ) -> Result<(), RuntimeError> {
+        let ids: Vec<EvidenceId> = records.iter().map(|record| record.evidence_id).collect();
+        self.ensure(store, &ids)?;
+        records.retain(|record| self.is_uncorrected_rooted(record.evidence_id));
+        Ok(())
+    }
+
+    pub(crate) fn is_uncorrected_rooted(&self, id: EvidenceId) -> bool {
+        self.facts
+            .get(&id)
+            .and_then(Option::as_ref)
+            .is_some_and(|facts| !facts.is_corrected && !facts.root_evidence.is_empty())
+    }
+}
+
+/// The pools one dialogue turn's recall stages share: the lexical baseline,
+/// the bounded candidate pool, and the evidence pool. Fetched once and reused
+/// so [`crate::dialogue_recall::RecallPool::load`] never re-reads the same
+/// records for a later stage.
+#[derive(Debug)]
+pub(crate) struct RecallInputs {
+    pub baseline_memories: Vec<AttributedMemory>,
+    pub baseline_evidence: Vec<EvidenceRecord>,
+    pub episodic_pool: Vec<AttributedMemory>,
+    pub evidence_pool: Vec<EvidenceRecord>,
+}
+
+/// Build one turn's recall inputs from a single read of each pool.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recall_inputs(
+    store: &SqliteStore,
+    individual_id: IndividualId,
+    subject: &str,
+    source_id: &str,
+    query: &str,
+    params: &OperativeParams,
+    exclude: &BTreeSet<EvidenceId>,
+    facts: &mut FactCache,
+) -> Result<RecallInputs, RuntimeError> {
+    let relationships = MemoryRepository::retrieve(
+        store,
+        &MemoryQuery::current(individual_id)
+            .in_domain(MutationDomain::Relationship)
+            .about(subject)
+            .limited(params.retrieval.relationship_top_k),
+    )?;
+    // The same bounded pool feeds the ranked baseline and the candidate
+    // pool. A disabled episodic lane needs neither.
+    let raw_episodic = if params.retrieval.episodic_top_k == 0 {
+        Vec::new()
+    } else {
+        fetch_episodic_pool(store, individual_id, subject)?
+    };
+    let ranked: Vec<AttributedMemory> =
+        rank_episodic(raw_episodic.clone(), query, params.retrieval.min_score)
+            .into_iter()
+            .take(params.retrieval.episodic_top_k)
+            .map(|(_, memory)| memory)
+            .collect();
+
+    // Warm every source the baseline and the full pool will ask about in two
+    // batched reads; the per-record checks below are then pure lookups.
+    let source_refs: Vec<Vec<EvidenceId>> = relationships
+        .iter()
+        .chain(ranked.iter())
+        .chain(raw_episodic.iter())
+        .map(|memory| memory.record.evidence_refs.clone())
         .collect();
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(b.1.created_at.cmp(&a.1.created_at))
-            .then(b.1.evidence_id.cmp(&a.1.evidence_id))
-    });
-    Ok(scored
+    facts.warm_sources(store, individual_id, &source_refs)?;
+
+    let mut baseline_memories = Vec::new();
+    for memory in relationships.into_iter().chain(ranked) {
+        if facts.current_sources(individual_id, &memory.record.evidence_refs) {
+            baseline_memories.push(memory);
+        }
+    }
+    let episodic_pool: Vec<AttributedMemory> = raw_episodic
         .into_iter()
-        .take(params.retrieval.evidence_top_k)
-        .map(|(_, r)| r)
-        .collect())
+        .filter(|memory| facts.current_sources(individual_id, &memory.record.evidence_refs))
+        .collect();
+    let mut evidence_pool = if params.retrieval.evidence_top_k == 0 {
+        Vec::new()
+    } else {
+        fetch_evidence_pool(store, individual_id, params.retrieval.evidence_pool)?
+    };
+    facts.retain_uncorrected_rooted(store, &mut evidence_pool)?;
+    let baseline_evidence = rank_evidence(evidence_pool.clone(), source_id, query, params, exclude);
+    Ok(RecallInputs {
+        baseline_memories,
+        baseline_evidence,
+        episodic_pool,
+        evidence_pool,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +568,32 @@ pub fn search_utterance_index(
     exclude: &BTreeSet<EvidenceId>,
     now: kamimusuhi_core::time::UtcTimestamp,
 ) -> Result<Vec<EvidenceRecord>, RuntimeError> {
+    let mut facts = FactCache::new();
+    search_utterance_index_cached(
+        store,
+        individual_id,
+        source_id,
+        query_text,
+        params,
+        exclude,
+        now,
+        &mut facts,
+    )
+}
+
+/// [`search_utterance_index`] sharing the turn's [`FactCache`], so hits that
+/// are already in the evidence pool cost no extra lineage read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_utterance_index_cached(
+    store: &SqliteStore,
+    individual_id: IndividualId,
+    source_id: &str,
+    query_text: &str,
+    params: &kamimusuhi_core::c0::OperativeParams,
+    exclude: &BTreeSet<EvidenceId>,
+    now: kamimusuhi_core::time::UtcTimestamp,
+    facts: &mut FactCache,
+) -> Result<Vec<EvidenceRecord>, RuntimeError> {
     let top_k = params.retrieval.utterance_index_top_k;
     if top_k == 0 || params.retrieval.evidence_top_k == 0 {
         return Ok(Vec::new());
@@ -255,19 +602,13 @@ pub fn search_utterance_index(
     // them so they do not starve the lane.
     let fetch = (top_k * INDEX_FETCH_PER_SLOT).max(INDEX_FETCH_MIN) + exclude.len().min(64);
     let hits = store.utterance_index_search(individual_id, source_id, query_text, fetch)?;
-    let facts = store.facts(
-        &hits
-            .iter()
-            .map(|hit| hit.record.evidence_id)
-            .collect::<Vec<_>>(),
-    )?;
+    let ids: Vec<EvidenceId> = hits.iter().map(|hit| hit.record.evidence_id).collect();
+    facts.ensure(store, &ids)?;
     let mut scored: Vec<(f64, EvidenceRecord)> = hits
         .into_iter()
         .filter(|hit| {
             let record = &hit.record;
-            facts
-                .get(record.evidence_id)
-                .is_some_and(|f| !f.is_corrected && !f.root_evidence.is_empty())
+            facts.is_uncorrected_rooted(record.evidence_id)
                 && matches!(
                     record.kind,
                     EvidenceKind::UserUtterance | EvidenceKind::AgentUtterance

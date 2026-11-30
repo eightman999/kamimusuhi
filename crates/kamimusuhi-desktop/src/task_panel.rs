@@ -158,7 +158,22 @@ impl AgentsPanel {
                     ("active", format!("実行中 ({count_active})")),
                     ("all", format!("すべて ({count_all})")),
                 ] {
-                    ui.selectable_value(&mut self.status_filter, key, label);
+                    let selected = self.status_filter == key;
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).small().color(if selected {
+                                Color32::WHITE
+                            } else {
+                                TEXT
+                            }))
+                            .fill(if selected { BLUE } else { PANEL_RAISED })
+                            .stroke(Stroke::new(1.0, if selected { BLUE } else { BORDER }))
+                            .corner_radius(egui::CornerRadius::same(12)),
+                        )
+                        .clicked()
+                    {
+                        self.status_filter = key;
+                    }
                 }
             });
         });
@@ -206,13 +221,18 @@ impl AgentsPanel {
         ui.horizontal(|ui| {
             let arrow = if self.show_executors { "▾" } else { "▸" };
             if ui
-                .small_button(
-                    RichText::new(format!(
-                        "{arrow} 実行者 ({exec_ok}/{} OK · 実行中 {exec_running})",
-                        exec_list.len()
-                    ))
-                    .small()
-                    .color(MUTED),
+                .add(
+                    egui::Button::new(
+                        RichText::new(format!(
+                            "{arrow} 実行者 ({exec_ok}/{} OK · 実行中 {exec_running})",
+                            exec_list.len()
+                        ))
+                        .small()
+                        .color(TEXT),
+                    )
+                    .fill(PANEL_RAISED)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(egui::CornerRadius::same(6)),
                 )
                 .clicked()
             {
@@ -341,6 +361,7 @@ impl AgentsPanel {
             .corner_radius(egui::CornerRadius::same(12))
             .inner_margin(12.0)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     chip(ui, status_label(status), status_color(status));
                     ui.add(
@@ -529,104 +550,135 @@ fn executor_strip(ui: &mut egui::Ui, executors: &Value) {
         );
         return;
     }
-    let row = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
-    ui.with_layout(row, |ui| {
-        for e in list {
-            let (state, color) = executor_state(e);
-            egui::Frame::new()
-                .fill(PANEL_RAISED)
-                .stroke(Stroke::new(1.0, color.gamma_multiply(0.7)))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_width(220.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("●").color(color));
-                        ui.label(RichText::new(text_or_dash(&e["name"])).strong().color(TEXT));
-                        ui.label(RichText::new(state).small().color(color));
+    let cols = ((ui.available_width() / 245.0).floor() as usize).clamp(1, list.len().clamp(1, 4));
+    for chunk in list.chunks(cols) {
+        ui.columns(cols, |columns| {
+            for (col_ui, e) in columns.iter_mut().zip(chunk.iter()) {
+                let (state, color) = executor_state(e);
+                egui::Frame::new()
+                    .fill(PANEL_RAISED)
+                    .stroke(Stroke::new(1.0, color.gamma_multiply(0.7)))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(8.0)
+                    .show(col_ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("●").color(color));
+                                ui.label(
+                                    RichText::new(text_or_dash(&e["name"])).strong().color(TEXT),
+                                );
+                                ui.label(RichText::new(state).small().color(color));
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} / {} · 実行 {}/{}",
+                                        text_or_dash(&e["adapter"]),
+                                        text_or_dash(&e["protocol"]),
+                                        num_or_dash(&e["running"]),
+                                        num_or_dash(&e["max_concurrent"]),
+                                    ))
+                                    .small()
+                                    .color(MUTED),
+                                )
+                                .truncate(),
+                            );
+                            let models = match &e["models"] {
+                                Value::Array(a) => a.len().to_string(),
+                                Value::Object(o) => o.len().to_string(),
+                                other => num_or_dash(other),
+                            };
+                            // Billing is per model; the executor-wide fallback only
+                            // matters when it is declared.
+                            let billing = match e["default_billing"].as_str() {
+                                None | Some("unknown") => "課金はモデル別".to_owned(),
+                                Some(b) => b.to_owned(),
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "モデル {models} · 既定 {} · {billing}",
+                                        text_or_dash(&e["default_model"]),
+                                    ))
+                                    .small()
+                                    .color(MUTED),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "harness {}",
+                                        text_or_dash(&e["harness_version"])
+                                    ))
+                                    .small()
+                                    .color(MUTED),
+                                )
+                                .truncate(),
+                            );
+                            let sup = &e["supervisor"];
+                            if sup.is_object() {
+                                let st = sup["state"].as_str().unwrap_or(DASH);
+                                let color = match st {
+                                    "running" => GREEN,
+                                    "starting" => AMBER,
+                                    "failed" => RED,
+                                    _ => MUTED,
+                                };
+                                let conns = sup["connections"]
+                                    .as_u64()
+                                    .map(|n| format!(" · 接続 {n}"))
+                                    .unwrap_or_default();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "監督 {} {st}{conns}",
+                                            text_or_dash(&sup["kind"])
+                                        ))
+                                        .small()
+                                        .color(color),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(text_or_dash(&sup["detail"]));
+                            }
+                            if let Some(msg) = e["detail"].as_str().filter(|s| !s.is_empty()) {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(clip(msg, 72)).small().color(MUTED),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(msg);
+                            }
+                            if let Some(msg) = e["catalog_error"].as_str().filter(|s| !s.is_empty())
+                            {
+                                let (text, color) = if needs_login(e) {
+                                    (
+                                        format!(
+                                            "ログインが必要（{} のホストで一度ログイン）",
+                                            text_or_dash(&e["name"])
+                                        ),
+                                        AMBER,
+                                    )
+                                } else if msg == catalog::NO_DISCOVERY {
+                                    ("モデル一覧なし（harness 既定モデル）".to_owned(), MUTED)
+                                } else {
+                                    (format!("モデル一覧: {}", clip(msg, 64)), AMBER)
+                                };
+                                ui.add(
+                                    egui::Label::new(RichText::new(text).small().color(color))
+                                        .truncate(),
+                                )
+                                .on_hover_text(msg);
+                            }
+                        });
                     });
-                    ui.label(
-                        RichText::new(format!(
-                            "{} / {} · 実行 {}/{}",
-                            text_or_dash(&e["adapter"]),
-                            text_or_dash(&e["protocol"]),
-                            num_or_dash(&e["running"]),
-                            num_or_dash(&e["max_concurrent"]),
-                        ))
-                        .small()
-                        .color(MUTED),
-                    );
-                    let models = match &e["models"] {
-                        Value::Array(a) => a.len().to_string(),
-                        Value::Object(o) => o.len().to_string(),
-                        other => num_or_dash(other),
-                    };
-                    // Billing is per model; the executor-wide fallback only
-                    // matters when it is declared.
-                    let billing = match e["default_billing"].as_str() {
-                        None | Some("unknown") => "課金はモデル別".to_owned(),
-                        Some(b) => b.to_owned(),
-                    };
-                    ui.label(
-                        RichText::new(format!(
-                            "モデル {models} · 既定 {} · {billing}",
-                            text_or_dash(&e["default_model"]),
-                        ))
-                        .small()
-                        .color(MUTED),
-                    );
-                    ui.label(
-                        RichText::new(format!("harness {}", text_or_dash(&e["harness_version"])))
-                            .small()
-                            .color(MUTED),
-                    );
-                    let sup = &e["supervisor"];
-                    if sup.is_object() {
-                        let st = sup["state"].as_str().unwrap_or(DASH);
-                        let color = match st {
-                            "running" => GREEN,
-                            "starting" => AMBER,
-                            "failed" => RED,
-                            _ => MUTED,
-                        };
-                        let conns = sup["connections"]
-                            .as_u64()
-                            .map(|n| format!(" · 接続 {n}"))
-                            .unwrap_or_default();
-                        ui.label(
-                            RichText::new(format!(
-                                "監督 {} {st}{conns}",
-                                text_or_dash(&sup["kind"])
-                            ))
-                            .small()
-                            .color(color),
-                        )
-                        .on_hover_text(text_or_dash(&sup["detail"]));
-                    }
-                    if let Some(msg) = e["detail"].as_str().filter(|s| !s.is_empty()) {
-                        ui.label(RichText::new(clip(msg, 90)).small().color(MUTED))
-                            .on_hover_text(msg);
-                    }
-                    if let Some(msg) = e["catalog_error"].as_str().filter(|s| !s.is_empty()) {
-                        let (text, color) = if needs_login(e) {
-                            (
-                                format!(
-                                    "ログインが必要（{} のホストで一度ログイン）。それまで自動選択されません",
-                                    text_or_dash(&e["name"])
-                                ),
-                                AMBER,
-                            )
-                        } else if msg == catalog::NO_DISCOVERY {
-                            ("モデル一覧なし（harness の既定モデルで実行）".to_owned(), MUTED)
-                        } else {
-                            (format!("モデル一覧: {}", clip(msg, 90)), AMBER)
-                        };
-                        ui.label(RichText::new(text).small().color(color))
-                            .on_hover_text(msg);
-                    }
-                });
-        }
-    });
+            }
+        });
+        ui.add_space(6.0);
+    }
 }
 
 /// Returns true when the row was clicked.
@@ -637,10 +689,14 @@ fn task_row(ui: &mut egui::Ui, t: &Value, selected: Option<&str>) -> bool {
     let is_selected = selected == Some(id);
     let d = &t["detail"];
     let inner = egui::Frame::new()
-        .fill(if is_selected { PANEL_RAISED } else { PANEL })
+        .fill(if is_selected {
+            Color32::from_rgb(20, 44, 74)
+        } else {
+            PANEL
+        })
         .stroke(Stroke::new(
-            1.0,
-            if is_selected { Color32::WHITE } else { BORDER },
+            if is_selected { 2.0 } else { 1.0 },
+            if is_selected { BLUE } else { BORDER },
         ))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(8.0)
@@ -693,12 +749,20 @@ fn task_row(ui: &mut egui::Ui, t: &Value, selected: Option<&str>) -> bool {
             });
         });
     ui.add_space(4.0);
-    ui.interact(
+    let resp = ui.interact(
         inner.response.rect,
         egui::Id::new(("agent-task", id)),
         egui::Sense::click(),
-    )
-    .clicked()
+    );
+    if resp.hovered() && !is_selected {
+        ui.painter().rect_stroke(
+            inner.response.rect,
+            8.0,
+            Stroke::new(1.2, Color32::from_rgb(90, 140, 200)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp.clicked()
 }
 
 fn result_block(ui: &mut egui::Ui, id: &str, result: &Value) -> Option<String> {
