@@ -1507,4 +1507,109 @@ mod tests {
             "fact reads must not scale with the number of records"
         );
     }
+
+    #[test]
+    fn facts_are_memoized_per_id_including_absent_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::init(
+            dir.path(),
+            RuntimeOptions::deterministic(77),
+            ResourceImplementation::FakeA,
+        )
+        .unwrap();
+        let present = append_source_evidence(&runtime, "memoise this citation");
+        let absent = EvidenceId::from_u128(0xDEAD_BEEF);
+        let mut facts = c0::FactCache::new();
+
+        c0::reset_recall_test_counters();
+        facts
+            .current_sources_of(runtime.store(), runtime.individual_id(), &[present, absent])
+            .unwrap();
+        assert_eq!(
+            c0::recall_test_counters().fact_batches,
+            1,
+            "present and absent ids resolve in one batched read"
+        );
+
+        // Re-reads, in any order and with overlap, never reach the store —
+        // not even for the id that does not exist.
+        for refs in [vec![present, absent], vec![absent], vec![present]] {
+            facts
+                .current_sources_of(runtime.store(), runtime.individual_id(), &refs)
+                .unwrap();
+        }
+        assert_eq!(c0::recall_test_counters().fact_batches, 1);
+
+        // A genuinely new id costs exactly one more batched read.
+        facts
+            .current_sources_of(
+                runtime.store(),
+                runtime.individual_id(),
+                &[EvidenceId::from_u128(0xDEAD_F00D)],
+            )
+            .unwrap();
+        assert_eq!(c0::recall_test_counters().fact_batches, 2);
+    }
+
+    #[test]
+    fn warmed_currency_matches_per_record_lookup_in_two_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::init(
+            dir.path(),
+            RuntimeOptions::deterministic(77),
+            ResourceImplementation::FakeA,
+        )
+        .unwrap();
+        for index in 0..8 {
+            activate_record(
+                &runtime,
+                MutationDomain::Episodic,
+                MutationOperation::Capture,
+                json!({"text": format!("通勤の記録 {index}"), "marker": index}),
+            );
+        }
+        let memories = MemoryRepository::retrieve(
+            runtime.store(),
+            &MemoryQuery::current(runtime.individual_id())
+                .in_domain(MutationDomain::Episodic)
+                .about(DEDUP_SUBJECT),
+        )
+        .unwrap();
+        assert!(
+            memories.len() >= 8,
+            "the fixture must hold a pool worth batching: {}",
+            memories.len()
+        );
+
+        let source_refs: Vec<Vec<EvidenceId>> = memories
+            .iter()
+            .map(|memory| memory.record.evidence_refs.clone())
+            .collect();
+        let mut facts = c0::FactCache::new();
+        c0::reset_recall_test_counters();
+        facts
+            .warm_sources(runtime.store(), runtime.individual_id(), &source_refs)
+            .unwrap();
+        for memory in &memories {
+            assert_eq!(
+                facts.current_sources(runtime.individual_id(), &memory.record.evidence_refs),
+                crate::self_context::current_sources(
+                    runtime.store(),
+                    runtime.individual_id(),
+                    &memory.record.evidence_refs,
+                )
+                .unwrap(),
+                "record {} keeps its verdict",
+                memory.record.state_record_id,
+            );
+        }
+
+        let batches = c0::recall_test_counters().fact_batches;
+        assert!(
+            batches <= 2,
+            "one lane warms in at most two batched reads, not the {} the per-record path spends: {batches}",
+            memories.len() * 2
+        );
+        assert!(batches < memories.len(), "{batches} vs {}", memories.len());
+    }
 }
