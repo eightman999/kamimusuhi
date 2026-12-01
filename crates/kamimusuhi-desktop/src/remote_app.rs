@@ -14,12 +14,19 @@ use crate::coding_panel::CodingPanel;
 use crate::palette as pal;
 use crate::task_panel::AgentsPanel;
 use crate::ui_helpers::{
-    Toast, fmt_ts_compact, handle_zoom_shortcuts, nav_item, render_markdown, show_toast,
+    Toast, centered_column, filter_chip, fmt_ts_compact, handle_zoom_shortcuts, icon_button,
+    nav_item, render_markdown, section_header, show_toast, small_colored,
 };
 use kamimusuhi_resident::remote::{RemoteCommand, RemoteConfig, RemoteEvent};
 
 /// The individual accepts at most this much per turn (runtime contract).
 const MAX_INPUT_BYTES: usize = kamimusuhi_runtime::dialogue::MAX_INPUT_BYTES;
+
+/// Comfortable reading column for the conversation and its composer.
+const CHAT_COLUMN_W: f32 = 820.0;
+/// Sidebar widths: a comfortable expanded rail and a compact icon rail.
+const SIDEBAR_W: f32 = 228.0;
+const SIDEBAR_RAIL_W: f32 = 58.0;
 
 /// The two faces of the window: conversation with the individual, or
 /// Codex-style project work on the task plane.
@@ -133,6 +140,9 @@ struct RemoteApp {
     entries: Vec<Entry>,
     input: String,
     chat_filter: String,
+    /// The in-chat search field is opt-in (⌘K / `/` / the top-bar 🔍), so it
+    /// never eats vertical space from the conversation.
+    show_chat_search: bool,
     scroll_chat_bottom: bool,
     busy_since: Option<Instant>,
     error: Option<String>,
@@ -159,6 +169,8 @@ struct RemoteApp {
     last_decisions: Vec<(String, Value)>,
     tools: Option<Value>,
     tool_filter: String,
+    /// Selected tool group: `"all"`, `"builtin"`, or an MCP server id.
+    tool_server: String,
     tasks: Vec<Value>,
     task_filter: String,
     task_kind_filter: String,
@@ -209,6 +221,7 @@ impl RemoteApp {
             entries: Vec::new(),
             input: String::new(),
             chat_filter: String::new(),
+            show_chat_search: false,
             scroll_chat_bottom: false,
             busy_since: None,
             error: None,
@@ -216,7 +229,9 @@ impl RemoteApp {
             sent_history: Vec::new(),
             history_cursor: None,
             send_on_enter: false,
-            compact_meta: false,
+            // Replies start quiet: route/tool trivia stays collapsed until
+            // the operator asks for it.
+            compact_meta: true,
             sidebar_compact: false,
             ui_zoom: 1.0,
             show_settings: false,
@@ -233,6 +248,7 @@ impl RemoteApp {
             last_decisions: Vec::new(),
             tools: None,
             tool_filter: String::new(),
+            tool_server: "all".to_owned(),
             tasks: Vec::new(),
             task_filter: String::new(),
             task_kind_filter: "all".to_owned(),
@@ -545,135 +561,141 @@ impl RemoteApp {
 
     // ── chrome ──────────────────────────────────────────────────────────
 
+    /// The current surface's name, shown at the left of the top bar.
+    fn view_title(&self) -> &'static str {
+        if self.mode == Mode::Coding {
+            return "Coding";
+        }
+        match self.view {
+            View::Chat => "対話",
+            View::Tasks => "タスク",
+            View::Agents => "エージェント",
+            View::Approvals => "承認",
+            View::Memory => "記憶・自己",
+            View::Status => "状態",
+            View::Tools => "ツール",
+        }
+    }
+
+    /// The live node the window is talking to, never a hard-coded host name.
+    fn node_label(&self) -> String {
+        self.status
+            .as_ref()
+            .and_then(|s| s["node"]["node"].as_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "常駐ノード".to_owned())
+    }
+
+    /// The sidebar's live dot: connection first, then busy / failed state.
+    fn status_dot_color(&self) -> Color32 {
+        match (&self.url, self.busy_since) {
+            (None, _) => pal::muted(),
+            (Some(_), Some(_)) => pal::amber(),
+            (Some(_), None) => match self.status.as_ref() {
+                Some(s) if s["node_state"]["status"] == "failed" => pal::red(),
+                _ => pal::green(),
+            },
+        }
+    }
+
+    /// Subject picker: one compact pill instead of a permanent toolbar row.
+    fn subject_picker(&mut self, ui: &mut egui::Ui, next_subject: &mut Option<String>) {
+        if let Some((badge, color)) = channel_badge(&self.subject) {
+            chip(ui, badge, color);
+        }
+        let selected_label = if self.subject == "*" {
+            "* (すべて)".to_owned()
+        } else {
+            self.subject.clone()
+        };
+        egui::ComboBox::from_id_salt("subject-select")
+            .width(150.0)
+            .selected_text(RichText::new(selected_label).small().color(pal::text()))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.subject == "*", "* (全subject横断)")
+                    .clicked()
+                {
+                    *next_subject = Some("*".to_owned());
+                }
+                let mut choices: Vec<String> = self.subjects.clone();
+                if self.subject != "*" && !choices.contains(&self.subject) {
+                    choices.insert(0, self.subject.clone());
+                }
+                for s in choices {
+                    let label = match channel_badge(&s) {
+                        Some((ch, _)) => format!("[{ch}] {s}"),
+                        None => s.clone(),
+                    };
+                    if ui.selectable_label(self.subject == s, label).clicked() {
+                        *next_subject = Some(s);
+                    }
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(false, "任意の subject を入力… (⚙)")
+                    .clicked()
+                {
+                    self.show_settings = true;
+                }
+            });
+    }
+
+    /// A single 44px toolbar: identity on the left, actionable alerts and
+    /// window controls on the right. Nothing permanent that is not needed.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut next_subject: Option<String> = None;
         let mut do_reconnect = false;
         ui.horizontal(|ui| {
-            if ui
-                .small_button(if self.sidebar_compact { "▶" } else { "☰" })
-                .on_hover_text("サイドバーを切り替え (⌘B)")
-                .clicked()
-            {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if icon_button(ui, "☰", "サイドバーを切り替え (⌘B)") {
                 self.sidebar_compact = !self.sidebar_compact;
             }
-            ui.label(RichText::new("澪").strong().size(18.0).color(pal::text()));
-            if let Some(s) = &self.status {
-                let node = s["node"]["node"].as_str().unwrap_or("?");
-                let role = s["node"]["role"].as_str().unwrap_or("");
-                let primary = s["routing"]["active_primary"].as_str().unwrap_or("なし");
-                let cog_state = s["cognition"]["state"].as_str().unwrap_or("disabled");
-                let day_usd = s["routing"]["cost_guard"]["daily_usd"]
-                    .as_f64()
-                    .map(|v| format!(" · 今日 ${v:.3}"))
-                    .unwrap_or_default();
-                let color = if primary == "なし" { pal::amber() } else { pal::green() };
-                let hover = format!("ノード: {node} ({role})\n経路: {primary}\n思考: {cog_state}{day_usd}\nクリックで状態画面へ");
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(format!("{node} · {primary}")).small().color(color))
-                            .fill(pal::panel_raised())
-                            .stroke(Stroke::new(1.0, pal::border()))
-                            .corner_radius(egui::CornerRadius::same(4)),
-                    )
-                    .on_hover_text(hover)
-                    .clicked()
-                {
-                    self.mode = Mode::Dialogue;
-                    self.view = View::Status;
-                }
-            } else {
-                ui.label(RichText::new("接続中…").small().color(pal::muted()));
-            }
-            ui.separator();
+            ui.label(
+                RichText::new(self.view_title())
+                    .size(14.5)
+                    .strong()
+                    .color(pal::text()),
+            );
             if self.mode == Mode::Coding {
-                chip(ui, "</> Coding", pal::blue());
-                ui.label(
-                    RichText::new("プロジェクトで外部エージェントと作業")
-                        .small()
-                        .color(pal::muted()),
-                );
-            } else {
-            ui.label(RichText::new("subject").small().color(pal::muted()));
-            if let Some((badge, color)) = channel_badge(&self.subject) {
-                chip(ui, badge, color);
+                chip(ui, "</>", pal::blue());
             }
-            let selected_label = if self.subject == "*" {
-                "* (すべて)".to_owned()
-            } else {
-                self.subject.clone()
-            };
-            egui::ComboBox::from_id_salt("subject-select")
-                .width(168.0)
-                .selected_text(selected_label)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(self.subject == "*", "* (全subject横断)")
-                        .clicked()
-                    {
-                        next_subject = Some("*".to_owned());
+            if self.mode == Mode::Dialogue && self.view == View::Chat {
+                ui.separator();
+                self.subject_picker(ui, &mut next_subject);
+                let searching = self.show_chat_search || !self.chat_filter.is_empty();
+                if icon_button(ui, "🔍", "会話を検索 (⌘K / /)") {
+                    if searching {
+                        self.show_chat_search = false;
+                        self.chat_filter.clear();
+                    } else {
+                        self.show_chat_search = true;
+                        self.focus_search = true;
                     }
-                    let mut choices: Vec<String> = self.subjects.clone();
-                    if self.subject != "*" && !choices.contains(&self.subject) {
-                        choices.insert(0, self.subject.clone());
-                    }
-                    for s in choices {
-                        let label = match channel_badge(&s) {
-                            Some((ch, _)) => format!("[{ch}] {s}"),
-                            None => s.clone(),
-                        };
-                        if ui.selectable_label(self.subject == s, label).clicked() {
-                            next_subject = Some(s);
-                        }
-                    }
-                    ui.separator();
-                    if ui.selectable_label(false, "任意の subject を入力… (⚙)").clicked() {
-                        self.show_settings = true;
-                    }
-                });
+                }
+                if searching && !self.chat_filter.is_empty() {
+                    chip(ui, "検索中", pal::blue());
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("⚙")
-                    .on_hover_text("設定・ショートカット (⌘, / ?)")
-                    .clicked()
-                {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if icon_button(ui, "⚙", "設定・ショートカット (⌘, / ?)") {
                     self.show_settings = !self.show_settings;
                 }
-                if self.url.is_none()
-                    && ui
-                        .small_button("↻ 再接続")
-                        .on_hover_text("常駐個体へ再接続します (⌘R)")
-                        .clicked()
-                {
-                    do_reconnect = true;
-                }
+                theme_toggle(ui);
                 let (label, color) = match (&self.url, self.busy_since) {
-                    (None, _) => ("○ 未接続".to_owned(), pal::muted()),
+                    (None, _) => ("未接続".to_owned(), pal::muted()),
                     (Some(_), Some(t)) if self.mode == Mode::Dialogue => {
                         (format!("考え中 {}s", t.elapsed().as_secs()), pal::amber())
                     }
-                    (Some(_), Some(_)) => ("● オンライン".to_owned(), pal::green()),
-                    (Some(_), None) => ("● オンライン".to_owned(), pal::green()),
+                    (Some(_), _) => ("オンライン".to_owned(), pal::green()),
                 };
-                ui.label(RichText::new(label).small().strong().color(color));
-                let pending = self.pending().len();
-                if pending > 0
-                    && ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!("✋ 承認待ち {pending}"))
-                                    .small()
-                                    .strong()
-                                    .color(pal::on_bright()),
-                            )
-                            .fill(pal::amber()),
-                        )
-                        .clicked()
-                {
-                    self.mode = Mode::Dialogue;
-                    self.view = View::Approvals;
-                }
+                status_pill(ui, &label, color).on_hover_text(match &self.url {
+                    Some(url) => format!("接続中: {url}\nノード: {}", self.node_label()),
+                    None => "常駐個体に接続していません（⌘R で再接続）".to_owned(),
+                });
                 let need_dec = self.tasks.iter().filter(|t| needs_decision(t)).count();
                 if need_dec > 0
                     && ui
@@ -684,13 +706,39 @@ impl RemoteApp {
                                     .strong()
                                     .color(pal::amber()),
                             )
-                            .stroke(Stroke::new(1.0, pal::amber())),
+                            .fill(pal::warn_soft())
+                            .stroke(Stroke::new(1.0, pal::amber().gamma_multiply(0.6)))
+                            .corner_radius(egui::CornerRadius::same(9)),
                         )
+                        .on_hover_text("あなたの判断を待つタスクを開く")
                         .clicked()
                 {
                     self.mode = Mode::Dialogue;
                     self.view = View::Tasks;
                     self.task_status_filter = TaskStatusFilter::Attention;
+                }
+                let pending = self.pending().len();
+                if pending > 0
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("✋ 承認待ち {pending}"))
+                                    .small()
+                                    .strong()
+                                    .color(pal::on_bright()),
+                            )
+                            .fill(pal::amber())
+                            .corner_radius(egui::CornerRadius::same(9)),
+                        )
+                        .on_hover_text("承認待ちの操作を開く")
+                        .clicked()
+                {
+                    self.mode = Mode::Dialogue;
+                    self.view = View::Approvals;
+                }
+                if self.url.is_none() && icon_button(ui, "↻", "常駐個体へ再接続します (⌘R)")
+                {
+                    do_reconnect = true;
                 }
             });
         });
@@ -703,11 +751,12 @@ impl RemoteApp {
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
-        // The footer is laid out first so a scrolling body never covers it.
+        // Footer and the single health pill are reserved first so a scrolling
+        // body never covers them.
         egui::TopBottomPanel::bottom("remote-nav-footer")
             .frame(
                 egui::Frame::new()
-                    .fill(pal::bg())
+                    .fill(pal::sidebar())
                     .inner_margin(egui::Margin {
                         left: 0,
                         right: 0,
@@ -717,28 +766,20 @@ impl RemoteApp {
             )
             .show_separator_line(false)
             .show_inside(ui, |ui| self.nav_footer(ui));
-        ui.add_space(4.0);
-        if self.sidebar_compact {
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("澪").strong().size(18.0).color(pal::text()));
-            });
-            ui.add_space(6.0);
-        } else {
-            ui.label(
-                RichText::new("KAMIMUSUHI")
-                    .small()
-                    .strong()
-                    .color(pal::text()),
-            );
-            ui.label(
-                RichText::new("Pi / llm_master 常駐")
-                    .small()
-                    .color(pal::muted()),
-            );
-            ui.add_space(8.0);
-        }
+        egui::TopBottomPanel::bottom("remote-nav-health")
+            .frame(
+                egui::Frame::new()
+                    .fill(pal::sidebar())
+                    .inner_margin(egui::Margin::symmetric(0, 4)),
+            )
+            .show_separator_line(false)
+            .show_inside(ui, |ui| self.health_pill(ui));
+
+        ui.add_space(2.0);
+        self.sidebar_header(ui);
+        ui.add_space(12.0);
         self.mode_switch(ui);
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         match self.mode {
             Mode::Dialogue => self.nav_dialogue(ui),
             Mode::Coding => {
@@ -756,13 +797,43 @@ impl RemoteApp {
         }
     }
 
-    /// 対話 / Coding segmented switch at the top of the sidebar.
+    /// 澪, a live dot and the node actually connected — no fixed host name.
+    fn sidebar_header(&mut self, ui: &mut egui::Ui) {
+        let node = self.node_label();
+        let dot = self.status_dot_color();
+        let connection = if self.url.is_some() {
+            format!("{node} に接続中")
+        } else {
+            "未接続（⌘R で再接続）".to_owned()
+        };
+        let draw_dot = |ui: &mut egui::Ui| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+            ui.painter().circle_filled(rect.center(), 3.5, dot);
+            resp.on_hover_text(&connection);
+        };
+        if self.sidebar_compact {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("澪").strong().size(19.0).color(pal::text()));
+                draw_dot(ui);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("澪").strong().size(19.0).color(pal::text()));
+                draw_dot(ui);
+            });
+            ui.add(egui::Label::new(RichText::new(&node).small().color(pal::muted())).truncate())
+                .on_hover_text(&connection);
+        }
+    }
+
+    /// 対話 / Coding segmented switch at the top of the sidebar. Segments are
+    /// 32px tall so the whole control is an easy pointer target.
     fn mode_switch(&mut self, ui: &mut egui::Ui) {
         let open_changes = CodingPanel::open_changes(self.agents.panel());
         let coding_label = if open_changes > 0 {
-            format!("</> Coding ±{open_changes}")
+            format!("</> ±{open_changes}")
         } else {
-            "</> Coding".to_owned()
+            "</>".to_owned()
         };
         let coding_hint = if open_changes > 0 {
             format!("プロジェクトで外部エージェントと作業 (⌘8) — 未反映の変更 {open_changes} 件")
@@ -779,7 +850,7 @@ impl RemoteApp {
                     pal::muted()
                 }))
                 .fill(if selected {
-                    pal::selected()
+                    pal::panel()
                 } else {
                     Color32::TRANSPARENT
                 })
@@ -788,12 +859,12 @@ impl RemoteApp {
                 } else {
                     Stroke::NONE
                 })
+                .corner_radius(egui::CornerRadius::same(8))
                 .wrap_mode(egui::TextWrapMode::Extend);
-            // Two segments share a narrow sidebar: keep the label on one line.
             let clicked = ui
                 .scope(|ui| {
-                    ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
-                    ui.add_sized([ui.available_width(), 26.0], button)
+                    ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
+                    ui.add_sized([ui.available_width(), 32.0], button)
                         .on_hover_text(hint)
                         .clicked()
                 })
@@ -804,15 +875,16 @@ impl RemoteApp {
         };
         if self.sidebar_compact {
             segment(ui, Mode::Dialogue, "▣", "澪と対話 (⌘1)");
+            ui.add_space(4.0);
             segment(ui, Mode::Coding, "</>", &coding_hint);
         } else {
             egui::Frame::new()
-                .fill(pal::panel())
+                .fill(pal::panel_raised())
                 .stroke(Stroke::new(1.0, pal::border()))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(3.0)
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(2.0)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     ui.columns(2, |cols| {
                         segment(&mut cols[0], Mode::Dialogue, "▣ 対話", "澪と対話 (⌘1)");
                         segment(&mut cols[1], Mode::Coding, &coding_label, &coding_hint);
@@ -833,135 +905,179 @@ impl RemoteApp {
             .filter(|t| t["status"] == "in_progress")
             .count();
         let running_agents = self.agents.running();
-        let items = [
-            ("▣", "対話", None, "⌘1", View::Chat),
-            (
-                "☰",
-                "タスク",
-                (running_tasks > 0).then(|| (running_tasks.to_string(), pal::blue())),
-                "⌘2",
-                View::Tasks,
-            ),
-            (
-                "⇄",
-                "外部エージェント",
-                (running_agents > 0).then(|| (running_agents.to_string(), pal::blue())),
-                "⌘3",
-                View::Agents,
-            ),
-            (
-                "✋",
-                "承認",
-                (pending > 0).then(|| (pending.to_string(), pal::amber())),
-                "⌘4",
-                View::Approvals,
-            ),
-            (
-                "◈",
-                "記憶・自己",
-                (proposals > 0).then(|| (proposals.to_string(), pal::amber())),
-                "⌘5",
-                View::Memory,
-            ),
-            ("◌", "状態", None, "⌘6", View::Status),
-            ("⚒", "ツール", None, "⌘7", View::Tools),
+
+        let workspace = [
+            NavSpec {
+                icon: "▣",
+                label: "対話",
+                badge: None,
+                shortcut: "⌘1",
+                view: View::Chat,
+            },
+            NavSpec {
+                icon: "☰",
+                label: "タスク",
+                badge: (running_tasks > 0).then(|| (running_tasks.to_string(), pal::blue())),
+                shortcut: "⌘2",
+                view: View::Tasks,
+            },
+            NavSpec {
+                icon: "✋",
+                label: "承認",
+                badge: (pending > 0).then(|| (pending.to_string(), pal::amber())),
+                shortcut: "⌘4",
+                view: View::Approvals,
+            },
         ];
-        for (icon, label, badge, key_hint, view) in items {
+        let operations = [
+            NavSpec {
+                icon: "⇄",
+                label: "エージェント",
+                badge: (running_agents > 0).then(|| (running_agents.to_string(), pal::blue())),
+                shortcut: "⌘3",
+                view: View::Agents,
+            },
+            NavSpec {
+                icon: "◈",
+                label: "記憶・自己",
+                badge: (proposals > 0).then(|| (proposals.to_string(), pal::amber())),
+                shortcut: "⌘5",
+                view: View::Memory,
+            },
+            NavSpec {
+                icon: "⚒",
+                label: "ツール",
+                badge: None,
+                shortcut: "⌘7",
+                view: View::Tools,
+            },
+            NavSpec {
+                icon: "◌",
+                label: "状態",
+                badge: None,
+                shortcut: "⌘6",
+                view: View::Status,
+            },
+        ];
+
+        self.nav_group(ui, "ワークスペース", &workspace);
+        self.nav_group(ui, "運用・観察", &operations);
+    }
+
+    fn nav_group(&mut self, ui: &mut egui::Ui, title: &str, items: &[NavSpec]) {
+        if !self.sidebar_compact {
+            section_header(ui, title);
+        }
+        for item in items {
             if nav_item(
                 ui,
-                icon,
-                label,
-                badge,
-                key_hint,
-                self.view == view,
+                item.icon,
+                item.label,
+                item.badge.clone(),
+                item.shortcut,
+                self.view == item.view,
                 self.sidebar_compact,
             ) {
-                self.view = view;
-                if view == View::Chat {
+                self.view = item.view;
+                if item.view == View::Chat {
                     self.focus_chat_input = true;
-                }
-            }
-        }
-        if !self.sidebar_compact {
-            ui.add_space(10.0);
-            ui.separator();
-            if let Some(s) = &self.status {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("インフラ状態")
-                        .small()
-                        .strong()
-                        .color(pal::muted()),
-                );
-                ui.add_space(4.0);
-                health_line(ui, "Pi", true);
-                for (id, peer) in s["peers"].as_object().into_iter().flatten() {
-                    health_line(ui, id, peer["healthy"].as_bool().unwrap_or(false));
-                }
-                health_line(
-                    ui,
-                    "NAS",
-                    s["nas"]["probe"]["healthy"].as_bool().unwrap_or(false),
-                );
-                health_line(
-                    ui,
-                    "HAI",
-                    s["routing"]["tiers"]["hai"]["healthy"]
-                        .as_bool()
-                        .unwrap_or(false),
-                );
-                let mcp_ok = s["mcp"]
-                    .as_array()
-                    .is_some_and(|m| m.iter().all(|x| x["state"] == "running"));
-                health_line(ui, "MCP", mcp_ok);
-                if let Some(cog) = s.get("cognition").filter(|c| !c.is_null())
-                    && cog["state"].as_str() != Some("disabled")
-                {
-                    health_line(ui, "思考", cog["state"].as_str() != Some("failed"));
                 }
             }
         }
     }
 
-    fn nav_footer(&mut self, ui: &mut egui::Ui) {
-        if !self.sidebar_compact {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(self.url.clone().unwrap_or_default())
-                        .small()
-                        .color(pal::muted()),
-                )
-                .truncate(),
-            );
-            if let Some(t) = self.status_at {
-                ui.label(
-                    RichText::new(format!("{}秒前に取得", t.elapsed().as_secs()))
-                        .small()
-                        .color(pal::muted()),
-                );
+    /// One compact health summary instead of a permanent six-line dump.
+    /// Hovering explains the parts; clicking jumps to the status view.
+    fn health_pill(&mut self, ui: &mut egui::Ui) {
+        let (summary, connected) = match self.status.as_ref() {
+            Some(status) => (health_summary(status), true),
+            None => (
+                HealthSummary {
+                    text: if self.url.is_some() {
+                        "状態を取得中…".to_owned()
+                    } else {
+                        "未接続".to_owned()
+                    },
+                    color: pal::muted(),
+                    ok: false,
+                    detail: "常駐個体の状態をまだ取得していません。\n→ クリックで状態画面へ"
+                        .to_owned(),
+                },
+                false,
+            ),
+        };
+        let marker = if summary.ok { "●" } else { "⚠" };
+        let text = if !connected {
+            if self.sidebar_compact {
+                "○".to_owned()
+            } else {
+                summary.text.clone()
             }
+        } else if self.sidebar_compact {
+            marker.to_owned()
+        } else {
+            format!("{marker} {}", summary.text)
+        };
+        let button = egui::Button::new(RichText::new(text).small().strong().color(summary.color))
+            .fill(pal::panel())
+            .stroke(Stroke::new(
+                1.0,
+                summary
+                    .color
+                    .gamma_multiply(if summary.ok { 0.35 } else { 0.8 }),
+            ))
+            .corner_radius(egui::CornerRadius::same(9));
+        let height = if self.sidebar_compact { 26.0 } else { 30.0 };
+        if ui
+            .add_sized([ui.available_width(), height], button)
+            .on_hover_text(&summary.detail)
+            .clicked()
+        {
+            self.mode = Mode::Dialogue;
+            self.view = View::Status;
         }
-        let btn_label = if self.sidebar_compact {
-            "↻"
-        } else if self.url.is_none() {
+    }
+
+    fn nav_footer(&mut self, ui: &mut egui::Ui) {
+        let label = if self.url.is_none() {
             "↻ 再接続 (⌘R)"
         } else {
             "↻ 更新 (⌘R)"
         };
-        let resp = if self.sidebar_compact {
-            ui.button("↻")
-        } else {
-            ui.add_sized([ui.available_width(), 28.0], egui::Button::new(btn_label))
+        let button = egui::Button::new(
+            RichText::new(if self.sidebar_compact { "↻" } else { label })
+                .small()
+                .color(pal::button_text()),
+        )
+        .fill(pal::panel())
+        .stroke(Stroke::new(1.0, pal::border()))
+        .corner_radius(egui::CornerRadius::same(8));
+        let resp = ui.add_sized(
+            [
+                ui.available_width(),
+                if self.sidebar_compact { 26.0 } else { 28.0 },
+            ],
+            button,
+        );
+        let hover = match &self.url {
+            Some(url) => format!("{url}\n更新（未接続時は再接続） (⌘R)"),
+            None => "更新（未接続時は再接続） (⌘R)".to_owned(),
         };
-        if resp
-            .on_hover_text("更新（未接続時は再接続） (⌘R)")
-            .clicked()
-        {
+        if resp.on_hover_text(hover).clicked() {
             if self.url.is_none() {
                 self.reconnect(self.configured_url.clone());
             } else {
                 let _ = self.commands.send(RemoteCommand::Refresh);
             }
+        }
+        if !self.sidebar_compact
+            && let Some(t) = self.status_at
+        {
+            ui.label(
+                RichText::new(format!("{}秒前に取得", t.elapsed().as_secs()))
+                    .small()
+                    .color(pal::muted()),
+            );
         }
     }
 
@@ -1108,61 +1224,80 @@ impl RemoteApp {
     // ── views ───────────────────────────────────────────────────────────
 
     fn chat(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            let search_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.chat_filter)
-                    .hint_text("🔍 会話を検索… (⌘K / /)")
-                    .desired_width(240.0),
-            );
-            if std::mem::take(&mut self.focus_search) {
-                search_resp.request_focus();
-            }
-            if !self.chat_filter.is_empty() && ui.small_button("✕").clicked() {
-                self.chat_filter.clear();
-            }
-            let needle = self.chat_filter.trim().to_lowercase();
-            let turn_count = self
-                .entries
-                .iter()
-                .filter(|e| matches!(e, Entry::User { .. }))
-                .count();
-            if needle.is_empty() {
-                ui.label(
-                    RichText::new(format!("{turn_count} ターン"))
-                        .small()
-                        .color(pal::muted()),
-                );
-            } else {
-                let matched = self
-                    .entries
-                    .iter()
-                    .filter(|e| entry_matches(e, &needle))
-                    .count();
-                ui.label(
-                    RichText::new(format!("一致 {matched} 件"))
-                        .small()
-                        .color(pal::blue()),
-                );
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("⬇ 最新へ").clicked() {
-                    self.scroll_chat_bottom = true;
-                }
-                let meta_label = if self.compact_meta {
-                    "メタ: 簡潔"
-                } else {
-                    "メタ: 詳細"
-                };
-                if ui
-                    .small_button(meta_label)
-                    .on_hover_text("返答の経路・コスト・ツール表示を切り替え")
-                    .clicked()
-                {
-                    self.compact_meta = !self.compact_meta;
-                }
+        let focus_search = std::mem::take(&mut self.focus_search);
+        if focus_search {
+            self.show_chat_search = true;
+        }
+
+        // Search is opt-in: ⌘K, `/`, or the top-bar 🔍 open this row; Esc
+        // closes it and clears the filter. Otherwise chat keeps its height.
+        if self.show_chat_search || !self.chat_filter.is_empty() {
+            centered_column(ui, CHAT_COLUMN_W, |ui| {
+                egui::Frame::new()
+                    .fill(pal::panel())
+                    .stroke(Stroke::new(1.0, pal::border()))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let field_w = (ui.available_width() - 250.0).max(140.0);
+                            let search_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.chat_filter)
+                                    .hint_text("🔍 会話を検索…  (Esc で閉じる)")
+                                    .desired_width(field_w)
+                                    .frame(false),
+                            );
+                            if focus_search {
+                                search_resp.request_focus();
+                            }
+                            let needle = self.chat_filter.trim().to_lowercase();
+                            let turn_count = self
+                                .entries
+                                .iter()
+                                .filter(|e| matches!(e, Entry::User { .. }))
+                                .count();
+                            if needle.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("{turn_count} ターン"))
+                                        .small()
+                                        .color(pal::muted()),
+                                );
+                            } else {
+                                let matched = self
+                                    .entries
+                                    .iter()
+                                    .filter(|e| entry_matches(e, &needle))
+                                    .count();
+                                ui.label(
+                                    RichText::new(format!("一致 {matched} 件"))
+                                        .small()
+                                        .color(pal::blue()),
+                                );
+                            }
+                            let meta_label = if self.compact_meta {
+                                "メタ: 簡潔"
+                            } else {
+                                "メタ: 詳細"
+                            };
+                            if ui
+                                .small_button(RichText::new(meta_label).small().color(pal::muted()))
+                                .on_hover_text("返答の経路・コスト・ツール表示を切り替え")
+                                .clicked()
+                            {
+                                self.compact_meta = !self.compact_meta;
+                            }
+                            if icon_button(ui, "⬇", "最新のメッセージへ") {
+                                self.scroll_chat_bottom = true;
+                            }
+                            if icon_button(ui, "✕", "検索を閉じる (Esc)") {
+                                self.show_chat_search = false;
+                                self.chat_filter.clear();
+                            }
+                        });
+                    });
             });
-        });
-        ui.add_space(4.0);
+            ui.add_space(8.0);
+        }
 
         // Allocate the composer at the bottom first so multiline input and
         // dismissible error banners never clip the scroll viewport.
@@ -1173,17 +1308,18 @@ impl RemoteApp {
             .frame(egui::Frame::new().fill(pal::bg()).inner_margin(egui::Margin {
                 left: 0,
                 right: 0,
-                top: 8,
+                top: 10,
                 bottom: 0,
             }))
             .show_inside(ui, |ui| {
+                centered_column(ui, CHAT_COLUMN_W, |ui| {
                 if let Some(error) = self.error.clone() {
                     let mut clear_err = false;
                     egui::Frame::new()
                         .fill(pal::danger())
                         .stroke(Stroke::new(1.0, pal::danger_stroke()))
-                        .corner_radius(egui::CornerRadius::same(6))
-                        .inner_margin(8.0)
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(&error).color(pal::danger_text()));
@@ -1220,31 +1356,41 @@ impl RemoteApp {
                     ui.add_space(6.0);
                 }
 
-                egui::Frame::new()
-                    .fill(pal::panel_raised())
-                    .stroke(Stroke::new(1.0, pal::border()))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        let wildcard = matches!(self.subject.as_str(), "*" | "all");
-                        let can_send = self.busy_since.is_none()
-                            && self.url.is_some()
-                            && !wildcard
-                            && !self.input.trim().is_empty();
-                        let hint = if wildcard {
-                            "全 subject 横断表示中 — 送信するには上のプルダウンから具体的な subject を選択してください"
-                        } else if self.url.is_none() {
-                            "未接続（下書きのみ可能 — 右上の「↻ 再接続」または ⌘R で接続）"
-                        } else if self.busy_since.is_some() {
-                            "応答待ち中… 次のメッセージを下書きできます"
-                        } else if self.send_on_enter {
-                            "メッセージを入力…  (Enter で送信 / Shift+Enter で改行)"
-                        } else {
-                            "メッセージを入力…  (⌘/Ctrl + Enter で送信 / ↑↓ で履歴)"
-                        };
+                let wildcard = matches!(self.subject.as_str(), "*" | "all");
+                let can_send = self.busy_since.is_none()
+                    && self.url.is_some()
+                    && !wildcard
+                    && !self.input.trim().is_empty();
+                let hint = if wildcard {
+                    "全 subject 横断表示中 — 送信するには上のプルダウンから具体的な subject を選択してください"
+                } else if self.url.is_none() {
+                    "未接続（下書きのみ可能 — 右上の「↻」または ⌘R で接続）"
+                } else if self.busy_since.is_some() {
+                    "応答待ち中… 次のメッセージを下書きできます"
+                } else if self.send_on_enter {
+                    "メッセージを入力…  (Enter で送信 / Shift+Enter で改行)"
+                } else {
+                    "メッセージを入力…  (⌘/Ctrl + Enter で送信 / ↑↓ で履歴)"
+                };
 
-                        let input_id = ui.make_persistent_id("remote-chat-input");
-                        let input_focused = ctx.memory(|m| m.focused() == Some(input_id));
+                let input_id = ui.make_persistent_id("remote-chat-input");
+                let input_focused = ctx.memory(|m| m.focused() == Some(input_id));
+                // One rounded card is the composer's frame; the text edit
+                // itself stays frameless so there are no nested box strokes.
+                egui::Frame::new()
+                    .fill(pal::panel())
+                    .stroke(Stroke::new(
+                        1.0,
+                        if input_focused {
+                            pal::blue().gamma_multiply(0.7)
+                        } else {
+                            pal::border()
+                        },
+                    ))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         let mut history_step: isize = 0;
                         if input_focused {
                             ctx.input_mut(|i| {
@@ -1306,51 +1452,95 @@ impl RemoteApp {
                         let edit = egui::TextEdit::multiline(&mut self.input)
                             .id(input_id)
                             .hint_text(hint)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY);
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .frame(false);
                         let response = ui.add(edit);
                         if std::mem::take(&mut self.focus_chat_input) {
                             response.request_focus();
                         }
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             let bytes = self.input.trim().len();
                             let over = bytes > MAX_INPUT_BYTES;
                             let mode_label = if self.send_on_enter {
-                                "Enter: 送信 / Shift+Enter: 改行"
+                                "Enter: 送信"
                             } else {
-                                "⌘+Enter: 送信 / Enter: 改行"
+                                "⌘+Enter: 送信"
                             };
                             if ui
-                                .small_button(RichText::new(mode_label).small().color(pal::muted()))
-                                .on_hover_text("クリックで送信キーを切り替え")
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(mode_label).small().color(pal::muted()),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(if self.send_on_enter {
+                                    "クリックで ⌘+Enter 送信に切り替え（Shift+Enter は改行）"
+                                } else {
+                                    "クリックで Enter 送信に切り替え（Enter は改行）"
+                                })
                                 .clicked()
                             {
                                 self.send_on_enter = !self.send_on_enter;
                             }
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(format!("{bytes} / {MAX_INPUT_BYTES} B"))
-                                    .small()
-                                    .color(if over { pal::red() } else { pal::muted() }),
-                            );
+                            let meta_label = if self.compact_meta {
+                                "メタ: 簡潔"
+                            } else {
+                                "メタ: 詳細"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(meta_label).small().color(pal::muted()),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("返答の経路・コスト・ツール表示を切り替え")
+                                .clicked()
+                            {
+                                self.compact_meta = !self.compact_meta;
+                            }
+                            // Quiet byte count: only when the limit matters.
+                            if over || bytes * 2 > MAX_INPUT_BYTES {
+                                ui.label(
+                                    RichText::new(format!("{bytes} / {MAX_INPUT_BYTES} B"))
+                                        .small()
+                                        .color(if over { pal::red() } else { pal::muted() }),
+                                );
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    let send = egui::Button::new(
+                                        RichText::new("送信 ↵").strong().color(pal::on_accent()),
+                                    )
+                                    .fill(pal::blue())
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .min_size(egui::vec2(92.0, 32.0));
                                     if ui
-                                        .add_enabled(
-                                            can_send && !over,
-                                            egui::Button::new(
-                                                RichText::new("送信  ➤")
-                                                    .strong()
-                                                    .color(pal::on_accent()),
-                                            )
-                                            .fill(pal::blue()),
-                                        )
+                                        .add_enabled(can_send && !over, send)
+                                        .on_hover_text(if self.send_on_enter {
+                                            "送信 (Enter)"
+                                        } else {
+                                            "送信 (⌘/Ctrl + Enter)"
+                                        })
                                         .clicked()
                                     {
                                         do_send = true;
                                     }
-                                    if !self.input.is_empty() && ui.button("クリア").clicked() {
+                                    if !self.input.is_empty()
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("クリア")
+                                                        .small()
+                                                        .color(pal::muted()),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
                                         self.input.clear();
                                         self.history_cursor = None;
                                     }
@@ -1358,6 +1548,7 @@ impl RemoteApp {
                             );
                         });
                     });
+                });
             });
 
         if do_reconnect {
@@ -1384,18 +1575,19 @@ impl RemoteApp {
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                centered_column(ui, CHAT_COLUMN_W, |ui| {
                 if self.entries.is_empty() {
                     ui.add_space(56.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("澪と話す").size(22.0).color(pal::text()));
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.label(
-                            RichText::new("Pi の常駐個体が記憶と連続性を持って応答します。必要に応じて参照データや MCP ツールを使います。")
+                            RichText::new("常駐する個体が記憶と連続性を持って応答します。必要に応じて参照データや MCP ツールを使います。")
                                 .color(pal::muted()),
                         );
-                        ui.add_space(16.0);
+                        ui.add_space(18.0);
                         ui.label(RichText::new("よく使う質問を挿入:").small().color(pal::muted()));
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
                             for prompt in [
                                 "今日の状態を教えて",
@@ -1405,9 +1597,9 @@ impl RemoteApp {
                                 if ui
                                     .add(
                                         egui::Button::new(RichText::new(prompt).small().color(pal::text()))
-                                            .fill(pal::panel_raised())
+                                            .fill(pal::panel())
                                             .stroke(Stroke::new(1.0, pal::border()))
-                                            .corner_radius(egui::CornerRadius::same(6)),
+                                            .corner_radius(egui::CornerRadius::same(10)),
                                     )
                                     .on_hover_text("入力欄に挿入")
                                     .clicked()
@@ -1504,6 +1696,7 @@ impl RemoteApp {
                         ui.allocate_space(egui::vec2(ui.available_width(), 1.0));
                     ui.scroll_to_rect(end_rect, Some(egui::Align::BOTTOM));
                 }
+                });
             });
 
         if let Some(msg) = copied_msg {
@@ -2194,78 +2387,84 @@ impl RemoteApp {
         egui::ScrollArea::vertical()
             .id_salt("status")
             .show(ui, |ui| {
-                // Top KPI strip
-                ui.horizontal_wrapped(|ui| {
-                    let uptime = n["uptime_secs"]
-                        .as_u64()
-                        .map_or_else(|| "—".to_owned(), fmt_uptime);
-                    kpi_tile(
-                        ui,
-                        "NODE",
-                        ns["status"].as_str().unwrap_or("—"),
-                        &format!(
-                            "{} · {} · up {uptime}",
+                // Top summary: four scannable cards, then the details.
+                let uptime = n["uptime_secs"]
+                    .as_u64()
+                    .map_or_else(|| "—".to_owned(), fmt_uptime);
+                let node_state = ns["status"].as_str().unwrap_or("—");
+                let day_usd = cg["daily_usd"]
+                    .as_f64()
+                    .map_or_else(|| "—".to_owned(), |v| format!("${v:.3}"));
+                let rss = proc_m["rss_bytes"]
+                    .as_u64()
+                    .map_or_else(|| "—".to_owned(), |b| format!("{} MiB", b / (1024 * 1024)));
+                let cpu = proc_m["cpu_pct_avg"]
+                    .as_f64()
+                    .map_or_else(|| "—".to_owned(), |c| format!("{c:.1}%"));
+                let cog_st = cog["state"].as_str().unwrap_or("disabled");
+                let primary = r["active_primary"].as_str().unwrap_or("なし");
+                let mcp = s["mcp"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let mcp_running = mcp.iter().filter(|m| m["state"] == "running").count();
+                let mcp_tools: u64 = mcp.iter().filter_map(|m| m["tools"].as_u64()).sum();
+                let (io_label, io_color, io_note) =
+                    interoception_summary(s.get("interoception"));
+                let summary = [
+                    (
+                        "ノード・稼働",
+                        node_state.to_owned(),
+                        format!(
+                            "{} · {} · up {uptime}\nRSS {rss} · CPU {cpu} · hosts {}",
                             n["node"].as_str().unwrap_or("?"),
                             ns["mode"]
                                 .as_str()
-                                .unwrap_or(n["mode"].as_str().unwrap_or("?"))
+                                .unwrap_or(n["mode"].as_str().unwrap_or("?")),
+                            n["dialogue_hosts"],
                         ),
-                        if ns["status"] == "busy" { pal::amber() } else { pal::green() },
-                    );
-                    kpi_tile(
-                        ui,
-                        "PRIMARY ROUTE",
-                        r["active_primary"].as_str().unwrap_or("なし"),
-                        &format!("総リクエスト {}", r["requests"]),
+                        if ns["status"] == "busy" {
+                            pal::amber()
+                        } else {
+                            pal::green()
+                        },
+                    ),
+                    (
+                        "ルーティング・容量",
+                        primary.to_owned(),
+                        format!(
+                            "{} req · 今日 {day_usd}\n{}",
+                            r["requests"],
+                            provider_capacity_note(r)
+                        ),
                         if r["active_primary"].is_null() {
                             pal::red()
                         } else {
                             pal::blue()
                         },
-                    );
-                    let day_usd = cg["daily_usd"]
-                        .as_f64()
-                        .map_or_else(|| "—".to_owned(), |v| format!("${v:.3}"));
-                    let month_usd = cg["monthly_usd"]
-                        .as_f64()
-                        .map_or_else(|| "—".to_owned(), |v| format!("${v:.2}"));
-                    kpi_tile(
-                        ui,
-                        "COST GUARD",
-                        &day_usd,
-                        &format!(
-                            "今月 {month_usd} · session {}",
-                            fmt_opt_usd(&cg["session_usd"])
-                        ),
-                        pal::amber(),
-                    );
-                    let rss = proc_m["rss_bytes"]
-                        .as_u64()
-                        .map_or_else(|| "—".to_owned(), |b| format!("{} MiB", b / (1024 * 1024)));
-                    let cpu = proc_m["cpu_pct_avg"]
-                        .as_f64()
-                        .map_or_else(|| "—".to_owned(), |c| format!("{c:.1}%"));
-                    kpi_tile(
-                        ui,
-                        "PROCESS / HOSTS",
-                        &rss,
-                        &format!("CPU {cpu} · hosts {}", n["dialogue_hosts"]),
-                        pal::violet(),
-                    );
-                    let cog_st = cog["state"].as_str().unwrap_or("disabled");
-                    kpi_tile(
-                        ui,
-                        "COGNITION",
-                        cog_st,
-                        cog["subject"].as_str().unwrap_or("—"),
-                        match cog_st {
-                            "completed" | "idle" => pal::green(),
-                            "busy" => pal::amber(),
-                            "failed" => pal::red(),
-                            _ => pal::muted(),
+                    ),
+                    ("自律・恒常性", io_label, io_note, io_color),
+                    (
+                        "MCP サーバー",
+                        format!("{mcp_running}/{}", mcp.len()),
+                        format!("{mcp_tools} tools · 思考 {cog_st}"),
+                        if mcp_running == mcp.len() {
+                            pal::green()
+                        } else {
+                            pal::amber()
                         },
-                    );
-                });
+                    ),
+                ];
+                if ui.available_width() >= 720.0 {
+                    ui.columns(4, |cols| {
+                        for (col, (label, value, note, color)) in cols.iter_mut().zip(&summary) {
+                            summary_tile(col, label, value, note, *color);
+                        }
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, value, note, color) in &summary {
+                            kpi_tile(ui, label, value, note, *color);
+                        }
+                    });
+                }
                 ui.add_space(8.0);
 
                 responsive_two_col(
@@ -2480,6 +2679,65 @@ impl RemoteApp {
                         );
                     });
                     ui.add_space(8.0);
+                    if let Some(io) = s.get("interoception").filter(|v| v.is_object()) {
+                        card(ui, "恒常性 (Interoception)", |ui| {
+                            let snap = &io["snapshot"];
+                            let flag = |ok: bool| {
+                                if ok { pal::green() } else { pal::amber() }
+                            };
+                            node_row(
+                                ui,
+                                "睡眠圧",
+                                !io["sleep_pressure_high"].as_bool().unwrap_or(false),
+                                &format!(
+                                    "しきい値 {} · 反射モード {}",
+                                    io["salience_threshold"]
+                                        .as_f64()
+                                        .map(|v| format!("{v:.2}"))
+                                        .unwrap_or_else(|| "—".to_owned()),
+                                    if io["degrade_to_reflex"].as_bool().unwrap_or(false) {
+                                        "有効"
+                                    } else {
+                                        "無効"
+                                    }
+                                ),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                for (key, label, ok_when_high) in [
+                                    ("compute_pressure", "計算圧", false),
+                                    ("memory_integrity", "記憶整合", true),
+                                    ("budget_headroom", "予算余力", true),
+                                    ("connectivity_health", "接続性", true),
+                                    ("consolidation_debt", "統合負債", false),
+                                ] {
+                                    if let Some(v) = snap[key].as_f64() {
+                                        let good = (v >= 0.5) == ok_when_high;
+                                        small_colored(
+                                            ui,
+                                            format!("{label} {v:.2}"),
+                                            flag(good),
+                                        );
+                                    }
+                                }
+                            });
+                            if let Some(reasons) = io["reasons"]
+                                .as_array()
+                                .filter(|r| !r.is_empty())
+                            {
+                                let joined = reasons
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
+                                ui.label(
+                                    RichText::new(format!("理由: {joined}"))
+                                        .small()
+                                        .color(pal::muted()),
+                                );
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
                     card(ui, "Commitments & Intercom (個体間通信)", |ui| {
                         let cm = &s["commitments"];
                         if cm["enabled"].as_bool().unwrap_or(false) {
@@ -2612,9 +2870,23 @@ impl RemoteApp {
     }
 
     fn tools_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("ツール").color(pal::text()));
+        let total = self
+            .tools
+            .as_ref()
+            .and_then(|t| t["tools"].as_array())
+            .map_or(0, Vec::len);
+        ui.horizontal(|ui| {
+            ui.heading(RichText::new("ツール").color(pal::text()));
+            if total > 0 {
+                ui.label(
+                    RichText::new(format!("{total} 件"))
+                        .small()
+                        .color(pal::muted()),
+                );
+            }
+        });
         ui.label(
-            RichText::new("個体が使える参照ライブラリと MCP サーバー（Pi と llm_master の合計）")
+            RichText::new("個体が使える参照ライブラリと MCP サーバー。サーバー別に絞り込めます。")
                 .small()
                 .color(pal::muted()),
         );
@@ -2624,6 +2896,20 @@ impl RemoteApp {
             return;
         };
         let focus_search = std::mem::take(&mut self.focus_search);
+
+        let all_tools = tools["tools"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        // Counts per server, so the filter chips carry their own scale.
+        let mut server_counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut builtin_count = 0usize;
+        for t in all_tools {
+            let name = t["function"]["name"].as_str().unwrap_or("");
+            match tool_server_of(name) {
+                Some(server) => *server_counts.entry(server.to_owned()).or_insert(0) += 1,
+                None => builtin_count += 1,
+            }
+        }
+
         egui::ScrollArea::vertical()
             .id_salt("tools")
             .show(ui, |ui| {
@@ -2665,35 +2951,49 @@ impl RemoteApp {
                         );
                     }
                 });
-                ui.add_space(8.0);
-                let all_tools = tools["tools"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-                let filter = self.tool_filter.trim().to_lowercase();
-                let filtered: Vec<&Value> = all_tools
-                    .iter()
-                    .filter(|t| {
-                        if filter.is_empty() {
-                            return true;
+                ui.add_space(12.0);
+
+                // Server chips first: one click narrows 340+ tools to a
+                // handful without scrolling.
+                ui.horizontal_wrapped(|ui| {
+                    if filter_chip(
+                        ui,
+                        "すべて",
+                        all_tools.len(),
+                        self.tool_server == "all",
+                        pal::blue(),
+                    ) {
+                        self.tool_server = "all".to_owned();
+                    }
+                    if builtin_count > 0
+                        && filter_chip(
+                            ui,
+                            "組み込み",
+                            builtin_count,
+                            self.tool_server == "builtin",
+                            pal::sand(),
+                        )
+                    {
+                        self.tool_server = "builtin".to_owned();
+                    }
+                    for (server, count) in &server_counts {
+                        if filter_chip(
+                            ui,
+                            server,
+                            *count,
+                            self.tool_server == *server,
+                            pal::violet(),
+                        ) {
+                            self.tool_server = server.clone();
                         }
-                        let f = &t["function"];
-                        let name = f["name"].as_str().unwrap_or("").to_lowercase();
-                        let desc = f["description"].as_str().unwrap_or("").to_lowercase();
-                        name.contains(&filter) || desc.contains(&filter)
-                    })
-                    .collect();
+                    }
+                });
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "tool 一覧 ({}/{})",
-                            filtered.len(),
-                            all_tools.len()
-                        ))
-                        .strong()
-                        .color(pal::text()),
-                    );
                     let search_resp = ui.add(
                         egui::TextEdit::singleline(&mut self.tool_filter)
-                            .hint_text("🔍 名前・説明で絞り込み… (⌘K / /)")
-                            .desired_width(240.0),
+                            .hint_text("🔍 名前・説明で絞り込む… (⌘K / /)")
+                            .desired_width(300.0),
                     );
                     if focus_search {
                         search_resp.request_focus();
@@ -2701,28 +3001,91 @@ impl RemoteApp {
                     if !self.tool_filter.is_empty() && ui.small_button("✕").clicked() {
                         self.tool_filter.clear();
                     }
+                    ui.label(
+                        RichText::new(format!("全 {total} 件"))
+                            .small()
+                            .color(pal::muted()),
+                    );
                 });
                 ui.add_space(4.0);
-                for t in filtered {
+
+                let needle = self.tool_filter.trim().to_lowercase();
+                let selected = if self.tool_server == "builtin" {
+                    ""
+                } else if self.tool_server == "all" {
+                    "*"
+                } else {
+                    self.tool_server.as_str()
+                };
+                let mut groups: std::collections::BTreeMap<String, Vec<&Value>> =
+                    std::collections::BTreeMap::new();
+                for t in all_tools {
                     let f = &t["function"];
                     let name = f["name"].as_str().unwrap_or("");
-                    let desc = f["description"].as_str().unwrap_or("");
-                    let gated = desc.contains("要承認");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(name).monospace().color(if gated {
-                            pal::amber()
-                        } else {
-                            pal::violet()
-                        }));
-                        if gated {
-                            chip(ui, "要承認", pal::amber());
+                    if !needle.is_empty() {
+                        let desc = f["description"].as_str().unwrap_or("").to_lowercase();
+                        if !name.to_lowercase().contains(&needle) && !desc.contains(&needle) {
+                            continue;
                         }
-                        ui.label(
-                            RichText::new(desc.chars().take(160).collect::<String>())
-                                .small()
-                                .color(pal::muted()),
-                        );
+                    }
+                    let key = tool_server_of(name).unwrap_or("").to_owned();
+                    if selected != "*" && key != selected {
+                        continue;
+                    }
+                    groups.entry(key).or_default().push(t);
+                }
+                if groups.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("条件に一致するツールはありません。").color(pal::muted()),
+                    );
+                    return;
+                }
+                let filtered_count: usize = groups.values().map(Vec::len).sum();
+                ui.label(
+                    RichText::new(format!("{filtered_count} 件を表示"))
+                        .small()
+                        .color(pal::muted()),
+                );
+                for (server, list) in groups {
+                    let (label, color) = if server.is_empty() {
+                        ("組み込み".to_owned(), pal::sand())
+                    } else {
+                        (server.clone(), pal::violet())
+                    };
+                    let open = selected != "*" || server.is_empty();
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!("{label}   ·   {} 件", list.len()))
+                            .small()
+                            .strong()
+                            .color(color),
+                    )
+                    .id_salt(("tool-group", server.clone()))
+                    .default_open(open)
+                    .show(ui, |ui| {
+                        for t in list {
+                            let f = &t["function"];
+                            let name = f["name"].as_str().unwrap_or("");
+                            let desc = f["description"].as_str().unwrap_or("");
+                            let gated = desc.contains("要承認");
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(name).monospace().color(if gated {
+                                    pal::amber()
+                                } else {
+                                    pal::violet()
+                                }));
+                                if gated {
+                                    chip(ui, "要承認", pal::amber());
+                                }
+                                ui.label(
+                                    RichText::new(desc.chars().take(160).collect::<String>())
+                                        .small()
+                                        .color(pal::muted()),
+                                );
+                            });
+                        }
                     });
+                    ui.add_space(4.0);
                 }
             });
     }
@@ -2789,7 +3152,10 @@ impl App for RemoteApp {
                     self.agents.clear_selection();
                 } else {
                     match self.view {
-                        View::Chat => self.chat_filter.clear(),
+                        View::Chat => {
+                            self.chat_filter.clear();
+                            self.show_chat_search = false;
+                        }
                         View::Tasks => {
                             self.task_filter.clear();
                             self.task_status_filter = TaskStatusFilter::All;
@@ -2827,18 +3193,26 @@ impl App for RemoteApp {
             }
         }
         egui::TopBottomPanel::top("remote-top")
-            .frame(egui::Frame::new().fill(pal::panel()).inner_margin(10.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal::panel())
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show_separator_line(false)
             .show(ctx, |ui| self.top_bar(ui));
         egui::SidePanel::left("remote-nav")
             .frame(
                 egui::Frame::new()
-                    .fill(pal::bg())
-                    .inner_margin(if self.sidebar_compact { 6.0 } else { 10.0 }),
+                    .fill(pal::sidebar())
+                    .inner_margin(egui::Margin::symmetric(
+                        if self.sidebar_compact { 6 } else { 10 },
+                        8,
+                    )),
             )
             .resizable(false)
             .exact_width(match (self.sidebar_compact, self.mode) {
-                (true, _) => 56.0,
-                (false, Mode::Dialogue) => 226.0,
+                (true, _) => SIDEBAR_RAIL_W,
+                (false, Mode::Dialogue) => SIDEBAR_W,
                 (false, Mode::Coding) => 268.0,
             })
             .show(ctx, |ui| self.nav(ui));
@@ -2884,6 +3258,252 @@ impl Drop for RemoteApp {
 }
 
 // ── widgets ────────────────────────────────────────────────────────────────
+
+/// One row of the sidebar navigation.
+struct NavSpec {
+    icon: &'static str,
+    label: &'static str,
+    badge: Option<(String, Color32)>,
+    shortcut: &'static str,
+    view: View,
+}
+
+/// The single-line health summary shown at the bottom of the sidebar.
+struct HealthSummary {
+    text: String,
+    color: Color32,
+    ok: bool,
+    detail: String,
+}
+
+/// Fold node / peer / NAS / routing / MCP state into one scannable sentence.
+fn health_summary(status: &Value) -> HealthSummary {
+    let node = status["node"]["node"].as_str().unwrap_or("?");
+    let role = status["node"]["role"].as_str().unwrap_or("");
+    let peers = status["peers"].as_object();
+    let peer_total = peers.map_or(0, serde_json::Map::len);
+    let peers_down = peers.map_or(0, |p| {
+        p.values()
+            .filter(|v| !v["healthy"].as_bool().unwrap_or(false))
+            .count()
+    });
+    let nas_configured =
+        status["nas"]["configured"].as_bool().unwrap_or(false) || status["nas"]["root"].is_string();
+    let nas_ok = status["nas"]["probe"]["healthy"].as_bool().unwrap_or(false);
+    let mcp = status["mcp"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mcp_running = mcp.iter().filter(|m| m["state"] == "running").count();
+    let mcp_down = mcp.len() - mcp_running;
+    let primary = status["routing"]["active_primary"].as_str().unwrap_or("");
+    let hai_ok = status["routing"]["tiers"]["hai"]["healthy"]
+        .as_bool()
+        .unwrap_or(true);
+    let cog_state = status["cognition"]["state"].as_str().unwrap_or("disabled");
+    let node_failed = status["node_state"]["status"] == "failed";
+
+    let mut issues = Vec::new();
+    if mcp_down > 0 {
+        issues.push(format!("MCP {mcp_down}件異常"));
+    }
+    if peers_down > 0 {
+        issues.push(format!("ピア {peers_down}件切断"));
+    }
+    if nas_configured && !nas_ok {
+        issues.push("NAS 異常".to_owned());
+    }
+    if primary.is_empty() {
+        issues.push("経路なし".to_owned());
+    }
+    if !hai_ok {
+        issues.push("HAI 異常".to_owned());
+    }
+    if node_failed {
+        issues.push("ノード停止".to_owned());
+    }
+    if cog_state == "failed" {
+        issues.push("思考 失敗".to_owned());
+    }
+    let ok = issues.is_empty();
+    let text = if issues.is_empty() {
+        if mcp.is_empty() {
+            "正常".to_owned()
+        } else {
+            format!("正常 (MCP {mcp_running}/{})", mcp.len())
+        }
+    } else if issues.len() == 1 {
+        issues[0].clone()
+    } else {
+        // The pill is one line: lead with the first issue and count the rest.
+        format!("{} 他{}件", issues[0], issues.len() - 1)
+    };
+    let color = if ok { pal::green() } else { pal::amber() };
+    let mut detail = if role.is_empty() {
+        format!("ノード: {node}\n")
+    } else {
+        format!("ノード: {node} ({role})\n")
+    };
+    detail.push_str(&if peer_total == 0 {
+        "ピア: なし\n".to_owned()
+    } else {
+        format!("ピア: {} 正常 / {peer_total}\n", peer_total - peers_down)
+    });
+    detail.push_str(if !nas_configured {
+        "NAS: 未設定\n"
+    } else if nas_ok {
+        "NAS: 正常\n"
+    } else {
+        "NAS: 異常\n"
+    });
+    detail.push_str(&format!(
+        "経路: {} · HAI {}\n",
+        if primary.is_empty() {
+            "なし"
+        } else {
+            primary
+        },
+        if hai_ok { "正常" } else { "異常" }
+    ));
+    if mcp.is_empty() {
+        detail.push_str("MCP: 未登録\n");
+    } else if mcp_down > 0 {
+        let down = mcp
+            .iter()
+            .filter(|m| m["state"] != "running")
+            .filter_map(|m| m["name"].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        detail.push_str(&format!(
+            "MCP: {mcp_running}/{} 稼働 (異常: {down})\n",
+            mcp.len()
+        ));
+    } else {
+        detail.push_str(&format!("MCP: {mcp_running}/{} 稼働\n", mcp.len()));
+    }
+    detail.push_str("→ クリックで状態画面へ");
+    HealthSummary {
+        text,
+        color,
+        ok,
+        detail,
+    }
+}
+
+/// `mcp__fio__read_file` belongs to the `fio` server; plain names are built in.
+fn tool_server_of(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .map(|(server, _)| server)
+        .filter(|server| !server.is_empty())
+}
+
+/// A one-line provider-capacity rollup for the status summary.
+fn provider_capacity_note(routing: &Value) -> String {
+    let Some(groups) = routing["provider_capacity"]
+        .as_object()
+        .filter(|groups| !groups.is_empty())
+    else {
+        return "容量情報なし".to_owned();
+    };
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|(name, group)| {
+            let in_flight = group["in_flight"].as_u64().unwrap_or(0);
+            let waiting = group["waiting"].as_u64().unwrap_or(0);
+            let cooldown = group["cooldown_remaining_ms"].as_u64().unwrap_or(0);
+            let mut part = if waiting > 0 {
+                format!("{name} 実行{in_flight}·待{waiting}")
+            } else {
+                format!("{name} {in_flight}")
+            };
+            if cooldown > 0 {
+                part.push_str(&format!("·冷却{}s", cooldown / 1000));
+            }
+            part
+        })
+        .collect();
+    parts.join(" · ")
+}
+
+/// The interoception summary: a state label plus the pressures behind it.
+fn interoception_summary(block: Option<&Value>) -> (String, Color32, String) {
+    let Some(io) = block.filter(|b| b.is_object()) else {
+        return (
+            "—".to_owned(),
+            pal::muted(),
+            "interoception 未提供".to_owned(),
+        );
+    };
+    let snapshot = &io["snapshot"];
+    let reflex = io["degrade_to_reflex"].as_bool().unwrap_or(false);
+    let sleep_high = io["sleep_pressure_high"].as_bool().unwrap_or(false);
+    let (label, color) = if reflex {
+        ("反射モード", pal::amber())
+    } else if sleep_high {
+        ("要休息", pal::amber())
+    } else {
+        ("安定", pal::green())
+    };
+    let num = |value: &Value| {
+        value
+            .as_f64()
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "—".to_owned())
+    };
+    let note = format!(
+        "計算圧 {} · 予算余力 {} · しきい値 {}",
+        num(&snapshot["compute_pressure"]),
+        num(&snapshot["budget_headroom"]),
+        num(&io["salience_threshold"]),
+    );
+    (label.to_owned(), color, note)
+}
+
+fn summary_tile(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(pal::panel())
+        .stroke(Stroke::new(1.0, pal::border()))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.label(RichText::new(label).small().strong().color(pal::muted()));
+                ui.add_space(4.0);
+                ui.label(RichText::new(value).strong().size(19.0).color(color));
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(note).small().color(pal::muted())).wrap());
+            });
+        });
+}
+
+/// A quiet status pill for the top bar.
+fn status_pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().strong().color(color));
+        })
+        .response
+}
+
+/// One-click Light / Dark toggle.
+fn theme_toggle(ui: &mut egui::Ui) {
+    let dark = ui.ctx().theme() == egui::Theme::Dark;
+    let (glyph, tooltip) = if dark {
+        ("☀", "ライトテーマに切り替え")
+    } else {
+        ("☾", "ダークテーマに切り替え")
+    };
+    if icon_button(ui, glyph, tooltip) {
+        ui.ctx().set_theme(if dark {
+            egui::ThemePreference::Light
+        } else {
+            egui::ThemePreference::Dark
+        });
+    }
+}
 
 fn channel_badge(subject: &str) -> Option<(&'static str, Color32)> {
     if matches!(subject, "*" | "all") {
@@ -2985,17 +3605,6 @@ fn kpi_tile(ui: &mut egui::Ui, label: &str, value: &str, note: &str, color: Colo
         });
 }
 
-fn health_line(ui: &mut egui::Ui, label: &str, ok: bool) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("●").color(if ok { pal::green() } else { pal::red() }));
-        ui.label(
-            RichText::new(label)
-                .small()
-                .color(if ok { pal::text() } else { pal::red() }),
-        );
-    });
-}
-
 fn node_row(ui: &mut egui::Ui, name: &str, ok: bool, detail: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("●").color(if ok { pal::green() } else { pal::red() }));
@@ -3049,10 +3658,18 @@ fn bubble(
     compact_meta: bool,
 ) -> Option<String> {
     let mut copied = None;
+    // Inside the centered reading column: a user bubble never spans the whole
+    // column, and a reply card stops short of both edges.
+    let column = ui.available_width();
+    let max_w = if user {
+        column * 0.78
+    } else {
+        (column - 8.0).max(280.0)
+    };
     let (fill, stroke) = if user {
         (pal::bubble(), pal::bubble_stroke())
     } else {
-        (pal::panel_raised(), pal::border())
+        (pal::panel(), pal::border())
     };
     ui.with_layout(
         if user {
@@ -3064,14 +3681,23 @@ fn bubble(
             egui::Frame::new()
                 .fill(fill)
                 .stroke(Stroke::new(1.0, stroke))
-                .corner_radius(egui::CornerRadius::same(10))
+                .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(12.0)
                 .show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(780.0));
+                    ui.set_max_width(max_w);
                     // The parent row is left/right aligned; the bubble body
                     // itself must stack top-to-bottom and wrap.
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
+                            if !user {
+                                // A quiet accent rail marks 澪's replies.
+                                let (bar, _) = ui.allocate_exact_size(
+                                    egui::vec2(3.0, 13.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(bar, 2.0, pal::reply_label());
+                                ui.add_space(2.0);
+                            }
                             ui.label(
                                 RichText::new(if user { "あなた" } else { "澪" })
                                     .small()
@@ -3106,7 +3732,7 @@ fn bubble(
                                 copied = Some("本文をコピーしました".to_owned());
                             }
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         if user {
                             ui.add(
                                 egui::Label::new(RichText::new(text).color(pal::text()))
@@ -3128,7 +3754,7 @@ fn bubble(
                                 || !tools.is_empty()
                                 || lookups > 0
                             {
-                                ui.add_space(6.0);
+                                ui.add_space(8.0);
                                 let render_meta = |ui: &mut egui::Ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         if let Some(route) = route {
@@ -5659,5 +6285,101 @@ mod map_tests {
             fmt_relative_age_at(now - 900_000, now, Some("2026-11-06T06:26:53Z")),
             "11/06 06:26"
         );
+    }
+}
+
+#[cfg(test)]
+mod chrome_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn mcp_tool_names_map_to_their_server() {
+        assert_eq!(tool_server_of("mcp__fio__read_file"), Some("fio"));
+        assert_eq!(
+            tool_server_of("mcp__chrome_web__navigate"),
+            Some("chrome_web")
+        );
+        assert_eq!(tool_server_of("read_file"), None);
+        // A truncated name has no server part to group under.
+        assert_eq!(tool_server_of("mcp__broken"), None);
+        assert_eq!(tool_server_of("mcp____x"), None);
+    }
+
+    #[test]
+    fn health_summary_is_all_clear_or_names_the_failing_part() {
+        let healthy = json!({
+            "node": {"node": "agent-laptop", "role": "resident"},
+            "node_state": {"status": "running"},
+            "peers": {"node-b": {"healthy": true}},
+            "nas": {"configured": true, "probe": {"healthy": true}},
+            "routing": {"active_primary": "hai", "tiers": {"hai": {"healthy": true}}},
+            "mcp": [
+                {"name": "fio", "state": "running"},
+                {"name": "fs", "state": "running"}
+            ],
+            "cognition": {"state": "idle"}
+        });
+        let summary = health_summary(&healthy);
+        assert!(summary.ok);
+        assert_eq!(summary.text, "正常 (MCP 2/2)");
+        assert!(summary.detail.contains("ノード: agent-laptop"));
+        assert!(summary.detail.contains("MCP: 2/2 稼働"));
+
+        let degraded = json!({
+            "node": {"node": "agent-laptop"},
+            "node_state": {"status": "running"},
+            "peers": {},
+            "nas": {"configured": false},
+            "routing": {"active_primary": "hai", "tiers": {"hai": {"healthy": true}}},
+            "mcp": [
+                {"name": "fio", "state": "running"},
+                {"name": "fs", "state": "failed"}
+            ],
+            "cognition": {"state": "idle"}
+        });
+        let summary = health_summary(&degraded);
+        assert!(!summary.ok);
+        assert_eq!(summary.text, "MCP 1件異常");
+        assert!(summary.detail.contains("異常: fs"));
+        assert!(summary.detail.contains("NAS: 未設定"));
+    }
+
+    #[test]
+    fn provider_capacity_note_folds_load_waiters_and_cooldowns() {
+        assert_eq!(provider_capacity_note(&json!({})), "容量情報なし");
+        let routing = json!({
+            "provider_capacity": {
+                "gpu": {"in_flight": 0, "waiting": 2, "cooldown_remaining_ms": 1500},
+                "hai": {"in_flight": 1, "waiting": 0, "cooldown_remaining_ms": 0}
+            }
+        });
+        assert_eq!(
+            provider_capacity_note(&routing),
+            "gpu 実行0·待2·冷却1s · hai 1"
+        );
+    }
+
+    #[test]
+    fn interoception_summary_names_the_regulator_state() {
+        assert_eq!(interoception_summary(None).0, "—");
+        let stable = json!({
+            "snapshot": {"compute_pressure": 0.1, "budget_headroom": 0.9},
+            "sleep_pressure_high": false,
+            "degrade_to_reflex": false,
+            "salience_threshold": 0.5
+        });
+        let (label, _, note) = interoception_summary(Some(&stable));
+        assert_eq!(label, "安定");
+        assert!(note.contains("計算圧 0.10"));
+        assert!(note.contains("予算余力 0.90"));
+
+        let reflex = json!({
+            "snapshot": {},
+            "sleep_pressure_high": false,
+            "degrade_to_reflex": true,
+            "salience_threshold": 0.5
+        });
+        assert_eq!(interoception_summary(Some(&reflex)).0, "反射モード");
     }
 }

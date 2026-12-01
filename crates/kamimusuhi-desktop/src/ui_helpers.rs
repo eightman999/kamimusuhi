@@ -1,6 +1,9 @@
 //! Shared UI helpers for `kamimusuhi-desktop`: toast feedback, lightweight
 //! Markdown/code-block rendering, left-aligned navigation items, compact
 //! timestamps, and UI zoom shortcuts.
+//!
+//! The same module owns the theme's visual language: soft neutral surfaces,
+//! hairline borders, 8–12pt corners and generous spacing / hit targets.
 
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -74,6 +77,97 @@ pub(crate) fn heading_label(ui: &mut egui::Ui, text: impl std::fmt::Display) {
     ui.heading(RichText::new(text.to_string()).color(pal::text()));
 }
 
+/// A quiet section header for the sidebar and grouped lists: small, strong
+/// and muted, so it names a group without competing with its items.
+pub(crate) fn section_header(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(text.to_string())
+            .small()
+            .strong()
+            .color(pal::muted()),
+    );
+    ui.add_space(2.0);
+}
+
+/// A comfortable icon button for the top bar: a real 30×28 hit target with
+/// no resting chrome, so the bar stays quiet until it is used.
+pub(crate) fn icon_button(ui: &mut egui::Ui, glyph: &str, tooltip: &str) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(glyph).size(15.0).color(pal::button_text()))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(8))
+            .min_size(egui::vec2(30.0, 28.0)),
+    )
+    .on_hover_text(tooltip)
+    .clicked()
+}
+
+/// Run `add` inside a horizontally centered column of at most `max_width`.
+///
+/// Long-form content (the conversation stream and its composer) reads best at
+/// ~65–80 characters per line; on a wide window the column stays centered so
+/// the eye never sweeps the full width of the display.
+pub(crate) fn centered_column(ui: &mut egui::Ui, max_width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let available = ui.available_width();
+    let width = max_width.min(available);
+    let side = ((available - width) * 0.5).max(0.0);
+    ui.horizontal_top(|ui| {
+        if side > 0.0 {
+            ui.add_space(side);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            add(ui);
+        });
+    });
+}
+
+/// Black or white, whichever stays legible on `fill`. Used only for solid
+/// accent chips, so the choice follows the hue rather than the theme.
+fn readable_on(fill: Color32) -> Color32 {
+    let luma =
+        0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
+    if luma >= 150.0 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// A horizontal filter chip with a tool count. Selected chips fill with their
+/// own hue; resting chips stay on the elevated surface with a hairline.
+pub(crate) fn filter_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    count: usize,
+    selected: bool,
+    color: Color32,
+) -> bool {
+    let text = if count > 0 {
+        format!("{label} {count}")
+    } else {
+        label.to_owned()
+    };
+    let fg = if selected { readable_on(color) } else { color };
+    ui.add(
+        egui::Button::new(RichText::new(text).small().strong().color(fg))
+            .fill(if selected { color } else { pal::panel_raised() })
+            .stroke(Stroke::new(
+                1.0,
+                if selected { color } else { pal::border() },
+            ))
+            .corner_radius(egui::CornerRadius::same(12)),
+    )
+    .on_hover_text(if selected {
+        "この絞り込みを表示中"
+    } else {
+        "このグループに絞り込む"
+    })
+    .clicked()
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Toast {
     pub(crate) message: String,
@@ -117,8 +211,8 @@ pub(crate) fn show_toast(ctx: &egui::Context, slot: &mut Option<Toast>) {
             egui::Frame::new()
                 .fill(pal::panel_raised())
                 .stroke(Stroke::new(1.0, color))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(12, 7))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("●").small().color(color));
@@ -281,8 +375,8 @@ pub(crate) fn render_markdown(ui: &mut egui::Ui, id_salt: impl Hash, text: &str)
                 egui::Frame::new()
                     .fill(pal::bg())
                     .stroke(Stroke::new(1.0, pal::border()))
-                    .corner_radius(egui::CornerRadius::same(7))
-                    .inner_margin(8.0)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -388,9 +482,10 @@ pub(crate) fn nav_item(
         Stroke::NONE
     };
     let painter = ui.painter();
-    painter.rect(rect, 7.0, fill, stroke, egui::StrokeKind::Inside);
+    painter.rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
     if selected {
-        let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(3.0, 24.0));
+        // A short accent rail marks the active row without a second border.
+        let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 8.0), egui::vec2(3.0, 18.0));
         painter.rect_filled(bar, 2.0, pal::blue());
     }
 
@@ -426,7 +521,7 @@ pub(crate) fn nav_item(
         );
         let galley = painter.layout_no_wrap(
             format!("{icon}  {label}"),
-            egui::FontId::proportional(13.5),
+            egui::FontId::proportional(13.0),
             text_color,
         );
         let text_pos = egui::pos2(label_clip.left(), rect.center().y - galley.size().y * 0.5);
@@ -501,19 +596,62 @@ pub(crate) fn apply_theme_base(ctx: &egui::Context, preference: egui::ThemePrefe
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
+/// Generous, calm metrics shared by every surface: comfortable row spacing,
+/// roomy button padding and a 28px minimum hit target.
+const CALM_ITEM_SPACING: egui::Vec2 = egui::vec2(10.0, 8.0);
+const CALM_BUTTON_PADDING: egui::Vec2 = egui::vec2(11.0, 5.0);
+const CALM_INTERACT_HEIGHT: f32 = 28.0;
+
+/// Keeps the shared metrics in place while the window runs.
+///
+/// `configure_theme` installs typography after this module's palette hook, so
+/// spacing is re-asserted (once, then only when something changed) whenever
+/// the active theme's style drifts back to a tighter default.
+pub(crate) fn ensure_calm_metrics(ctx: &egui::Context) {
+    let style = ctx.style();
+    let needs = style.spacing.item_spacing != CALM_ITEM_SPACING
+        || style.spacing.button_padding != CALM_BUTTON_PADDING
+        || style.spacing.interact_size.y < CALM_INTERACT_HEIGHT;
+    if !needs {
+        return;
+    }
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = CALM_ITEM_SPACING;
+        style.spacing.button_padding = CALM_BUTTON_PADDING;
+        style.spacing.interact_size.y = style.spacing.interact_size.y.max(CALM_INTERACT_HEIGHT);
+        style.spacing.menu_margin = egui::Margin::same(8);
+        style.spacing.indent = 18.0;
+    });
+}
+
 fn visuals_of(theme: egui::Theme) -> egui::Visuals {
     let p = pal::of(theme);
     let mut visuals = match theme {
         egui::Theme::Dark => egui::Visuals::dark(),
         egui::Theme::Light => egui::Visuals::light(),
     };
-    visuals.panel_fill = p.panel;
+    visuals.panel_fill = p.bg;
     visuals.window_fill = p.panel;
     visuals.window_stroke = Stroke::new(1.0, p.border);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
+    visuals.menu_corner_radius = egui::CornerRadius::same(10);
+    visuals.window_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 22,
+        spread: 0,
+        color: p.shadow,
+    };
+    visuals.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: p.shadow,
+    };
     visuals.faint_bg_color = p.faint;
     visuals.extreme_bg_color = p.input;
     visuals.hyperlink_color = p.blue;
-    let radius = egui::CornerRadius::same(6);
+    // Cards, inputs and bubbles all sit on the same 8pt corner scale.
+    let radius = egui::CornerRadius::same(8);
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = p.panel;
     widgets.noninteractive.weak_bg_fill = p.panel;

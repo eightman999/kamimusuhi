@@ -124,6 +124,19 @@ pub fn definitions() -> Vec<Value> {
                 "required": ["library", "q"]}),
         ),
         function(
+            "library_rag_search",
+            "Fast indexed RAG search over Markdown/text libraries (e.g. obsidian, kamimusuhi-src). Returns heading-scoped verbatim excerpts with path, line_start..line_end provenance, 1-hop wikilink neighbors, and strict max_chars token budget.",
+            json!({"type": "object", "properties": {
+                "library": lib,
+                "q": {"type": "string", "minLength": 2},
+                "path": {"type": "string", "description": "optional subdirectory filter"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "optional frontmatter/inline tag filter"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8},
+                "max_chars": {"type": "integer", "minimum": 200, "maximum": 20000, "default": 4000},
+                "expand_links": {"type": "boolean", "default": true}},
+                "required": ["library", "q"]}),
+        ),
+        function(
             "json_get",
             "Get the value at a JSON pointer (RFC 6901, e.g. /companies/7203) inside a JSON file of a library. Large values are summarized.",
             json!({"type": "object", "properties": {
@@ -206,6 +219,7 @@ fn action_for(name: &str) -> Option<&'static str> {
         "library_tree" => "tree",
         "library_read" => "file",
         "library_search" => "search",
+        "library_rag_search" => "rag_search",
         "json_get" => "json_get",
         "json_find" => "json_find",
         _ => return None,

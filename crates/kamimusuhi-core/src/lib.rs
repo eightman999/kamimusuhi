@@ -42,6 +42,7 @@ pub mod state_path;
 pub mod task_dag;
 pub mod time;
 pub mod trace;
+pub mod verification_cascade;
 pub mod workspace;
 
 #[cfg(kani)]
