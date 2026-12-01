@@ -110,6 +110,34 @@ impl Slots {
     }
 }
 
+/// Verified outcomes for one executor. Self-reported success is not enough:
+/// only tasks that reached `done` after the normal workspace/verification
+/// checks move `verified_ok`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ExecutorStat {
+    pub(crate) verified_ok: u64,
+    pub(crate) failed: u64,
+    avg_duration_total_ms: u64,
+    avg_duration_samples: u64,
+    pub(crate) in_flight: usize,
+}
+
+impl ExecutorStat {
+    /// Basis points (0..=10000), or `-1` when there is no verified sample.
+    pub(crate) fn success_rate_bps(&self) -> i64 {
+        let total = self.verified_ok.saturating_add(self.failed);
+        if total == 0 {
+            return -1;
+        }
+        i64::try_from(self.verified_ok.saturating_mul(10_000) / total).unwrap_or(10_000)
+    }
+
+    pub(crate) fn avg_duration_ms(&self) -> Option<u64> {
+        (self.avg_duration_samples > 0)
+            .then(|| self.avg_duration_total_ms / self.avg_duration_samples)
+    }
+}
+
 pub struct TaskPlane {
     config: TaskPlaneConfig,
     registry: RwLock<RegistryState>,
@@ -123,6 +151,9 @@ pub struct TaskPlane {
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
     slots: Mutex<Slots>,
     slot_freed: Condvar,
+    /// Verified completion statistics and live load, used for workflow
+    /// executor ranking. Updated under the same slots → stats lock order.
+    executor_stats: Mutex<HashMap<String, ExecutorStat>>,
     force_refresh: AtomicBool,
     ledger: CostLedger,
     history: HistoryStore,
@@ -287,6 +318,7 @@ impl TaskPlane {
             running: Mutex::new(HashMap::new()),
             slots: Mutex::new(Slots::default()),
             slot_freed: Condvar::new(),
+            executor_stats: Mutex::new(HashMap::new()),
             force_refresh: AtomicBool::new(true),
             ledger: CostLedger::load(paths.current_state().join("task-cost-ledger.json")),
             history: HistoryStore::new(paths.current_state()),
@@ -466,6 +498,7 @@ impl TaskPlane {
                 return false;
             }
             if slots.reserve(executor, self.config.max_concurrent) {
+                self.note_in_flight(&executor.name, 1);
                 return true;
             }
             slots = self
@@ -480,7 +513,10 @@ impl TaskPlane {
         let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         slots
             .reserve(executor, self.config.max_concurrent)
-            .then(|| RunSlot::new(self, &executor.name))
+            .then(|| {
+                self.note_in_flight(&executor.name, 1);
+                RunSlot::new(self, &executor.name)
+            })
     }
 
     fn release(&self, executor: &str) {
@@ -491,7 +527,52 @@ impl TaskPlane {
         }
         slots.workflow_changed = true;
         drop(slots);
+        self.note_in_flight(executor, -1);
         self.slot_freed.notify_all();
+    }
+
+    fn note_in_flight(&self, executor: &str, delta: isize) {
+        let mut stats = self
+            .executor_stats
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let stat = stats.entry(executor.to_owned()).or_default();
+        if delta >= 0 {
+            stat.in_flight = stat.in_flight.saturating_add(delta.unsigned_abs());
+        } else {
+            stat.in_flight = stat.in_flight.saturating_sub(delta.unsigned_abs());
+        }
+    }
+
+    /// Count only outcomes that passed the normal completion checks. Called
+    /// once per finished worker, never from a harness's own success string.
+    pub(crate) fn record_executor_outcome(
+        &self,
+        executor: &str,
+        verified: bool,
+        duration_ms: Option<u64>,
+    ) {
+        let mut stats = self
+            .executor_stats
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let stat = stats.entry(executor.to_owned()).or_default();
+        if verified {
+            stat.verified_ok = stat.verified_ok.saturating_add(1);
+        } else {
+            stat.failed = stat.failed.saturating_add(1);
+        }
+        if let Some(duration) = duration_ms {
+            stat.avg_duration_total_ms = stat.avg_duration_total_ms.saturating_add(duration);
+            stat.avg_duration_samples = stat.avg_duration_samples.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn executor_stats_snapshot(&self) -> HashMap<String, ExecutorStat> {
+        self.executor_stats
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn notify_workflows(&self) {
@@ -556,12 +637,14 @@ impl TaskPlane {
         };
         let catalog = self.catalog_snapshot();
         let slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let stats = self.executor_stats_snapshot();
         let executors: Vec<Value> = registry
             .all()
             .iter()
             .map(|e| {
                 let health = e.health();
                 let entry = catalog.executors.get(&e.spec().name);
+                let outcomes = stats.get(&e.spec().name).copied().unwrap_or_default();
                 json!({
                     "name": health.executor,
                     "adapter": health.adapter,
@@ -572,6 +655,13 @@ impl TaskPlane {
                     "binary": health.binary,
                     "running": slots.per_executor.get(&e.spec().name).copied().unwrap_or(0),
                     "max_concurrent": e.spec().max_concurrent,
+                    "outcomes": {
+                        "verified_ok": outcomes.verified_ok,
+                        "failed": outcomes.failed,
+                        "in_flight": outcomes.in_flight,
+                        "success_rate_bps": outcomes.success_rate_bps(),
+                        "avg_duration_ms": outcomes.avg_duration_ms(),
+                    },
                     "default_model": e.spec().default_model,
                     "default_billing": e.spec().default_billing.as_str(),
                     "models": entry.map_or(0, |c| c.models.len()),
@@ -624,6 +714,19 @@ pub fn spawn(shared: &Arc<Shared>) {
                 }
             }
         });
+}
+
+/// Advance all active workflows once. The task-plane thread runs this
+/// continuously; tests and embedders may call it directly for deterministic
+/// progress.
+#[doc(hidden)]
+pub fn workflow_tick(shared: &Shared) -> Result<bool, String> {
+    let plane = shared
+        .task_plane
+        .as_ref()
+        .ok_or_else(|| "this node has no task plane".to_owned())?;
+    plane.reload_if_changed();
+    workflow::tick(shared, plane)
 }
 
 fn plane(shared: &Shared) -> Result<&Arc<TaskPlane>, (u16, Value)> {
@@ -1498,6 +1601,15 @@ fn run_job(job: Job) {
     let stored = plane.store_result(&spool, &record);
     if workflow.is_some() && !stored {
         status = TaskStatus::Failed;
+    }
+    if outcome.end != RunEnd::Cancelled {
+        // Verified completion only: a harness's own "succeeded" text never
+        // gets here unless the normal workspace/artifact checks passed.
+        plane.record_executor_outcome(
+            &spec.name,
+            status == TaskStatus::Done,
+            Some(outcome.duration_ms),
+        );
     }
     if outcome.end != RunEnd::Cancelled {
         let history = HistoryRecord {
@@ -2433,10 +2545,14 @@ pub fn definitions() -> Vec<Value> {
                 "idempotency_key": {"type": "string", "description": "required with steps, stable on retries, letters, digits, hyphen and underscore"},
                 "workflow_node": {"type": "string", "description": "optionally pin the workflow to a configured node"},
                 "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3, "description": "applies to workflows; retries can use a different local or free-tier executor"},
+                "lease_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "workflow step lease; a running attempt without progress beyond it is cancelled and requeued"},
+                "max_rounds": {"type": "integer", "minimum": 1, "maximum": 32, "description": "optional tighter cap on workflow step attempts"},
                 "admission_timeout_secs": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "maximum time for each ready step to wait for an executor slot, default 60"},
-                "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {
+                "steps": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "object", "properties": {
                     "id": {"type": "string"}, "objective": {"type": "string"},
                     "kind": {"type": "string", "enum": ["research", "coding", "review", "debug", "planning", "background", "general"]},
+                    "priority": {"type": "string", "enum": ["critical", "high", "normal", "low"], "description": "higher-priority ready steps dispatch first"},
+                    "role": {"type": "string", "enum": ["research", "coding", "review", "verify"], "description": "task role when kind is omitted"},
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                    "success_criteria": {"type": "array", "items": {"type": "string"}},
                     "must_contain_all": {"type": "array", "items": {"type": "string"}, "description": "literal strings the completed report must contain"},

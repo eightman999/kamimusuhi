@@ -23,6 +23,10 @@
 //! never a header value, never a body — so neither `$ENV` references nor
 //! literal secrets in arguments are persisted.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use kamimusuhi_resource_http::{Endpoint, Header, HttpError, TrustAnchors, http};
 use serde_json::{Value, json};
 
@@ -214,6 +218,76 @@ const PEER_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5)
 /// A forwarded call is real work (browser driving, builds): give it room.
 const PEER_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// Peer tool listings are reused for a turn's worth of calls; the health
+/// stamp (`last_ok`) is part of the key so a reprobe invalidates them.
+const PEER_TOOL_CACHE_TTL: Duration = Duration::from_secs(10);
+const PEER_TOOL_CACHE_MAX: usize = 64;
+
+#[derive(Clone)]
+struct PeerListing {
+    fetched: Instant,
+    tools: Vec<Value>,
+    mcp_servers: Vec<Value>,
+}
+
+#[derive(Default)]
+struct PeerToolCache {
+    entries: HashMap<(String, u64), PeerListing>,
+    /// Exposed MCP tool name → peer URL that listed it.
+    owners: HashMap<String, String>,
+}
+
+fn peer_tool_cache() -> &'static Mutex<PeerToolCache> {
+    static CACHE: OnceLock<Mutex<PeerToolCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PeerToolCache::default()))
+}
+
+fn peer_stamp(shared: &Shared, peer: &crate::config::PeerConfig) -> u64 {
+    shared
+        .peers
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&peer.id)
+        .map_or(0, |probe| probe.last_ok)
+}
+
+fn fetch_peer_listing(shared: &Shared, peer: &crate::config::PeerConfig) -> Option<PeerListing> {
+    let (200, body) = post_peer(
+        &shared.peer_url(peer),
+        "/v1/tools/list",
+        &json!({"local_only": true}),
+        shared.token.as_deref(),
+        PEER_LIST_TIMEOUT,
+    )?
+    else {
+        return None;
+    };
+    Some(PeerListing {
+        fetched: Instant::now(),
+        tools: body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+        mcp_servers: body["mcp_servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+    })
+}
+
+fn peer_owner(name: &str) -> Option<String> {
+    peer_tool_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .owners
+        .get(name)
+        .cloned()
+}
+
 pub(crate) fn post_peer(
     url: &str,
     suffix: &str,
@@ -236,11 +310,15 @@ pub(crate) fn post_peer(
 
 /// This node's MCP tool definitions.
 fn local_mcp(shared: &Shared) -> Vec<Value> {
-    shared
-        .mcp
-        .iter()
-        .flat_map(|server| server.tools().into_iter().map(|t| t.definition))
-        .collect()
+    let mut tools = Vec::new();
+    for server in &shared.mcp {
+        // The server keeps a pre-built definition slice; cloning only the
+        // values the response must own is unavoidable, rescanning the
+        // catalog is not.
+        let definitions = server.tool_definitions_arc();
+        tools.extend(definitions.iter().cloned());
+    }
+    tools
 }
 
 /// Built-in tools, this node's MCP tools and (unless `local_only`) the MCP
@@ -275,31 +353,100 @@ pub fn list_with(shared: &Shared, local_only: bool) -> Value {
         })
         .collect();
     if !local_only {
-        for peer in &shared.config.peers {
+        let peers: Vec<(&crate::config::PeerConfig, String, u64)> = shared
+            .config
+            .peers
+            .iter()
             // A peer that fails health probes is unreachable or wedged;
             // contacting it would only stall the listing past callers'
             // timeouts.
-            if !shared.peer_healthy(&peer.id) {
-                continue;
+            .filter(|peer| shared.peer_healthy(&peer.id))
+            .map(|peer| {
+                let url = shared.peer_url(peer);
+                let stamp = peer_stamp(shared, peer);
+                (peer, url, stamp)
+            })
+            .collect();
+        let mut listings: Vec<Option<PeerListing>> = vec![None; peers.len()];
+        {
+            let mut cache = peer_tool_cache().lock().unwrap_or_else(|p| p.into_inner());
+            for (position, (_, url, stamp)) in peers.iter().enumerate() {
+                let key = (url.clone(), *stamp);
+                let Some(entry) = cache.entries.get(&key) else {
+                    continue;
+                };
+                if entry.fetched.elapsed() <= PEER_TOOL_CACHE_TTL {
+                    listings[position] = Some(entry.clone());
+                } else {
+                    cache.entries.remove(&key);
+                }
             }
-            if let Some((200, v)) = post_peer(
-                &shared.peer_url(peer),
-                "/v1/tools/list",
-                &json!({"local_only": true}),
-                shared.token.as_deref(),
-                PEER_LIST_TIMEOUT,
-            ) {
-                for tool in v["tools"].as_array().into_iter().flatten() {
-                    let name = tool["function"]["name"].as_str().unwrap_or("").to_owned();
-                    // A peer's task plane is used through that peer.
-                    let remote = name.starts_with("mcp__")
-                        || crate::task_orchestrator::TOOL_NAMES.contains(&name.as_str());
-                    if remote && seen.insert(name) {
-                        tools.push(tool.clone());
+        }
+        let misses: Vec<usize> = listings
+            .iter()
+            .enumerate()
+            .filter_map(|(position, entry)| entry.is_none().then_some(position))
+            .collect();
+        if !misses.is_empty() {
+            // Healthy peers answer independently: fetch them together so a
+            // slow peer does not add its latency to every other peer.
+            let fetched: Vec<(usize, Option<PeerListing>)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = misses
+                    .iter()
+                    .map(|&position| {
+                        let peer = peers[position].0;
+                        scope.spawn(move || (position, fetch_peer_listing(shared, peer)))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|handle| handle.join().ok())
+                    .collect()
+            });
+            let mut cache = peer_tool_cache().lock().unwrap_or_else(|p| p.into_inner());
+            for (position, entry) in fetched {
+                let Some(entry) = entry else {
+                    continue;
+                };
+                let key = (peers[position].1.clone(), peers[position].2);
+                if cache.entries.len() >= PEER_TOOL_CACHE_MAX
+                    && !cache.entries.contains_key(&key)
+                    && let Some(oldest) = cache.entries.keys().next().cloned()
+                {
+                    cache.entries.remove(&oldest);
+                }
+                listings[position] = Some(entry.clone());
+                cache.entries.insert(key, entry);
+            }
+        }
+        {
+            let mut cache = peer_tool_cache().lock().unwrap_or_else(|p| p.into_inner());
+            for (position, entry) in listings.iter().enumerate() {
+                let Some(entry) = entry else {
+                    continue;
+                };
+                for tool in &entry.tools {
+                    if let Some(name) = tool["function"]["name"].as_str()
+                        && name.starts_with("mcp__")
+                    {
+                        cache
+                            .owners
+                            .insert(name.to_owned(), peers[position].1.clone());
                     }
                 }
-                mcp_servers.extend(v["mcp_servers"].as_array().into_iter().flatten().cloned());
             }
+        }
+        for entry in listings.iter().flatten() {
+            for tool in &entry.tools {
+                let name = tool["function"]["name"].as_str().unwrap_or("").to_owned();
+                // A peer's task plane is used through that peer.
+                let remote = name.starts_with("mcp__")
+                    || crate::task_orchestrator::TOOL_NAMES.contains(&name.as_str());
+                if remote && seen.insert(name) {
+                    tools.push(tool.clone());
+                }
+            }
+            mcp_servers.extend(entry.mcp_servers.iter().cloned());
         }
     }
     let (_, catalog) =
@@ -337,7 +484,7 @@ fn executing_node(shared: &Shared, name: &str, arguments: &Value) -> String {
         || shared
             .mcp
             .iter()
-            .any(|m| m.tools().iter().any(|t| t.exposed == name))
+            .any(|server| server.find_tool(name).is_some())
     {
         return shared.config.node.id.clone();
     }
@@ -1216,7 +1363,7 @@ pub(crate) fn call_mcp(shared: &Shared, name: &str, request: &Value) -> (u16, Va
         other => other.clone(),
     };
     for server in &shared.mcp {
-        if let Some(tool) = server.tools().into_iter().find(|t| t.exposed == name) {
+        if let Some(tool) = server.find_tool(name) {
             if server.requires_approval(&tool.original) {
                 return enqueue_for_approval(shared, server, &tool, &arguments, "operator gate");
             }
@@ -1270,12 +1417,35 @@ pub(crate) fn call_mcp(shared: &Shared, name: &str, request: &Value) -> (u16, Va
     if !request["local_only"].as_bool().unwrap_or(false) {
         let mut forwarded = request.clone();
         forwarded["local_only"] = Value::Bool(true);
+        // The peer that listed this tool is asked first: one hop instead of
+        // probing every healthy peer in configuration order.
+        let owner = peer_owner(name);
+        if let Some(owner) = owner.as_deref() {
+            let peer = shared
+                .config
+                .peers
+                .iter()
+                .find(|peer| shared.peer_healthy(&peer.id) && shared.peer_url(peer) == owner);
+            if let Some(peer) = peer
+                && let Some((status, v)) = post_peer(
+                    &shared.peer_url(peer),
+                    "/v1/tools/call",
+                    &forwarded,
+                    shared.token.as_deref(),
+                    PEER_CALL_TIMEOUT,
+                )
+                && status != 400
+            {
+                return (status, v);
+            }
+        }
         for peer in &shared.config.peers {
-            if !shared.peer_healthy(&peer.id) {
+            let url = shared.peer_url(peer);
+            if !shared.peer_healthy(&peer.id) || owner.as_deref() == Some(url.as_str()) {
                 continue;
             }
             if let Some((status, v)) = post_peer(
-                &shared.peer_url(peer),
+                &url,
                 "/v1/tools/call",
                 &forwarded,
                 shared.token.as_deref(),

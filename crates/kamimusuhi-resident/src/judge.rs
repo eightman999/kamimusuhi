@@ -9,7 +9,10 @@
 //! verdict is a decision, but an absent judge is never a silent yes.
 //! Every adjudication is appended to `logs/judge` for audit.
 
-use std::time::Instant;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -18,6 +21,7 @@ use crate::router::RouteRequest;
 use crate::state::{RouteEvent, Shared};
 
 /// The judge's ruling on one tool call.
+#[derive(Clone)]
 pub enum Verdict {
     /// Execute the call as requested.
     Allow,
@@ -56,6 +60,145 @@ ESCALATE … 人間の操作者が決めるべき重大または曖昧な操作�
 - 画面を見る、ウィンドウを前面にする、文字を入力する等の通常操作は ALLOW でよい
 ";
 
+/// Repeated safe calls should not pay for a judge round-trip. A verdict is
+/// reused only when every input that shaped it matches; the tier/endpoint
+/// fingerprint keeps separate fixtures (and separate deployments) apart.
+const VERDICT_CACHE_TTL: Duration = Duration::from_secs(300);
+const VERDICT_DENY_TTL: Duration = Duration::from_secs(60);
+const VERDICT_CACHE_MAX: usize = 256;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct VerdictKey {
+    judge_model: String,
+    policy_hash: u64,
+    fingerprint: u64,
+    server: String,
+    tool: String,
+    arguments_hash: u64,
+}
+
+struct CachedVerdict {
+    at: Instant,
+    verdict: Verdict,
+}
+
+fn verdict_cache() -> &'static Mutex<HashMap<VerdictKey, CachedVerdict>> {
+    static CACHE: OnceLock<Mutex<HashMap<VerdictKey, CachedVerdict>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The routing topology is part of the key: two test fixtures on different
+/// ports, or a pinned busy tier vs. a fresh one, cannot share a verdict.
+fn config_fingerprint(shared: &Shared) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    shared.config.node.id.hash(&mut hasher);
+    shared.config.tool_judge.model.hash(&mut hasher);
+    shared.config.tool_judge.policy.hash(&mut hasher);
+    for tier in &shared.config.tiers {
+        tier.name.hash(&mut hasher);
+        tier.base_url.hash(&mut hasher);
+        tier.model.hash(&mut hasher);
+        tier.node_local.hash(&mut hasher);
+        tier.peer_local_only.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn canonical_arguments(value: &Value) -> String {
+    fn write(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (position, key) in keys.into_iter().enumerate() {
+                    if position > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String(key.clone()).to_string());
+                    out.push(':');
+                    write(&map[key], out);
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for (position, item) in items.iter().enumerate() {
+                    if position > 0 {
+                        out.push(',');
+                    }
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(value, &mut out);
+    out
+}
+
+fn cache_key(shared: &Shared, server: &str, tool: &str, arguments: &Value) -> VerdictKey {
+    let judge = &shared.config.tool_judge;
+    VerdictKey {
+        judge_model: judge.model.clone(),
+        policy_hash: hash_text(judge.policy.as_deref().unwrap_or("")),
+        fingerprint: config_fingerprint(shared),
+        server: server.to_owned(),
+        tool: tool.to_owned(),
+        arguments_hash: hash_text(&canonical_arguments(arguments)),
+    }
+}
+
+fn cache_get(key: &VerdictKey) -> Option<Verdict> {
+    let cache = verdict_cache().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = cache.get(key)?;
+    let ttl = match entry.verdict {
+        Verdict::Deny(_) => VERDICT_DENY_TTL,
+        _ => VERDICT_CACHE_TTL,
+    };
+    (entry.at.elapsed() <= ttl).then(|| entry.verdict.clone())
+}
+
+fn cache_insert(key: VerdictKey, verdict: &Verdict) {
+    // Escalations depend on judge availability, not on the call; caching
+    // one would keep routing a healthy judge's traffic to the operator.
+    if matches!(verdict, Verdict::Escalate(_)) {
+        return;
+    }
+    let mut cache = verdict_cache().lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|_, entry| {
+        let ttl = match entry.verdict {
+            Verdict::Deny(_) => VERDICT_DENY_TTL,
+            _ => VERDICT_CACHE_TTL,
+        };
+        entry.at.elapsed() <= ttl
+    });
+    if cache.len() >= VERDICT_CACHE_MAX
+        && !cache.contains_key(&key)
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.at)
+            .map(|(key, _)| key.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(
+        key,
+        CachedVerdict {
+            at: Instant::now(),
+            verdict: verdict.clone(),
+        },
+    );
+}
+
 /// Ask the judge model about one call. Never panics; failures map to the
 /// configured fallback so the call site only matches on the ruling.
 pub fn check(
@@ -66,32 +209,72 @@ pub fn check(
     arguments: &Value,
 ) -> Verdict {
     let started = Instant::now();
+    let key = cache_key(shared, server, tool, arguments);
+    if let Some(verdict) = cache_get(&key) {
+        audit(
+            shared, server, tool, &verdict, None, arguments, started, true,
+        );
+        return verdict;
+    }
     let (result, route) = ask(shared, server, tool, description, arguments);
+    let cacheable = result.is_ok();
     let verdict = result.unwrap_or_else(|error| match shared.config.tool_judge.on_unavailable {
         JudgeUnavailable::Approval => Verdict::Escalate(format!("判定不能: {error}")),
         JudgeUnavailable::Deny => Verdict::Deny(format!("判定不能: {error}")),
     });
-    let (name, reason) = match &verdict {
+    audit(
+        shared,
+        server,
+        tool,
+        &verdict,
+        route.as_ref(),
+        arguments,
+        started,
+        false,
+    );
+    if cacheable {
+        cache_insert(key, &verdict);
+    }
+    verdict
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit(
+    shared: &Shared,
+    server: &str,
+    tool: &str,
+    verdict: &Verdict,
+    route: Option<&RouteEvent>,
+    arguments: &Value,
+    started: Instant,
+    cached: bool,
+) {
+    let (name, reason) = match verdict {
         Verdict::Allow => ("allow", String::new()),
         Verdict::Deny(reason) => ("deny", reason.clone()),
         Verdict::Escalate(reason) => ("escalate", reason.clone()),
     };
-    let _ = shared.spool.append_sync(
-        "logs/judge",
-        json!({
-            "server": server,
-            "tool": tool,
-            "verdict": name,
-            "reason": reason,
-            "requested_model": shared.config.tool_judge.model,
-            "model": route.as_ref().and_then(|event| event.model.as_deref()),
-            "tier": route.as_ref().and_then(|event| event.tier.as_deref()),
-            "attempts": route.as_ref().map(|event| &event.attempts),
-            "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "arguments": bounded(&arguments.to_string(), MAX_ARGUMENT_CHARS),
-        }),
-    );
-    verdict
+    let record = json!({
+        "server": server,
+        "tool": tool,
+        "verdict": name,
+        "reason": reason,
+        "cached": cached,
+        "requested_model": shared.config.tool_judge.model,
+        "model": route.and_then(|event| event.model.as_deref()),
+        "tier": route.and_then(|event| event.tier.as_deref()),
+        "attempts": route.map(|event| &event.attempts),
+        "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "arguments": bounded(&arguments.to_string(), MAX_ARGUMENT_CHARS),
+    });
+    // A fresh ruling is a durable decision and is fsynced. A cached repeat
+    // is only an access record; a page-cache append keeps the audit trail
+    // without putting a disk flush on every safe, repeated call.
+    let _ = if cached {
+        shared.spool.append("logs/judge", record)
+    } else {
+        shared.spool.append_sync("logs/judge", record)
+    };
 }
 
 fn bounded(text: &str, limit: usize) -> String {

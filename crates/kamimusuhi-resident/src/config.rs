@@ -1040,6 +1040,11 @@ pub struct TierConfig {
     /// tiers are trusted with persona memory; free/metered tiers fail closed.
     #[serde(default)]
     pub privacy_ok_for_private_memory: Option<bool>,
+    /// Provider contractually retains nothing (`kamimusuhi_zdr_required`).
+    /// HAI and tiers whose privacy declaration already permits private
+    /// memory are treated as ZDR even when this flag is omitted.
+    #[serde(default)]
+    pub zdr_ok: bool,
     /// Maximum prompt tokens accepted by this tier, when known.
     #[serde(default)]
     pub context_limit_tokens: Option<u64>,
@@ -1070,6 +1075,10 @@ pub struct TierConfig {
     /// for `FAST_CHAT`). Privacy, health and spend limits still apply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefer_lanes: Vec<kamimusuhi_runtime::route_gate::RouteLane>,
+    /// Optional per-session routing header name (e.g. `x-opencode-session`
+    /// required by OpenCode Go for routing & prompt caching).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_header: Option<String>,
 }
 
 impl TierConfig {
@@ -1106,6 +1115,10 @@ pub struct ProviderCapacityConfig {
     pub max_concurrent: Option<usize>,
     #[serde(default)]
     pub windows: Vec<ProviderRequestWindow>,
+    /// Unix epoch seconds at which a prepaid quota (Genspark, annual plans)
+    /// expires. Used only as a routing tie-breaker: spend it before it dies.
+    #[serde(default)]
+    pub prepaid_expires_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1113,6 +1126,14 @@ pub struct ProviderCapacityConfig {
 pub struct ProviderRequestWindow {
     pub seconds: u64,
     pub max_requests: u32,
+    /// Optional token ceiling for the same rolling window. `None` keeps the
+    /// request-count-only behaviour of earlier configs.
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    /// Optional USD ceiling for the same rolling window. `None` keeps the
+    /// request-count-only behaviour of earlier configs.
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1192,6 +1213,7 @@ fn default_provider_capacity() -> BTreeMap<String, ProviderCapacityConfig> {
         ProviderCapacityConfig {
             max_concurrent: Some(1),
             windows: Vec::new(),
+            prepaid_expires_at: None,
         },
     )])
 }
@@ -1486,7 +1508,12 @@ impl Config {
                 || limits.max_concurrent == Some(0)
                 || limits.windows.len() > 8
                 || limits.windows.iter().any(|window| {
-                    !(1..=31 * 86400).contains(&window.seconds) || window.max_requests == 0
+                    !(1..=31 * 86400).contains(&window.seconds)
+                        || window.max_requests == 0
+                        || window.max_tokens == Some(0)
+                        || window
+                            .max_cost_usd
+                            .is_some_and(|v| !v.is_finite() || v <= 0.0)
                 })
             {
                 return Err(format!(
@@ -1719,6 +1746,27 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn provider_capacity_and_tiers_accept_pre_wave8_shapes() {
+        let capacity: ProviderCapacityConfig = serde_json::from_value(json!({
+            "max_concurrent": 2,
+            "windows": [{"seconds": 60, "max_requests": 5}]
+        }))
+        .expect("old capacity shape");
+        assert_eq!(capacity.prepaid_expires_at, None);
+        assert_eq!(capacity.windows[0].max_tokens, None);
+        assert_eq!(capacity.windows[0].max_cost_usd, None);
+        assert_eq!(capacity.windows[0].seconds, 60);
+        assert_eq!(capacity.windows[0].max_requests, 5);
+
+        let tier: TierConfig = serde_json::from_value(json!({
+            "name": "t", "base_url": "http://example.invalid/v1", "model": "m"
+        }))
+        .expect("tier defaults");
+        assert!(!tier.zdr_ok, "ZDR stays opt-in");
+    }
 
     #[test]
     fn deploy_examples_parse() {

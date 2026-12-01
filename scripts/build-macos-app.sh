@@ -2,7 +2,7 @@
 # Build the resident dialogue surface as a double-clickable macOS app.
 #
 #   scripts/build-macos-app.sh            # -> target/macos/Kamimusuhi.app
-#   scripts/build-macos-app.sh --install  # also copy to ~/Applications
+#   scripts/build-macos-app.sh --install  # install single app to /Applications & remove duplicates
 #
 # The app runs kamimusuhi-desktop in its default (resident) mode. Connection
 # settings come from the same places as the CLI: $KAMIMUSUHI_URL is not set
@@ -77,9 +77,9 @@ codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "note: ad-hoc codesign 
 echo "built $APP"
 
 if $install; then
-  dest="$HOME/Applications/$NAME.app"
-  mkdir -p "$HOME/Applications"
-  rm -rf "$dest"
+  dest="/Applications/$NAME.app"
+  rm -rf "$dest" "$HOME/Applications/$NAME.app"
   cp -R "$APP" "$dest"
-  echo "installed $dest"
+  rm -rf "$APP"
+  echo "installed single app at $dest (removed duplicates)"
 fi

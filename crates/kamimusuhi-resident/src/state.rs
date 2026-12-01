@@ -3,7 +3,7 @@
 //! Probe threads write here; the HTTP server and router only read. Nothing
 //! in this module performs I/O.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
@@ -26,6 +26,13 @@ pub struct ProbeResult {
     pub latency_ms: u64,
     pub consecutive_failures: u32,
     pub error: Option<String>,
+    /// Verified completion successes observed by the router.
+    pub completed_ok: u64,
+    /// EWMA of verified full-completion latency (ms).
+    pub completion_ewma_ms: f64,
+    /// Last 32 verified completion latencies (not rendered directly).
+    #[serde(skip)]
+    completion_latencies: VecDeque<u64>,
     /// Probe-specific payload (peer health document, balance, GPU list…).
     #[serde(skip_serializing_if = "Value::is_null")]
     pub detail: Value,
@@ -50,6 +57,41 @@ impl ProbeResult {
                 self.error = Some(error);
             }
         }
+    }
+
+    /// Add one verified completion to the lightweight latency ring. This is
+    /// a real upstream completion, not a `/models` probe: callers only
+    /// record after a usable response was accepted.
+    pub fn observe_completion(&mut self, latency_ms: u64) {
+        self.completed_ok = self.completed_ok.saturating_add(1);
+        let sample = latency_ms as f64;
+        self.completion_ewma_ms = if self.completion_latencies.is_empty() {
+            sample
+        } else {
+            // 0.3 gives recent completions meaningful weight without letting
+            // one slow response dominate the routing tie-breaker.
+            0.3 * sample + 0.7 * self.completion_ewma_ms
+        };
+        if self.completion_latencies.len() >= 32 {
+            self.completion_latencies.pop_front();
+        }
+        self.completion_latencies.push_back(latency_ms);
+    }
+
+    pub fn completion_ewma(&self) -> Option<f64> {
+        (self.completed_ok > 0).then_some(self.completion_ewma_ms)
+    }
+
+    pub fn latency_p50_ms(&self) -> u64 {
+        percentile(&self.completion_latencies, 50)
+    }
+
+    pub fn latency_p90_ms(&self) -> u64 {
+        percentile(&self.completion_latencies, 90)
+    }
+
+    pub fn completion_samples(&self) -> usize {
+        self.completion_latencies.len()
     }
 
     fn view(&self) -> Value {
@@ -124,7 +166,7 @@ pub struct RouteSkip {
     pub reason: &'static str,
 }
 
-pub use crate::provider_capacity::Admission as ProviderAdmission;
+pub use crate::provider_capacity::{Admission as ProviderAdmission, CapacityPeek};
 
 pub struct Shared {
     pub config: Config,
@@ -185,6 +227,18 @@ pub struct Shared {
 
 fn read<T: Clone>(lock: &RwLock<T>) -> T {
     lock.read().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Nearest-rank percentile over at most 32 samples. Empty yields 0, which
+/// sorts unmeasured tiers first without pretending a latency was observed.
+fn percentile(samples: &VecDeque<u64>, percent: usize) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sorted: Vec<u64> = samples.iter().copied().collect();
+    sorted.sort_unstable();
+    let index = (percent * sorted.len() / 100).min(sorted.len() - 1);
+    sorted[index]
 }
 
 impl Shared {
@@ -356,7 +410,7 @@ impl Shared {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .get(name)
-            .is_some_and(|r| r.healthy)
+            .is_some_and(|r| r.healthy && r.detail["configured_model_listed"] != false)
     }
 
     /// Whether the peer's last health probe succeeded. A peer that fails
@@ -376,7 +430,12 @@ impl Shared {
         if matches!(outcome, Ok(Value::Null)) {
             // A successful completion (possibly a manual override) must not
             // rewrite what the last model catalog actually advertised.
-            if entry.detail["configured_model_listed"] != false {
+            if entry.detail["configured_model_listed"] == false {
+                entry.healthy = false;
+                entry
+                    .error
+                    .get_or_insert_with(|| "configured model not listed in /models".to_owned());
+            } else {
                 let catalog = entry.detail.take();
                 entry.record(Ok(catalog), latency_ms);
             }
@@ -387,23 +446,76 @@ impl Shared {
 
     /// A successful catalog request is only discovery evidence. A response
     /// listing other models marks this configured route as unavailable.
-    pub(crate) fn set_tier_probe(
-        &self,
-        name: &str,
-        outcome: Result<Value, String>,
-        latency_ms: u64,
-    ) {
+    pub fn set_tier_probe(&self, name: &str, outcome: Result<Value, String>, latency_ms: u64) {
         let mut tiers = self.tiers.write().unwrap_or_else(|p| p.into_inner());
         let entry = tiers.entry(name.to_owned()).or_default();
         match outcome {
             Ok(detail) if detail["configured_model_listed"] == false => {
                 entry.record(
-                    Err("configured model missing from /models".into()),
+                    Err("configured model not listed in /models".into()),
                     latency_ms,
                 );
+                // Keep the discovery payload (`configured_model_listed` must
+                // stay false) even though the route is now unhealthy.
                 entry.detail = detail;
             }
             outcome => entry.record(outcome, latency_ms),
+        }
+    }
+
+    /// Record one verified completion latency for routing tie-breakers.
+    pub(crate) fn record_tier_completion(&self, name: &str, latency_ms: u64) {
+        self.tiers
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(name.to_owned())
+            .or_default()
+            .observe_completion(latency_ms);
+    }
+
+    /// Non-blocking provider-capacity snapshot for one account group. Used by
+    /// the router before dispatch and by the routing benchmarks.
+    pub fn capacity_peek(&self, group: &str) -> CapacityPeek {
+        self.provider_capacity
+            .peek(group, self.config.routing.provider_capacity.get(group))
+    }
+
+    /// Reserve and immediately release one admission. Returns the denial
+    /// code when the group is busy, cooling down or out of window quota.
+    pub fn capacity_admit(&self, group: &str) -> Option<&'static str> {
+        let limits = self.config.routing.provider_capacity.get(group);
+        let lease = match self.provider_capacity.acquire(group, limits, None) {
+            Ok(lease) => lease,
+            Err(denied) => return Some(denied.code()),
+        };
+        lease.admit().err().map(|denied| denied.code())
+    }
+
+    /// Charge a completed request's tokens/spend against rolling windows.
+    pub fn capacity_record_usage(&self, group: &str, tokens: u64, cost_usd: f64) {
+        self.provider_capacity.record_usage(
+            group,
+            self.config.routing.provider_capacity.get(group),
+            tokens,
+            cost_usd,
+        );
+    }
+
+    /// Hold one admission slot for `action`. Diagnostics and routing
+    /// benchmarks use this to observe busy-tier demotion without a network
+    /// call. If the group is already unavailable `action` still runs.
+    pub fn with_capacity_hold<R>(&self, group: &str, action: impl FnOnce() -> R) -> R {
+        let limits = self.config.routing.provider_capacity.get(group);
+        let _lease = self.provider_capacity.acquire(group, limits, None).ok();
+        action()
+    }
+
+    /// Bench a group for `duration` as an upstream 429 would, escalating the
+    /// consecutive-failure backoff exactly like the router.
+    pub fn capacity_cool_down(&self, group: &str, duration: Duration) {
+        let limits = self.config.routing.provider_capacity.get(group);
+        if let Ok(lease) = self.provider_capacity.acquire(group, limits, None) {
+            lease.cool_down(duration);
         }
     }
 

@@ -512,4 +512,26 @@ mod tests {
         let err = bearer(Some("KAMIMUSUHI_TEST_UNSET_VAR")).expect_err("unset");
         assert!(err.contains("KAMIMUSUHI_TEST_UNSET_VAR"));
     }
+
+    #[test]
+    fn catalog_miss_is_explicit_in_the_probe_detail() {
+        use kamimusuhi_testkit::http_fixture::{FixtureResponse, FixtureServer};
+
+        let catalog = r#"{"data":[{"id":"other-model"}]}"#;
+        let server = FixtureServer::always(FixtureResponse::RawHttp {
+            response: format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{catalog}",
+                catalog.len()
+            ),
+        })
+        .expect("fixture");
+        let tier: crate::config::TierConfig = serde_json::from_value(json!({
+            "name": "hai", "billing": "subscription", "base_url": server.base_url(),
+            "model": "configured-model", "privacy_ok_for_private_memory": true
+        }))
+        .expect("tier");
+        let detail = probe_tier(&tier).expect("catalog");
+        assert_eq!(detail["configured_model_listed"], false);
+        assert_eq!(detail["models"], 1);
+    }
 }

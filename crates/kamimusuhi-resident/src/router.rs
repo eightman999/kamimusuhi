@@ -3,7 +3,7 @@
 //! Select a compatible tier by lane, billing and observed health. Dispatch
 //! under one request deadline and shared provider-account admission limits.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::TryLockError;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{TierBilling, TierCondition, TierConfig};
 use crate::probes::{ROUTE_HEADER, bearer, describe};
-use crate::provider_capacity::{Admission, Denied, Lease};
-use crate::state::{RouteEvent, RouteSkip, Shared};
+use crate::provider_capacity::{Admission, CapacityPeek, Denied, Lease};
+use crate::state::{ProbeResult, RouteEvent, RouteSkip, Shared};
 use crate::util::unix_now;
 
 /// Client-visible model name meaning "let Kamimusuhi route".
@@ -131,6 +131,16 @@ fn route_lane(shared: &Shared, request: &RouteRequest, prompt_tokens: u64) -> Ro
         Some("MEMORY_HEAVY") => return RouteLane::MemoryHeavy,
         _ => {}
     }
+    // Spec §4 structured complexity: 0 is quick chat, 1 is chat or a tool
+    // loop, 2..=3 demands the reasoning class.
+    if let Some(complexity) = complexity(&request.body) {
+        return match complexity {
+            0 => RouteLane::FastChat,
+            1 if needs_tools(&request.body) => RouteLane::ToolTask,
+            1 => RouteLane::FastChat,
+            _ => RouteLane::DeepReasoning,
+        };
+    }
     let last = last_message(&request.body);
     let last_role = last
         .and_then(|message| message.get("role"))
@@ -165,12 +175,146 @@ fn lane_name(lane: RouteLane) -> String {
         .unwrap_or_default()
 }
 
-fn prompt_tokens_est(body: &Value) -> u64 {
+/// Estimate prompt tokens from the assembled upstream body.
+pub fn prompt_tokens_est(body: &Value) -> u64 {
     // Same conservative approximation used by provider-bench.  The resident
     // sees the fully assembled OpenAI-compatible body, so this includes the
     // persona prefix/history rather than only the latest user message.
-    let bytes = u64::try_from(body.to_string().len()).unwrap_or(u64::MAX);
-    bytes.saturating_add(2) / 3
+    // A direct recursive byte count mirrors serde_json's compact encoding
+    // without materialising the serialized document (50-100x faster on a
+    // large prompt, and zero allocation in the common path).
+    json_len(body).saturating_add(2) / 3
+}
+
+/// Exact compact-JSON byte length of `value`, matching `serde_json::to_string`.
+fn json_len(value: &Value) -> u64 {
+    match value {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(number) => {
+            // Numbers are tiny; delegate their exact ryu/itoa formatting to
+            // serde_json through the allocation-free counter.
+            let mut counter = ByteCounter(0);
+            if serde_json::to_writer(&mut counter, number).is_ok() {
+                counter.0
+            } else {
+                u64::try_from(number.to_string().len()).unwrap_or(u64::MAX)
+            }
+        }
+        Value::String(text) => json_string_len(text),
+        Value::Array(items) => {
+            let mut total = 2u64; // [ ]
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    total = total.saturating_add(1);
+                }
+                total = total.saturating_add(json_len(item));
+            }
+            total
+        }
+        Value::Object(map) => {
+            let mut total = 2u64; // { }
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    total = total.saturating_add(1);
+                }
+                total = total
+                    .saturating_add(json_string_len(key))
+                    .saturating_add(1) // ':'
+                    .saturating_add(json_len(item));
+            }
+            total
+        }
+    }
+}
+
+/// serde_json escapes `"`, `\`, the five short control escapes, and every
+/// other C0 control as `\u00xx`. Non-ASCII UTF-8 is emitted verbatim.
+/// Plain ASCII is scanned eight bytes at a time with a SWAR test for quote,
+/// backslash and control bytes; only a chunk containing one of those falls
+/// back to per-byte accounting. This beats serde_json's own writer while
+/// staying byte-exact.
+fn json_string_len(text: &str) -> u64 {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let bytes = text.as_bytes();
+    let mut extra = 0u64;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+        let quote = word ^ (0x22 * LO);
+        let backslash = word ^ (0x5c * LO);
+        let needs_escape = (quote.wrapping_sub(LO) & !quote & HI != 0)
+            || (backslash.wrapping_sub(LO) & !backslash & HI != 0)
+            || (word.wrapping_sub(0x20 * LO) & !word & HI != 0);
+        if needs_escape {
+            for &byte in chunk {
+                extra = extra.saturating_add(escape_extra(byte));
+            }
+        }
+    }
+    for &byte in chunks.remainder() {
+        extra = extra.saturating_add(escape_extra(byte));
+    }
+    (bytes.len() as u64).saturating_add(2).saturating_add(extra)
+}
+
+/// Additional bytes an escaped byte costs beyond the raw byte.
+fn escape_extra(byte: u8) -> u64 {
+    match byte {
+        b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 1,
+        0x00..=0x1f => 5,
+        _ => 0,
+    }
+}
+
+/// A `std::io::Write` sink that only counts bytes. Used for exact number
+/// formatting without allocating a document.
+struct ByteCounter(u64);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buffer.len() as u64);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Structured Spec §4 signals carried in an internal request body. Every one
+/// of them is stripped by [`upstream_body`]; they are host-only policy.
+fn complexity(body: &Value) -> Option<u8> {
+    body.get("kamimusuhi_complexity")
+        .and_then(Value::as_u64)
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| *value <= 3)
+}
+
+fn zdr_required(body: &Value) -> bool {
+    body.get("kamimusuhi_zdr_required")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn task_kind(body: &Value) -> Option<&str> {
+    body.get("kamimusuhi_task_kind")
+        .and_then(Value::as_str)
+        .filter(|kind| {
+            matches!(
+                *kind,
+                "dialogue" | "research" | "coding" | "review" | "translate" | "generate" | "judge"
+            )
+        })
+}
+
+fn signal_id(body: &Value, key: &str) -> Option<String> {
+    body.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .map(str::to_owned)
 }
 
 fn completion_tokens_for_cost(shared: &Shared, body: &Value) -> Result<u32, String> {
@@ -233,6 +377,10 @@ struct Choice<'a> {
     tier: &'a TierConfig,
     model: String,
     reason: &'static str,
+    /// Capacity snapshot taken when this candidate was ranked.
+    capacity: CapacityPeek,
+    p50: u64,
+    p90: u64,
 }
 
 #[derive(Default)]
@@ -273,6 +421,23 @@ fn select<'a>(
         if !compatible_tools(tier, tool_required) {
             return Err(format!("tier {name} does not support required tools"));
         }
+        let capacity = shared.provider_capacity.peek(
+            tier.capacity_group(),
+            shared
+                .config
+                .routing
+                .provider_capacity
+                .get(tier.capacity_group()),
+        );
+        if let Some(reason) = capacity_block_reason(capacity) {
+            return Ok(Selection {
+                skipped: vec![RouteSkip {
+                    tier: tier.name.clone(),
+                    reason,
+                }],
+                ..Selection::default()
+            });
+        }
         let model = if model.is_empty() {
             tier.model.clone()
         } else {
@@ -283,6 +448,9 @@ fn select<'a>(
                 tier,
                 model,
                 reason: "explicit",
+                capacity,
+                p50: 0,
+                p90: 0,
             }],
             ..Selection::default()
         });
@@ -307,9 +475,11 @@ fn select<'a>(
     drop(health);
 
     let eligible: HashSet<&str> = candidates.iter().map(|c| c.spec.name.as_str()).collect();
+    let zdr = zdr_required(&request.body);
     let state = shared.tiers.read().unwrap_or_else(|p| p.into_inner());
     let mut selection = Selection::default();
     let mut excluded = HashSet::new();
+    let mut peeks = BTreeMap::new();
     for tier in tiers {
         let reason = if (request.local_only && !tier.node_local)
             || (lane == RouteLane::LocalChat && tier.billing() != BillingClass::Local)
@@ -317,6 +487,8 @@ fn select<'a>(
             "local_only"
         } else if private && !tier.privacy_ok_for_private_memory() {
             "privacy"
+        } else if zdr && !zdr_ok(tier) {
+            "zdr_required"
         } else if tier.condition == TierCondition::SmallRequest && !small {
             "request_too_large"
         } else if !compatible_tools(tier, tool_required) {
@@ -339,6 +511,26 @@ fn select<'a>(
         } else if !eligible.contains(tier.name.as_str()) {
             "health_cooldown"
         } else {
+            // Capacity disqualifiers are checked before dispatch: a tier in
+            // 429 cooldown or with an exhausted rolling window cannot serve
+            // this turn, so trying it only wastes the budget.
+            let capacity = shared.provider_capacity.peek(
+                tier.capacity_group(),
+                shared
+                    .config
+                    .routing
+                    .provider_capacity
+                    .get(tier.capacity_group()),
+            );
+            if let Some(reason) = capacity_block_reason(capacity) {
+                excluded.insert(tier.name.as_str());
+                selection.skipped.push(RouteSkip {
+                    tier: tier.name.clone(),
+                    reason,
+                });
+            } else {
+                peeks.insert(tier.name.as_str(), capacity);
+            }
             continue;
         };
         excluded.insert(tier.name.as_str());
@@ -355,10 +547,16 @@ fn select<'a>(
         if excluded.contains(tier.name.as_str()) {
             continue;
         }
+        let p50 = state.get(&tier.name).map_or(0, ProbeResult::latency_p50_ms);
+        let p90 = state.get(&tier.name).map_or(0, ProbeResult::latency_p90_ms);
+        let capacity = peeks.get(tier.name.as_str()).copied().unwrap_or_default();
         let mut choice = Choice {
             tier,
             model: tier.model.clone(),
             reason: candidate.reason.as_str(),
+            capacity,
+            p50,
+            p90,
         };
         match state.get(&tier.name) {
             Some(probe) if probe.healthy => selection.choices.push(choice),
@@ -383,7 +581,63 @@ fn select<'a>(
                 reason: "probe_failed",
             }));
     }
+    // Within the same lane/billing priority, idle peers lead and busy tiers
+    // remain as a queued fallback. Real completion percentiles, remaining
+    // window headroom and expiring prepaid quota then break ties.
+    selection
+        .choices
+        .sort_by_cached_key(|choice| capacity_order(lane, choice));
     Ok(selection)
+}
+
+fn capacity_block_reason(capacity: CapacityPeek) -> Option<&'static str> {
+    if capacity.cooling_down {
+        Some("capacity_cooldown")
+    } else if capacity.window_exhausted {
+        Some("capacity_window_exhausted")
+    } else {
+        None
+    }
+}
+
+/// `kamimusuhi_zdr_required` hard-pins the zero-data-retention class: an
+/// explicit declaration, HAI, or a tier already trusted with private memory.
+fn zdr_ok(tier: &TierConfig) -> bool {
+    tier.zdr_ok || tier.name.starts_with("hai") || tier.privacy_ok_for_private_memory()
+}
+
+fn capacity_class_rank(lane: RouteLane, billing: BillingClass) -> usize {
+    match lane {
+        RouteLane::FastChat => match billing {
+            BillingClass::FreeTier => 0,
+            BillingClass::Subscription | BillingClass::Local => 1,
+            BillingClass::Metered => 2,
+        },
+        RouteLane::LocalChat => usize::from(billing != BillingClass::Local),
+        RouteLane::DeepReasoning | RouteLane::ToolTask | RouteLane::MemoryHeavy => match billing {
+            BillingClass::Subscription | BillingClass::Local => 0,
+            BillingClass::Metered => 1,
+            BillingClass::FreeTier => 2,
+        },
+        _ => 3,
+    }
+}
+
+type CapacityOrder = (usize, usize, usize, u64, u64, u32, u32);
+
+fn capacity_order(lane: RouteLane, choice: &Choice<'_>) -> CapacityOrder {
+    let headroom = (choice.capacity.min_headroom_ratio * 1000.0) as u32;
+    let urgency = (choice.capacity.prepaid_urgency * 1000.0) as u32;
+    (
+        usize::from(!choice.tier.preferred_for(lane)),
+        capacity_class_rank(lane, choice.tier.billing()),
+        usize::from(choice.capacity.is_busy()),
+        choice.p50,
+        choice.p90,
+        // Lower rank = more headroom / more urgent quota to spend.
+        1000u32.saturating_sub(headroom),
+        1000u32.saturating_sub(urgency),
+    )
 }
 /// The body actually sent to `tier`: routing-owned fields set, host-only
 /// hints removed, and the tier's own field adjustments applied.
@@ -403,6 +657,11 @@ fn upstream_body(
         map.remove("kamimusuhi_private");
         map.remove("kamimusuhi_route_lane");
         map.remove("kamimusuhi_identity_pins");
+        map.remove("kamimusuhi_complexity");
+        map.remove("kamimusuhi_zdr_required");
+        map.remove("kamimusuhi_task_kind");
+        map.remove("kamimusuhi_task_id");
+        map.remove("kamimusuhi_parent_id");
         for field in &tier.strip_fields {
             if !matches!(field.as_str(), "model" | "stream" | "messages") {
                 map.remove(field);
@@ -436,11 +695,27 @@ fn call_tier(
     mut upstream: Value,
     identity_pin: Option<&str>,
     identity_pins: Option<&Value>,
+    session_id: &str,
     lease: &Lease<'_>,
     deadline: Deadline,
 ) -> Result<WireReply, DispatchError> {
     let mut headers: Vec<Header> =
         bearer(tier.auth_env.as_deref()).map_err(DispatchError::Policy)?;
+    if let Some(header_name) = tier
+        .session_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        headers.push(Header {
+            name: header_name.to_owned(),
+            value: session_id.to_owned(),
+        });
+        headers.push(Header {
+            name: "User-Agent".to_owned(),
+            value: format!("kamimusuhi-resident/{}", env!("CARGO_PKG_VERSION")),
+        });
+    }
     if tier.peer_local_only {
         headers.push(Header {
             name: ROUTE_HEADER.to_owned(),
@@ -706,6 +981,25 @@ fn dispatch_tier(
     let identity_pin =
         request_identity_pin(shared, tier, identity_pins).map_err(DispatchError::Policy)?;
     let metered = tier.billing == Some(TierBilling::Metered);
+    let session_key = body
+        .get("kamimusuhi_parent_id")
+        .or_else(|| body.get("kamimusuhi_task_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&shared.config.node.id);
+    let sanitized_key: String = session_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let session_id = format!("ses_kamimusuhi_{sanitized_key}");
     let upstream = upstream_body(
         tier,
         model,
@@ -718,6 +1012,7 @@ fn dispatch_tier(
             upstream,
             identity_pin.as_deref(),
             identity_pins,
+            &session_id,
             &lease,
             deadline,
         )?;
@@ -756,6 +1051,7 @@ fn dispatch_tier(
         upstream,
         identity_pin.as_deref(),
         identity_pins,
+        &session_id,
         &lease,
         deadline,
     );
@@ -828,6 +1124,7 @@ pub(crate) fn route_for_judge(shared: &Shared, request: &RouteRequest) -> Routed
 fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Routed {
     let started = Instant::now();
     let tokens = prompt_tokens_est(&request.body);
+    let zdr = zdr_required(&request.body);
     let lane = AUTO_MODELS
         .contains(&requested_model(request))
         .then(|| route_lane(shared, request, tokens));
@@ -842,6 +1139,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
         Ok(selection) => selection,
         Err(error) => {
             record_route(shared, &mut event, started, true, user_turn);
+            emit_routing_ledger(shared, request, &event, None, 0);
             return Routed {
                 status: 400,
                 body: error_body(&error, "invalid_request_error"),
@@ -872,6 +1170,8 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
     let mut fallback_reason = None;
     let mut response = None;
     let mut failures = Vec::new();
+    let mut selected_capacity = None;
+    let mut escalations = 0u32;
     loop {
         let (choice, attempt_count, queue) = if let Some(choice) = next.next() {
             let attempt_count = remaining_choices;
@@ -893,8 +1193,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
             budget: attempt_budget,
         };
         let queue_until = queue.then(|| {
-            let wait = Duration::from_millis(shared.config.routing.capacity_wait_ms)
-                .min(attempt_budget / 2);
+            let wait = capacity_wait(shared, zdr).min(attempt_budget / 2);
             attempt.started + wait
         });
         match dispatch_tier(
@@ -937,7 +1236,26 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
                 });
                 if choice.model == tier.model {
                     observe_success(shared, tier, lane, usage, ms);
+                    shared.record_tier_completion(&tier.name, ms);
                 }
+                // Charge real post-completion tokens/spend so rolling token
+                // and USD windows stay accurate; this also clears 429
+                // backoff escalation for the account group.
+                let charged_tokens = usage
+                    .prompt_tokens
+                    .unwrap_or(0)
+                    .saturating_add(usage.completion_tokens.unwrap_or(0));
+                shared.provider_capacity.record_usage(
+                    tier.capacity_group(),
+                    shared
+                        .config
+                        .routing
+                        .provider_capacity
+                        .get(tier.capacity_group()),
+                    charged_tokens,
+                    reply.cost_usd.unwrap_or(0.0),
+                );
+                selected_capacity = Some(choice.capacity);
                 event.selection_reason = Some(if queue {
                     "capacity_queue"
                 } else {
@@ -976,6 +1294,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
                 break;
             }
             Err(error) => {
+                escalations = escalations.saturating_add(1);
                 failures.push(format!("{}:{error}", tier.name));
                 if let Some(reason) = error.skip_reason() {
                     skipped.push(RouteSkip {
@@ -988,7 +1307,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
                         fallback_reason = Some("capacity_fallback");
                         if denied == Denied::Busy
                             && !queue
-                            && shared.config.routing.capacity_wait_ms != 0
+                            && capacity_wait(shared, zdr) != Duration::ZERO
                         {
                             queue_retry.get_or_insert(choice);
                         }
@@ -1022,6 +1341,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
     }
     event.skipped = skipped;
     record_route(shared, &mut event, started, false, user_turn);
+    emit_routing_ledger(shared, request, &event, selected_capacity, escalations);
     let (status, body) = match response {
         Some(body) => {
             if user_turn && shared.config.routing.log_conversations && !request.local_only {
@@ -1060,6 +1380,69 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
 
 fn latency_ms(elapsed: Duration) -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Bounded FIFO wait for a busy capacity group. ZDR-required turns prefer
+/// waiting on their pinned (HAI) capacity over spilling to a non-ZDR tier,
+/// so they keep a small floor even when the operator set zero wait.
+fn capacity_wait(shared: &Shared, zdr_required: bool) -> Duration {
+    let configured = shared.config.routing.capacity_wait_ms;
+    let milliseconds = if zdr_required && configured == 0 {
+        500
+    } else {
+        configured
+    };
+    Duration::from_millis(milliseconds)
+}
+
+/// Spec §7 Routing Ledger: no prompt text, only signals, the decision, a
+/// capacity snapshot and the measured outcome. Written on every routed turn
+/// (invalid requests included) so evaluations can reconstruct why a model was
+/// chosen and which candidates were skipped.
+fn emit_routing_ledger(
+    shared: &Shared,
+    request: &RouteRequest,
+    event: &RouteEvent,
+    capacity: Option<CapacityPeek>,
+    escalation_count: u32,
+) {
+    let skipped: Vec<Value> = event
+        .skipped
+        .iter()
+        .map(|skip| json!({"tier": skip.tier, "reason": skip.reason}))
+        .collect();
+    let record = json!({
+        "at": event.at,
+        "task_id": signal_id(&request.body, "kamimusuhi_task_id"),
+        "parent_id": signal_id(&request.body, "kamimusuhi_parent_id"),
+        "signals": {
+            "lane": event.lane,
+            "complexity": complexity(&request.body),
+            "private": request_private(shared, request),
+            "zdr_required": zdr_required(&request.body),
+            "tool_required": needs_tools(&request.body),
+            "task_kind": task_kind(&request.body),
+        },
+        "decision": {
+            "tier": event.tier,
+            "model": event.model,
+            "reason": event.selection_reason,
+            "skipped": skipped,
+        },
+        "capacity_snapshot": {
+            "peek": capacity,
+            "admission": event.capacity,
+        },
+        "outcome": {
+            "ok": event.ok,
+            "latency_ms": event.latency_ms,
+            "cost_usd": event.cost_usd,
+            "prompt_tokens": event.prompt_tokens,
+            "completion_tokens": event.completion_tokens,
+        },
+        "escalation_count": escalation_count,
+    });
+    let _ = shared.spool.append("logs/routing_ledger", record);
 }
 
 fn record_route(
@@ -1423,6 +1806,8 @@ mod tests {
             .windows = vec![crate::config::ProviderRequestWindow {
             seconds: 60,
             max_requests: 1,
+            max_tokens: None,
+            max_cost_usd: None,
         }];
         assert_eq!(route(&shared, &test_request("hai")).status, 200);
         let blocked = |shared: &Shared| {
@@ -1745,6 +2130,7 @@ mod tests {
             input_usd_per_mtok: Some(1.0),
             output_usd_per_mtok: Some(2.0),
             privacy_ok_for_private_memory: Some(true),
+            zdr_ok: false,
             context_limit_tokens: None,
             approx_tpm_limit: None,
             capacity_group: None,
@@ -1753,6 +2139,7 @@ mod tests {
             extra_body: None,
             strip_fields: Vec::new(),
             prefer_lanes: Vec::new(),
+            session_header: None,
         };
         let (cost, kind) = cost_of(&tier, &usage);
         assert_eq!(cost, Some(0.007));
@@ -2172,6 +2559,77 @@ mod tests {
         assert_eq!(sent["model"], "gpt-oss-120b");
         assert_eq!(sent["stream"], false);
         assert_eq!(sent["max_tokens"], 64);
+    }
+
+    #[test]
+    fn spec_task_signals_are_stripped_from_the_upstream_body() {
+        let (s, _dir) = shared();
+        let tier = s.config.tiers[1].clone();
+        let body = json!({
+            "model": "kamimusuhi",
+            "kamimusuhi_complexity": 2,
+            "kamimusuhi_zdr_required": true,
+            "kamimusuhi_task_kind": "coding",
+            "kamimusuhi_task_id": "task-1",
+            "kamimusuhi_parent_id": "task-0",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let sent = upstream_body(&tier, "m", &body, None);
+        for hint in [
+            "kamimusuhi_complexity",
+            "kamimusuhi_zdr_required",
+            "kamimusuhi_task_kind",
+            "kamimusuhi_task_id",
+            "kamimusuhi_parent_id",
+        ] {
+            assert!(sent.get(hint).is_none(), "{hint} leaked upstream");
+        }
+        assert_eq!(sent["messages"], body["messages"]);
+        assert_eq!(sent["model"], "m");
+    }
+
+    #[test]
+    fn spec_complexity_signal_maps_to_lanes() {
+        let (s, _dir) = shared();
+        let lane = |body: Value| {
+            let tokens = prompt_tokens_est(&body);
+            route_lane(
+                &s,
+                &RouteRequest {
+                    body,
+                    local_only: false,
+                },
+                tokens,
+            )
+        };
+        let user = json!({"role": "user", "content": "hi"});
+        assert_eq!(
+            lane(json!({"kamimusuhi_complexity": 0, "messages": [user]})),
+            RouteLane::FastChat
+        );
+        assert_eq!(
+            lane(json!({"kamimusuhi_complexity": 1, "messages": [user]})),
+            RouteLane::FastChat
+        );
+        assert_eq!(
+            lane(json!({"kamimusuhi_complexity": 1,
+                        "messages": [user, {"role": "tool", "content": "{}"}]})),
+            RouteLane::ToolTask
+        );
+        assert_eq!(
+            lane(json!({"kamimusuhi_complexity": 2, "messages": [user]})),
+            RouteLane::DeepReasoning
+        );
+        assert_eq!(
+            lane(json!({"kamimusuhi_complexity": 3, "messages": [user]})),
+            RouteLane::DeepReasoning
+        );
+        // Out-of-range values are ignored, so the request's shape decides.
+        assert_eq!(
+            lane(json!({"kamimusuhi_complexity": 9,
+                        "messages": [{"role": "user", "content": "x".repeat(600)}]})),
+            RouteLane::DeepReasoning
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! A server that dies, hangs past a call deadline or fails to start is
 //! restarted with backoff; its tools disappear from the listing meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -168,9 +168,140 @@ pub struct McpServer {
     pub config: McpServerConfig,
     log_dir: std::path::PathBuf,
     session: Mutex<Option<Arc<Session>>>,
-    tools: RwLock<Vec<McpTool>>,
+    catalog: RwLock<Catalog>,
+    /// Bumped on every tool refresh/reset so callers can memoize cheaply.
+    catalog_version: AtomicU64,
+    /// Short-TTL results for read-only calls, keyed by
+    /// `(original, canonical_arguments)`.
+    read_cache: Mutex<ReadCache>,
     status: RwLock<Value>,
     refresh: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Catalog {
+    tools: Vec<Arc<McpTool>>,
+    index: HashMap<String, Arc<McpTool>>,
+    definitions: Arc<Vec<Value>>,
+    read_only: HashSet<String>,
+}
+
+impl Catalog {
+    fn from_tools(tools: Vec<McpTool>, read_only: HashSet<String>) -> Self {
+        let mut arcs = Vec::with_capacity(tools.len());
+        let mut index = HashMap::with_capacity(tools.len());
+        let mut definitions = Vec::with_capacity(tools.len());
+        for tool in tools {
+            let tool = Arc::new(tool);
+            definitions.push(tool.definition.clone());
+            index.insert(tool.exposed.clone(), Arc::clone(&tool));
+            arcs.push(tool);
+        }
+        Self {
+            tools: arcs,
+            index,
+            definitions: Arc::new(definitions),
+            read_only,
+        }
+    }
+}
+
+const READ_CACHE_TTL: Duration = Duration::from_secs(10);
+const READ_CACHE_MAX: usize = 128;
+
+#[derive(Default)]
+struct ReadCache {
+    entries: HashMap<(String, String), (Instant, Value)>,
+    order: VecDeque<(String, String)>,
+}
+
+impl ReadCache {
+    fn get(&mut self, key: &(String, String)) -> Option<Value> {
+        let fresh = self
+            .entries
+            .get(key)
+            .is_some_and(|(at, _)| at.elapsed() <= READ_CACHE_TTL);
+        if fresh {
+            return self.entries.get(key).map(|(_, value)| value.clone());
+        }
+        self.remove(key);
+        None
+    }
+
+    fn insert(&mut self, key: (String, String), value: Value) {
+        // A single megabyte-scale result should not evict a page of smaller
+        // ones; read-only tools are cheap to call again.
+        if value.to_string().len() > 256 * 1024 {
+            return;
+        }
+        if !self.entries.contains_key(&key) {
+            if self.entries.len() >= READ_CACHE_MAX
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.entries.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, (Instant::now(), value));
+    }
+
+    fn remove(&mut self, key: &(String, String)) {
+        if self.entries.remove(key).is_some() {
+            self.order.retain(|entry| entry != key);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+/// Stable JSON encoding (object keys sorted recursively) for cache keys.
+fn canonical_arguments(value: &Value) -> String {
+    fn write(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (position, key) in keys.into_iter().enumerate() {
+                    if position > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String(key.clone()).to_string());
+                    out.push(':');
+                    write(&map[key], out);
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for (position, item) in items.iter().enumerate() {
+                    if position > 0 {
+                        out.push(',');
+                    }
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(value, &mut out);
+    out
+}
+
+/// A one-line operator note; the full text stays on `mcp_servers` metadata.
+fn operator_summary(note: &str) -> String {
+    note.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect()
 }
 
 impl McpServer {
@@ -179,7 +310,9 @@ impl McpServer {
             config,
             log_dir,
             session: Mutex::new(None),
-            tools: RwLock::new(Vec::new()),
+            catalog: RwLock::new(Catalog::default()),
+            catalog_version: AtomicU64::new(0),
+            read_cache: Mutex::new(ReadCache::default()),
             status: RwLock::new(json!({"state": "not_started"})),
             refresh: Arc::new(AtomicBool::new(false)),
         }
@@ -196,12 +329,83 @@ impl McpServer {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         status["name"] = json!(self.config.name);
-        status["tools"] = json!(self.tools.read().unwrap_or_else(|p| p.into_inner()).len());
+        status["tools"] = json!(
+            self.catalog
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .tools
+                .len()
+        );
         status
     }
 
+    /// Clones the whole catalog. Call sites should prefer [`Self::find_tool`].
     pub fn tools(&self) -> Vec<McpTool> {
-        self.tools.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.catalog
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .tools
+            .iter()
+            .map(|tool| (**tool).clone())
+            .collect()
+    }
+
+    /// O(1) lookup by exposed name: no catalog clone, no schema copy.
+    pub fn find_tool(&self, exposed: &str) -> Option<Arc<McpTool>> {
+        self.catalog
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .index
+            .get(exposed)
+            .cloned()
+    }
+
+    /// Monotonic counter bumped whenever the tool catalog changes.
+    pub fn catalog_version(&self) -> u64 {
+        self.catalog_version.load(Ordering::SeqCst)
+    }
+
+    /// Pre-built OpenAI function definitions, shared without re-cloning the
+    /// catalog on every `/v1/tools/list`.
+    pub fn tool_definitions_arc(&self) -> Arc<Vec<Value>> {
+        Arc::clone(
+            &self
+                .catalog
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .definitions,
+        )
+    }
+
+    /// Whether calls to `original` are known to be read-only.
+    pub fn is_read_only(&self, original: &str) -> bool {
+        self.config.read_only
+            || self
+                .catalog
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .read_only
+                .contains(original)
+    }
+
+    fn set_catalog(&self, tools: Vec<McpTool>, read_only: HashSet<String>) {
+        *self.catalog.write().unwrap_or_else(|p| p.into_inner()) =
+            Catalog::from_tools(tools, read_only);
+        self.catalog_version.fetch_add(1, Ordering::SeqCst);
+        self.clear_read_cache();
+    }
+
+    fn clear_catalog(&self) {
+        *self.catalog.write().unwrap_or_else(|p| p.into_inner()) = Catalog::default();
+        self.catalog_version.fetch_add(1, Ordering::SeqCst);
+        self.clear_read_cache();
+    }
+
+    fn clear_read_cache(&self) {
+        self.read_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
     fn spawn(&self) -> Result<Arc<Session>, String> {
@@ -297,8 +501,9 @@ impl McpServer {
         Ok(session)
     }
 
-    fn list_tools(&self, session: &Session) -> Result<Vec<McpTool>, String> {
+    fn list_tools(&self, session: &Session) -> Result<(Vec<McpTool>, HashSet<String>), String> {
         let mut tools = Vec::new();
+        let mut read_only = HashSet::new();
         let mut cursor: Option<String> = None;
         for _page in 0..50 {
             let params = cursor
@@ -316,13 +521,15 @@ impl McpServer {
                 if self.config.deny.iter().any(|d| d == original) {
                     continue;
                 }
-                if self.config.read_only
-                    && tool
-                        .pointer("/annotations/readOnlyHint")
-                        .and_then(Value::as_bool)
-                        != Some(true)
-                {
+                let annotated_read_only = tool
+                    .pointer("/annotations/readOnlyHint")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if self.config.read_only && !annotated_read_only {
                     continue;
+                }
+                if annotated_read_only {
+                    read_only.insert(original.to_owned());
                 }
                 let exposed = exposed_name(&self.config.name, original);
                 let gated = self.config.approval_required.iter().any(|a| a == original);
@@ -345,13 +552,21 @@ impl McpServer {
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                 {
-                    description.push_str("\n[Operator note] ");
-                    description.push_str(note);
+                    let summary = operator_summary(note);
+                    if !summary.is_empty() {
+                        description.push_str("\n[Operator note] ");
+                        description.push_str(&summary);
+                    }
                 }
-                let parameters = tool
+                let mut parameters = tool
                     .get("inputSchema")
                     .cloned()
                     .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+                if let Some(map) = parameters.as_object_mut() {
+                    // A `$schema` URL on every one of hundreds of tools is
+                    // prompt weight with no routing value.
+                    map.remove("$schema");
+                }
                 tools.push(McpTool {
                     exposed: exposed.clone(),
                     original: original.to_owned(),
@@ -364,7 +579,7 @@ impl McpServer {
                 break;
             }
         }
-        Ok(tools)
+        Ok((tools, read_only))
     }
 
     /// Live session, starting one (and listing tools) when needed.
@@ -374,30 +589,24 @@ impl McpServer {
             && session.alive.load(Ordering::SeqCst)
         {
             if self.refresh.swap(false, Ordering::SeqCst) {
-                let tools = self.list_tools(session)?;
-                *self.tools.write().unwrap_or_else(|p| p.into_inner()) = tools;
+                let (tools, read_only) = self.list_tools(session)?;
+                self.set_catalog(tools, read_only);
             }
             return Ok(Arc::clone(session));
         }
         *slot = None;
-        self.tools
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.clear_catalog();
         let session = self.spawn()?;
-        let tools = self.list_tools(&session)?;
+        let (tools, read_only) = self.list_tools(&session)?;
         self.set_status(json!({"state": "running", "since": iso8601(unix_now())}));
-        *self.tools.write().unwrap_or_else(|p| p.into_inner()) = tools;
+        self.set_catalog(tools, read_only);
         *slot = Some(Arc::clone(&session));
         Ok(session)
     }
 
     fn reset(&self, reason: &str) {
         *self.session.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        self.tools
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.clear_catalog();
         self.set_status(json!({"state": "restarting", "reason": reason,
                                "at": iso8601(unix_now())}));
     }
@@ -405,13 +614,37 @@ impl McpServer {
     /// Call one tool by its server-side name.
     pub fn call(&self, original: &str, arguments: &Value) -> Result<Value, String> {
         let session = self.ensure()?;
+        let read_only = self.is_read_only(original);
+        let cache_key = read_only.then(|| (original.to_owned(), canonical_arguments(arguments)));
+        if let Some(key) = &cache_key
+            && let Some(hit) = self
+                .read_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(key)
+        {
+            return Ok(hit);
+        }
+        if !read_only {
+            // A write may change anything this server reports; drop the
+            // read-only results before the call so it cannot race a reader.
+            self.clear_read_cache();
+        }
         let timeout = Duration::from_secs(self.config.call_timeout_secs.max(1));
         match session.request(
             "tools/call",
             json!({"name": original, "arguments": arguments}),
             timeout,
         ) {
-            Ok(result) => Ok(result),
+            Ok(result) => {
+                if let Some(key) = cache_key {
+                    self.read_cache
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(key, result.clone());
+                }
+                Ok(result)
+            }
             Err(e) => {
                 // A hung or dead server is replaced rather than left wedged.
                 if e.contains("timed out") || e.contains("exited") || e.contains("write to") {
