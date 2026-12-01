@@ -91,17 +91,6 @@
       "strip_fields": [
         "chat_template_kwargs"
       ]
-    },
-    {
-      "name": "orcarouter",
-      "billing": "free_tier",
-      "base_url": "https://api.orcarouter.ai/v1",
-      "model": "deepseek/deepseek-v4-flash-free",
-      "auth_env": "ORCAROUTER_API_KEY",
-      "timeout_secs": 60,
-      "probe_interval_secs": 300,
-      "privacy_ok_for_private_memory": false,
-      "reasoning_suppression": false
     }
   ]
 }

@@ -34,7 +34,7 @@ fn proof_heat_policy_always_finite_and_bounded() {
 fn proof_cognitive_budget_respects_privacy_and_headroom() {
     let headroom: f64 = kani::any();
     let signals = BudgetSignals {
-        input_chars: kani::any(),
+        complexity: kani::any(),
         tool_needed: kani::any(),
         uncertainty: kani::any(),
         privacy_sensitive: true,
@@ -133,7 +133,7 @@ fn proof_interoception_sanitized_snapshot_always_valid() {
         connectivity_health: kani::any(),
         privacy_risk: kani::any(),
     };
-    let clean = raw.sanitized();
+    let clean = raw.sanitized_copy();
     assert!(clean.is_valid());
     let report = ViabilityRegulator::evaluate(&clean);
     assert!(report.salience_threshold.is_finite());
