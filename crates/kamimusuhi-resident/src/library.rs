@@ -39,7 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -54,9 +54,18 @@ const MAX_HITS: usize = 100;
 const MAX_SEARCH_FILE: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2000;
 
-/// Directories that never enter an index: VCS metadata, Obsidian's own
-/// configuration and the vault trash.
-const SKIP_DIRS: [&str; 3] = [".git", ".obsidian", ".trash"];
+/// Directories that never enter an index: VCS metadata, build artifacts,
+/// virtualenvs, Obsidian's own configuration and the vault trash.
+const SKIP_DIRS: [&str; 8] = [
+    ".git",
+    ".obsidian",
+    ".trash",
+    "target",
+    "node_modules",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+];
 
 /// Notes larger than this are searched from disk but their text is not
 /// retained, so one oversized dataset cannot pin memory in a long-lived node.
@@ -229,29 +238,31 @@ struct LibraryIndex {
     last_query_us: u64,
 }
 
-fn indexes() -> &'static RwLock<HashMap<PathBuf, LibraryIndex>> {
-    static INDEXES: OnceLock<RwLock<HashMap<PathBuf, LibraryIndex>>> = OnceLock::new();
+fn indexes() -> &'static RwLock<HashMap<PathBuf, Arc<RwLock<LibraryIndex>>>> {
+    static INDEXES: OnceLock<RwLock<HashMap<PathBuf, Arc<RwLock<LibraryIndex>>>>> = OnceLock::new();
     INDEXES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 /// Run `f` against the live index for `lib`, after an incremental refresh.
+/// Each library owns its own lock so indexing one vault never blocks another.
 fn with_index<T>(lib: &LibraryConfig, f: impl FnOnce(&mut LibraryIndex) -> T) -> Result<T, String> {
     let root = lib.path.canonicalize().map_err(|e| e.to_string())?;
-    let mut map = indexes()
-        .write()
-        .unwrap_or_else(|poison| poison.into_inner());
-    if !root.is_dir() {
-        map.remove(&root);
-        return Err("library root is unavailable".to_owned());
-    }
-    if !map.contains_key(&root) {
-        map.insert(root.clone(), LibraryIndex::new(root.clone()));
-    }
-    let index = map
-        .get_mut(&root)
-        .ok_or_else(|| "library root is unavailable".to_owned())?;
+    let entry = {
+        let mut map = indexes()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !root.is_dir() {
+            map.remove(&root);
+            return Err("library root is unavailable".to_owned());
+        }
+        Arc::clone(
+            map.entry(root.clone())
+                .or_insert_with(|| Arc::new(RwLock::new(LibraryIndex::new(root.clone())))),
+        )
+    };
+    let mut index = entry.write().unwrap_or_else(|poison| poison.into_inner());
     index.refresh();
-    Ok(f(index))
+    Ok(f(&mut index))
 }
 
 struct ScannedFile {
@@ -885,6 +896,32 @@ impl LibraryIndex {
         let started = std::time::Instant::now();
         self.refreshes = self.refreshes.saturating_add(1);
         let scanned = walk(&self.root);
+        if self.docs.is_empty() && !scanned.is_empty() {
+            let workers = std::thread::available_parallelism()
+                .map_or(4, usize::from)
+                .clamp(2, 8);
+            let chunk = scanned.len().div_ceil(workers);
+            let loaded: Vec<Doc> = std::thread::scope(|scope| {
+                let handles: Vec<_> = scanned
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || slice.iter().map(load_doc).collect::<Vec<_>>())
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(scanned.len());
+                for handle in handles {
+                    if let Ok(part) = handle.join() {
+                        all.extend(part);
+                    }
+                }
+                all
+            });
+            self.files_read = self.files_read.saturating_add(loaded.len() as u64);
+            self.docs = loaded;
+            self.rebuild();
+            self.last_refresh_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            return;
+        }
         let mut changed = 0usize;
         for file in &scanned {
             match self.by_rel.get(file.rel.as_str()).copied() {
