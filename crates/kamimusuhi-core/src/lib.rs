@@ -43,3 +43,6 @@ pub mod task_dag;
 pub mod time;
 pub mod trace;
 pub mod workspace;
+
+#[cfg(kani)]
+mod kani_proofs;

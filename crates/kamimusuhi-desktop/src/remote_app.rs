@@ -174,6 +174,10 @@ struct RemoteApp {
     task_note: String,
     task_view: TaskViewMode,
     map_zoom: f32,
+    /// Layout of the visible task graph from the last map frame.
+    map_layout_cache: MapLayoutCache,
+    /// Lookup tables over `tasks`, rebuilt only when the list is replaced.
+    task_index: TaskIndex,
     agents: AgentsPanel,
     coding: CodingPanel,
     memory: Option<Value>,
@@ -244,6 +248,8 @@ impl RemoteApp {
             task_note: String::new(),
             task_view: TaskViewMode::List,
             map_zoom: 1.0,
+            map_layout_cache: MapLayoutCache::new(),
+            task_index: TaskIndex::default(),
             agents: AgentsPanel::default(),
             coding: CodingPanel::default(),
             memory: None,
@@ -406,6 +412,7 @@ impl RemoteApp {
                         }
                     }
                     self.tasks = tasks;
+                    self.task_index.rebuild(&self.tasks);
                 }
                 RemoteEvent::Agents(panel) => {
                     let tasks = panel["tasks"].as_array().cloned().unwrap_or_default();
@@ -3735,20 +3742,65 @@ fn node_color(node: &str) -> Color32 {
     }
 }
 
+/// Indices over the current task list, rebuilt only when the list is
+/// replaced. `task()` and `successors()` used to scan all tasks per call;
+/// task rows, cards and the detail panel call them for every visible task
+/// on every 60 FPS frame, which made the task views O(N²) in the number of
+/// tasks. The indices are rebuilt once per task update instead.
+#[derive(Default)]
+struct TaskIndex {
+    /// First task index per id, matching the old `iter().find()` lookup.
+    by_id: std::collections::HashMap<String, usize>,
+    /// Task indices whose `depends_on` names the key, in list order.
+    successors: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl TaskIndex {
+    fn rebuild(&mut self, tasks: &[Value]) {
+        self.by_id.clear();
+        self.successors.clear();
+        for (index, task) in tasks.iter().enumerate() {
+            let Some(id) = task["id"].as_str() else {
+                continue;
+            };
+            self.by_id.entry(id.to_owned()).or_insert(index);
+            for dep in task["depends_on"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let successors = self.successors.entry(dep.to_owned()).or_default();
+                // A task listing the same prerequisite twice is still one
+                // successor, as in the old per-task `.any()` scan.
+                if successors.last() != Some(&index) {
+                    successors.push(index);
+                }
+            }
+        }
+    }
+
+    fn get<'a>(&self, tasks: &'a [Value], id: &str) -> Option<&'a Value> {
+        self.by_id.get(id).and_then(|index| tasks.get(*index))
+    }
+
+    fn successors<'a>(&self, tasks: &'a [Value], id: &str) -> Vec<&'a Value> {
+        self.successors.get(id).map_or_else(Vec::new, |indices| {
+            indices
+                .iter()
+                .filter_map(|index| tasks.get(*index))
+                .collect()
+        })
+    }
+}
+
 impl RemoteApp {
     fn task(&self, id: &str) -> Option<&Value> {
-        self.tasks.iter().find(|t| t["id"].as_str() == Some(id))
+        self.task_index.get(&self.tasks, id)
     }
 
     fn successors(&self, id: &str) -> Vec<&Value> {
-        self.tasks
-            .iter()
-            .filter(|t| {
-                t["depends_on"]
-                    .as_array()
-                    .is_some_and(|d| d.iter().any(|x| x.as_str() == Some(id)))
-            })
-            .collect()
+        self.task_index.successors(&self.tasks, id)
     }
 
     fn is_linked_to_selection(&self, t: &Value) -> bool {
@@ -5112,6 +5164,75 @@ fn map_layout(tasks: &[&Value]) -> (Vec<(String, egui::Pos2)>, egui::Vec2) {
     (out, egui::vec2(max_x + 20.0, y + 10.0))
 }
 
+/// Everything `map_layout` reads from the visible task list: identity,
+/// status, dependency edges and the timestamps it sorts groups by. Hashing
+/// this is a linear byte walk with no allocation, so an unchanged graph is
+/// detected far more cheaply than the Union-Find + memo + sorts it guards.
+fn map_layout_fingerprint(tasks: &[&Value]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tasks.len().hash(&mut hasher);
+    for t in tasks {
+        t["id"].as_str().unwrap_or("").hash(&mut hasher);
+        t["status"].as_str().unwrap_or("").hash(&mut hasher);
+        t["created_at"].as_u64().unwrap_or(0).hash(&mut hasher);
+        t["updated_at"].as_u64().unwrap_or(0).hash(&mut hasher);
+        match t["depends_on"].as_array() {
+            Some(deps) => {
+                deps.len().hash(&mut hasher);
+                for d in deps {
+                    d.as_str().unwrap_or("").hash(&mut hasher);
+                }
+            }
+            // Absent and empty edge lists lay out identically.
+            None => 0usize.hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
+/// Cached `map_layout` output for the task graph it last saw.
+///
+/// The map view is drawn on every repaint (60 FPS while busy), and the
+/// layout itself only changes when a task id, status, timestamp or edge
+/// changes. Steady-state frames therefore reuse the previous positions
+/// instead of recomputing the layout each frame.
+struct MapLayoutCache {
+    fingerprint: Option<u64>,
+    positions: Vec<(String, egui::Pos2)>,
+    size: egui::Vec2,
+    hits: u64,
+    misses: u64,
+}
+
+impl MapLayoutCache {
+    fn new() -> Self {
+        Self {
+            fingerprint: None,
+            positions: Vec::new(),
+            size: egui::Vec2::ZERO,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    /// Positions and canvas size for `tasks`; the layout is recomputed only
+    /// when the graph's fingerprint changed since the last call.
+    fn layout(&mut self, tasks: &[&Value]) -> (&[(String, egui::Pos2)], egui::Vec2) {
+        let fingerprint = map_layout_fingerprint(tasks);
+        if self.fingerprint == Some(fingerprint) {
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+            let (positions, size) = map_layout(tasks);
+            self.positions = positions;
+            self.size = size;
+            self.fingerprint = Some(fingerprint);
+        }
+        (&self.positions, self.size)
+    }
+}
+
 fn map_cluster_bounds(
     tasks: &[&Value],
     rect_of: &std::collections::HashMap<&str, egui::Rect>,
@@ -5176,11 +5297,15 @@ impl RemoteApp {
             return;
         }
         let z = self.map_zoom.clamp(0.75, 1.25);
-        let (positions, size) = map_layout(&visible);
+        // Reuse the last layout when nothing in the graph changed: 60 FPS
+        // repaints must not re-run Union-Find, the chain-depth memo and the
+        // group sorts every frame.
+        let (positions, size) = self.map_layout_cache.layout(&visible);
         let by_id: std::collections::HashMap<&str, &Value> = visible
             .iter()
             .filter_map(|t| t["id"].as_str().map(|id| (id, *t)))
             .collect();
+        let selected = self.selected_task.as_deref().unwrap_or("");
         // Legend strip + zoom controls above map canvas.
         ui.horizontal(|ui| {
             ui.label(
@@ -5237,7 +5362,6 @@ impl RemoteApp {
                     })
                     .collect();
                 let painter = ui.painter().clone();
-                let selected = self.selected_task.as_deref().unwrap_or("");
                 // Cluster background frames for connected multi-task workflows.
                 for cluster in map_cluster_bounds(&visible, &rect_of) {
                     painter.rect(
@@ -5458,6 +5582,44 @@ mod map_tests {
         let b = json!({"id": "b", "depends_on": ["a"]});
         let (pos, _) = map_layout(&[&a, &b]);
         assert_eq!(pos.len(), 2);
+    }
+
+    #[test]
+    fn map_layout_cache_hits_unchanged_graphs_and_invalidates_on_mutation() {
+        let a = json!({"id": "a", "status": "in_progress", "created_at": 1,
+            "updated_at": 1, "depends_on": []});
+        let b = json!({"id": "b", "status": "waiting", "created_at": 2,
+            "updated_at": 2, "depends_on": ["a"]});
+        let mut cache = MapLayoutCache::new();
+
+        let first = cache.layout(&[&a, &b]).0.to_vec();
+        assert_eq!((cache.hits, cache.misses), (0, 1), "first frame computes");
+
+        // An unchanged graph is a hit and returns the very same layout.
+        let steady = cache.layout(&[&a, &b]).0.to_vec();
+        assert_eq!(
+            (cache.hits, cache.misses),
+            (1, 1),
+            "steady-state frame reuses the cached layout"
+        );
+        assert_eq!(first, steady);
+
+        // Dropping the edge changes the graph: the next frame recomputes.
+        let b_unlinked = json!({"id": "b", "status": "waiting", "created_at": 2,
+            "updated_at": 2, "depends_on": []});
+        let mutated = cache.layout(&[&a, &b_unlinked]).0.to_vec();
+        assert_eq!(
+            (cache.hits, cache.misses),
+            (1, 2),
+            "a mutation invalidates immediately"
+        );
+        assert_ne!(first, mutated, "the new graph has a different layout");
+
+        // A status-only change is part of the key too.
+        let b_done = json!({"id": "b", "status": "done", "created_at": 2,
+            "updated_at": 2, "depends_on": ["a"]});
+        cache.layout(&[&a, &b_done]);
+        assert_eq!((cache.hits, cache.misses), (1, 3));
     }
 
     #[test]

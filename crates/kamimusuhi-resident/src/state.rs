@@ -550,7 +550,7 @@ impl Shared {
             "unpriced_requests": cost_guard.unpriced_requests(),
         });
         drop(cost_guard);
-        json!({
+        let mut doc = json!({
             "node": self.health(),
             "node_state": self.node_state(),
             "delegations": self.delegations.status(),
@@ -595,6 +595,8 @@ impl Shared {
             "social": self.social.summary(),
             "approvals_pending": self.approvals.list(true).iter().map(|a| a.view()).collect::<Vec<_>>(),
             "generated_at": iso8601(unix_now()),
-        })
+        });
+        crate::status::attach_interoception(&mut doc);
+        doc
     }
 }

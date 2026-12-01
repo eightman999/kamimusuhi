@@ -13,11 +13,19 @@
 //! frame selects is only a *candidate*: it is offered to the turn's
 //! relevance judge under a `memory_<id>` id next to the lexical pool, and
 //! the judge still decides what enters the workspace.
+//!
+//! The usage half runs on `kamimusuhi_core::heat_policy`. Which surfaced
+//! records count as used is `apply_usage_feedback`'s reinforce set — a
+//! record warms only when something says the reply used it, never because
+//! it was injected — and a hot seed's strength is `live_heat` over a
+//! lifetime whose use-stretch is the core's bounded logarithm
+//! (`stability_seconds`), so no attractor can freeze in place.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kamimusuhi_core::c0::RetrievalParams;
+use kamimusuhi_core::heat_policy;
 use kamimusuhi_core::ids::{EvidenceId, MemoryId};
 use kamimusuhi_core::memory::{
     AttributedMemory, MemoryLink, MemoryRepository, MemoryUsage, StateRecord,
@@ -101,16 +109,34 @@ pub(crate) const HOT_USE_CAP: u32 = 20;
 
 /// Heat below which a used record stops seeding (heat model). It is also
 /// the heat a once-used record reaches exactly at the hot window's edge.
-pub(crate) const HOT_HEAT_FLOOR: f64 = 0.05;
+/// The core's floor, so both models agree on when a memory is cold.
+pub(crate) const HOT_HEAT_FLOOR: f64 = heat_policy::HEAT_FLOOR;
+
+/// The use-stretch `m = 1 + gain * ln(uses)` of a hot seed's lifetime.
+///
+/// `uses` is `use_count` clamped to `1..=HOT_USE_CAP`, so `m` never exceeds
+/// `1 + gain * ln HOT_USE_CAP`: however often a record is used, its
+/// lifetime grows only logarithmically and then stops. The logarithm is the
+/// core's — `stability_seconds` is `S_BASE * (1 + ln(1 + use_count))`, so
+/// relative to its base the stability of a record used `uses - 1` more
+/// times than a once-used one is exactly `1 + ln(uses)` — and `gain`
+/// interpolates linearly between no stretch (`0`, the linear window) and
+/// that full logarithmic stretch (`1`). The core answers non-finite input
+/// with a finite fallback, so `m` is finite for every use count.
+fn use_stretch(use_count: u32, gain: f64) -> f64 {
+    let uses = use_count.clamp(1, HOT_USE_CAP);
+    let logarithmic =
+        heat_policy::stability_seconds(uses - 1, 1.0, 0.0) / heat_policy::S_BASE_SECONDS;
+    1.0 + gain * (logarithmic - 1.0)
+}
 
 /// Seed strength of a record last *used* `age_ms` ago, `None` when it does
 /// not seed.
 ///
 /// `gain == 0` (the default) is the original linear window: strength falls
 /// from 1.0 to 0.5 across `window_ms` and is gone past it; `use_count` is
-/// ignored. `gain > 0` switches to FIO's heat model,
-/// `heat = exp(-age / S)` with a stability `S` that grows with use:
-/// `S = window * m / ln(1 / HOT_HEAT_FLOOR)`,
+/// ignored. `gain > 0` switches to FIO's heat model, `heat_policy::live_heat`
+/// over a lifetime that grows with use: `S = window * m / ln(1 / HOT_HEAT_FLOOR)`,
 /// `m = 1 + gain * ln(min(use_count, HOT_USE_CAP))`. Written as
 /// `heat = HOT_HEAT_FLOOR ^ (age / (window * m))`, a once-used record
 /// (`ln 1 = 0`, `m = 1`) hits the floor exactly at the window edge, so the
@@ -124,7 +150,9 @@ pub(crate) const HOT_HEAT_FLOOR: f64 = 0.05;
 /// last use, however often it was used.
 ///
 /// A negative age (clock stepped back) counts as used just now. A
-/// non-positive window disables hot seeds whatever the gain.
+/// non-positive window disables hot seeds whatever the gain, and a
+/// non-finite gain is a broken knob rather than a request: the documented
+/// default (`0`, the linear window) applies instead of a NaN lifetime.
 pub(crate) fn hot_seed_strength(
     age_ms: i64,
     use_count: u32,
@@ -135,16 +163,27 @@ pub(crate) fn hot_seed_strength(
         return None;
     }
     let age_ms = age_ms.max(0);
+    let gain = if gain.is_finite() { gain } else { 0.0 };
     if gain <= 0.0 {
         return (age_ms <= window_ms).then(|| 1.0 - 0.5 * age_ms as f64 / window_ms as f64);
     }
-    let uses = use_count.clamp(1, HOT_USE_CAP);
-    let stretch = 1.0 + gain * f64::from(uses).ln();
-    let span_ms = window_ms as f64 * stretch;
+    let span_ms = window_ms as f64 * use_stretch(use_count, gain);
     // `heat >= HOT_HEAT_FLOOR` <=> `age <= span`; comparing ages keeps the
-    // boundary exact instead of trusting `powf` rounding.
-    let age = age_ms as f64;
-    (age <= span_ms).then(|| HOT_HEAT_FLOOR.powf(age / span_ms))
+    // boundary exact instead of trusting rounding in the exponent.
+    if age_ms as f64 > span_ms {
+        return None;
+    }
+    // `heat = exp(-age / S)`: the core's decay, clamped to `[0, HEAT_MAX]`
+    // and `0.0` on any NaN. The elapsed time is passed in units of `S`
+    // because `live_heat` floors its stability at one second, which would
+    // otherwise slow the decay of a sub-second window.
+    let stability_secs = span_ms / 1_000.0 / (1.0 / HOT_HEAT_FLOOR).ln();
+    let elapsed_secs = age_ms as f64 / 1_000.0;
+    Some(heat_policy::live_heat(
+        1.0,
+        elapsed_secs / stability_secs,
+        1.0,
+    ))
 }
 
 /// Expand `pool` through declared metadata.
@@ -446,21 +485,20 @@ pub(crate) struct UsageSources {
 }
 
 impl UsageSources {
-    /// Every surfaced record at least one source named, in surfaced order.
+    /// Every surfaced record at least one source named, in surfaced order:
+    /// `apply_usage_feedback`'s reinforce set for the surfaced records,
+    /// with the three sources as the declaration of what was used. The
+    /// cool half (surfaced but unnamed) is dropped on purpose — usage
+    /// bookkeeping only warms, and an unnamed record is left as it was.
     pub(crate) fn used(&self, surfaced: &[MemoryId]) -> Vec<MemoryId> {
-        let named: BTreeSet<MemoryId> = self
+        let named: Vec<MemoryId> = self
             .referenced
             .iter()
             .chain(&self.declared)
             .chain(&self.judged)
             .copied()
             .collect();
-        let mut seen = BTreeSet::new();
-        surfaced
-            .iter()
-            .filter(|id| named.contains(id) && seen.insert(**id))
-            .copied()
-            .collect()
+        heat_policy::apply_usage_feedback(surfaced, Some(&named)).reinforce
     }
 
     /// Records the self-declaration and the judge both named: the overlap of
@@ -917,6 +955,115 @@ mod tests {
             .map(|hit| (hit.record.record.state_record_id, hit.via.as_str()))
             .collect();
         assert_eq!(picks, &[(MemoryId::from_u128(8), "link_hop_1")]);
+    }
+
+    #[test]
+    fn heat_model_is_the_core_decay_over_a_logarithmic_lifetime() {
+        // The documented closed form, `HOT_HEAT_FLOOR ^ (age / (window * m))`
+        // with `m = 1 + gain * ln(min(uses, HOT_USE_CAP))`, is now the core's
+        // `live_heat` over a lifetime whose stretch is the `stability_seconds`
+        // logarithm — and must reproduce it for every use count.
+        let gain = 1.0;
+        for uses in [1, 2, 12, HOT_USE_CAP, u32::MAX] {
+            let m = 1.0 + gain * f64::from(uses.min(HOT_USE_CAP)).ln();
+            let span_ms = WINDOW_MS as f64 * m;
+            for age_ms in [0, HOUR_MS, WINDOW_MS / 4, WINDOW_MS, 3 * WINDOW_MS] {
+                let expected = (age_ms as f64 <= span_ms)
+                    .then(|| HOT_HEAT_FLOOR.powf(age_ms as f64 / span_ms));
+                let actual = hot_seed_strength(age_ms, uses, WINDOW_MS, gain);
+                match (actual, expected) {
+                    (Some(heat), Some(expected)) => assert!(
+                        close(Some(heat), expected),
+                        "uses {uses} age {age_ms}: {heat} vs {expected}"
+                    ),
+                    (None, None) => {}
+                    _ => panic!("uses {uses} age {age_ms}: {actual:?} vs {expected:?}"),
+                }
+            }
+        }
+        // The capped horizon is `window * (1 + ln HOT_USE_CAP)`: just inside
+        // it the record still seeds at (essentially) the floor, just past it
+        // nothing does, however often the record was used.
+        let horizon = WINDOW_MS as f64 * (1.0 + f64::from(HOT_USE_CAP).ln());
+        let at_edge = hot_seed_strength(horizon.floor() as i64, u32::MAX, WINDOW_MS, gain)
+            .expect("seeds just inside the horizon");
+        assert!((HOT_HEAT_FLOOR..HOT_HEAT_FLOOR + 1e-8).contains(&at_edge));
+        assert_eq!(
+            hot_seed_strength(horizon.ceil() as i64 + 1, u32::MAX, WINDOW_MS, gain),
+            None
+        );
+    }
+
+    #[test]
+    fn heat_model_is_nan_safe_for_every_gain_and_window() {
+        // A non-finite gain is a broken knob: the documented default (the
+        // linear window) applies — never a NaN strength, never a hot record
+        // that never cools.
+        for gain in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(close(
+                hot_seed_strength(HOUR_MS, 5, WINDOW_MS, gain),
+                1.0 - 0.5 / 72.0
+            ));
+            assert_eq!(
+                hot_seed_strength(WINDOW_MS + 1, u32::MAX, WINDOW_MS, gain),
+                None
+            );
+            assert!(close(hot_seed_strength(0, u32::MAX, WINDOW_MS, gain), 1.0));
+        }
+        // Every strength is finite and inside the core's clamp, for any
+        // gain, use count, window and age — including the integer extremes.
+        for gain in [f64::MIN_POSITIVE, 1e-9, 0.5, 1.0, 2.0, f64::MAX / 1e300] {
+            for uses in [0, 1, 2, 19, 20, 21, u32::MAX] {
+                for window in [1_i64, 2, 999, 1_000, HOUR_MS, WINDOW_MS, i64::MAX] {
+                    for age in [0_i64, 1, 999, HOUR_MS, i64::MAX] {
+                        let Some(heat) = hot_seed_strength(age, uses, window, gain) else {
+                            continue;
+                        };
+                        assert!(
+                            heat.is_finite() && (0.0..=heat_policy::HEAT_MAX).contains(&heat),
+                            "gain {gain} uses {uses} window {window} age {age}"
+                        );
+                    }
+                }
+            }
+        }
+        // A sub-second window still decays at its own rate: `live_heat`
+        // floors stability at one second, so the elapsed time is passed in
+        // units of the stability instead. Halfway through a 1-second window
+        // is half the decay to the floor, not `exp(-0.5)`.
+        assert!(close(
+            hot_seed_strength(500, 1, 1_000, 1.0),
+            HOT_HEAT_FLOOR.powf(0.5)
+        ));
+    }
+
+    #[test]
+    fn used_is_the_reinforce_set_over_the_surfaced_records() {
+        let a = MemoryId::from_u128(0xA);
+        let b = MemoryId::from_u128(0xB);
+        let c = MemoryId::from_u128(0xC);
+        let sources = UsageSources {
+            referenced: vec![c],
+            declared: vec![a, a],
+            declared_rejected: 0,
+            judged: vec![c, b],
+        };
+        let surfaced = [b, a, b, c];
+        let used = sources.used(&surfaced);
+        assert_eq!(used, vec![b, a, c], "surfaced order, once each");
+        let named: Vec<MemoryId> = sources
+            .referenced
+            .iter()
+            .chain(&sources.declared)
+            .chain(&sources.judged)
+            .copied()
+            .collect();
+        assert_eq!(
+            used,
+            heat_policy::apply_usage_feedback(&surfaced, Some(&named)).reinforce
+        );
+        // Nothing named: nothing reinforced, whatever was surfaced.
+        assert!(UsageSources::default().used(&surfaced).is_empty());
     }
 
     #[test]

@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 
 use crate::palette as pal;
 use crate::remote_app::chip;
+use crate::ui_helpers::{
+    colored, heading_label, muted_body, muted_small, section_label, small_colored, strong_text,
+    strong_text_small, text_small,
+};
 use kamimusuhi_resident::remote::RemoteCommand;
 
 const DASH: &str = "—";
@@ -142,19 +146,18 @@ impl AgentsPanel {
             .count();
 
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("外部エージェント").color(pal::text()));
+            heading_label(ui, "外部エージェント");
             if let Some(p) = &self.panel {
                 let h = &p["health"];
-                ui.label(
-                    RichText::new(format!(
+                muted_small(
+                    ui,
+                    format!(
                         "実行中 {}/{} · 待機含む {} · 経路 {}",
                         num_or_dash(&h["running"]),
                         num_or_dash(&h["max_concurrent"]),
                         num_or_dash(&h["queued_or_running"]),
                         text_or_dash(&h["routing_mode"]),
-                    ))
-                    .small()
-                    .color(pal::muted()),
+                    ),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -211,11 +214,11 @@ impl AgentsPanel {
         ui.separator();
         if self.absent {
             ui.add_space(20.0);
-            ui.label(RichText::new("この node には Task Plane がありません").color(pal::muted()));
+            muted_body(ui, "この node には Task Plane がありません");
             return toast;
         }
         let Some(panel) = self.panel.clone() else {
-            ui.label(RichText::new("読み込み中…").color(pal::muted()));
+            muted_body(ui, "読み込み中…");
             return toast;
         };
         if let Some(e) = panel["health"]["config_error"]
@@ -260,11 +263,7 @@ impl AgentsPanel {
                 self.show_executors = !self.show_executors;
             }
             if let Some(r) = &self.reply {
-                ui.label(
-                    RichText::new(format!("直近の操作: {r}"))
-                        .small()
-                        .color(pal::muted()),
-                );
+                muted_small(ui, format!("直近の操作: {r}"));
             }
         });
         if self.show_executors {
@@ -348,7 +347,7 @@ impl AgentsPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if tasks.is_empty() {
-                    ui.label(RichText::new("表示するタスクはありません").color(pal::muted()));
+                    muted_body(ui, "表示するタスクはありません");
                 }
                 for t in &tasks {
                     if task_row(ui, t, self.selected.as_deref()) {
@@ -456,11 +455,7 @@ impl AgentsPanel {
                     .as_str()
                     .filter(|n| !n.is_empty())
                 {
-                    ui.label(
-                        RichText::new(format!("澪: {note}"))
-                            .small()
-                            .color(pal::muted()),
-                    );
+                    muted_small(ui, format!("澪: {note}"));
                 }
                 if is_finished(t)
                     && t["result"]["session_id"]
@@ -494,7 +489,7 @@ impl AgentsPanel {
                 }
                 ui.add_space(8.0);
 
-                section(ui, "概要");
+                section_label(ui, "概要");
                 let mut rows: Vec<(String, String)> = vec![
                     ("担当".into(), text_or_dash(&t["owner"])),
                     ("作成".into(), timestamp(&t["created"])),
@@ -515,26 +510,25 @@ impl AgentsPanel {
                 kv_grid(ui, ("agent-kv", id), &rows);
 
                 ui.add_space(8.0);
-                section(ui, "経過メモ");
+                section_label(ui, "経過メモ");
                 let notes: Vec<&Value> = t["notes"].as_array().into_iter().flatten().collect();
                 if notes.is_empty() {
-                    ui.label(RichText::new(DASH).small().color(pal::muted()));
+                    muted_small(ui, DASH);
                 }
                 for n in notes.iter().rev() {
-                    ui.label(
-                        RichText::new(format!(
+                    text_small(
+                        ui,
+                        format!(
                             "{} [{}] {}",
                             timestamp(&n["at"]),
                             n["by"].as_str().unwrap_or(DASH),
                             n["text"].as_str().unwrap_or("")
-                        ))
-                        .small()
-                        .color(pal::text()),
+                        ),
                     );
                 }
 
                 ui.add_space(8.0);
-                section(ui, "結果");
+                section_label(ui, "結果");
                 if let Some(msg) = result_block(ui, id, &t["result"]) {
                     toast = Some(msg);
                 }
@@ -545,17 +539,13 @@ impl AgentsPanel {
 
 // ── pieces ─────────────────────────────────────────────────────────────────
 
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(RichText::new(title).small().strong().color(pal::muted()));
-}
-
 fn kv_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, rows: &[(String, String)]) {
     egui::Grid::new(id)
         .num_columns(2)
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
             for (k, v) in rows {
-                ui.label(RichText::new(k).small().color(pal::muted()));
+                muted_small(ui, k);
                 ui.add(
                     egui::Label::new(RichText::new(v).small().color(pal::text()))
                         .wrap()
@@ -569,11 +559,7 @@ fn kv_grid(ui: &mut egui::Ui, id: impl std::hash::Hash, rows: &[(String, String)
 fn executor_strip(ui: &mut egui::Ui, executors: &Value) {
     let list: Vec<&Value> = executors.as_array().into_iter().flatten().collect();
     if list.is_empty() {
-        ui.label(
-            RichText::new("実行者が設定されていません")
-                .small()
-                .color(pal::muted()),
-        );
+        muted_small(ui, "実行者が設定されていません");
         return;
     }
     let cols = ((ui.available_width() / 245.0).floor() as usize).clamp(1, list.len().clamp(1, 4));
@@ -590,13 +576,9 @@ fn executor_strip(ui: &mut egui::Ui, executors: &Value) {
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("●").color(color));
-                                ui.label(
-                                    RichText::new(text_or_dash(&e["name"]))
-                                        .strong()
-                                        .color(pal::text()),
-                                );
-                                ui.label(RichText::new(state).small().color(color));
+                                colored(ui, "●", color);
+                                strong_text(ui, text_or_dash(&e["name"]));
+                                small_colored(ui, state, color);
                             });
                             ui.add(
                                 egui::Label::new(
@@ -738,8 +720,8 @@ fn task_row(ui: &mut egui::Ui, t: &Value, selected: Option<&str>) -> bool {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("●").color(color));
-                ui.label(RichText::new(status_label(status)).small().color(color));
+                colored(ui, "●", color);
+                small_colored(ui, status_label(status), color);
                 ui.add(
                     egui::Label::new(
                         RichText::new(t["title"].as_str().unwrap_or(DASH))
@@ -771,7 +753,7 @@ fn task_row(ui: &mut egui::Ui, t: &Value, selected: Option<&str>) -> bool {
                 meta.push_str(" · ⚠ 読み取り専用違反");
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(meta).small().color(pal::muted()));
+                muted_small(ui, meta);
                 if is_finished(t) {
                     let (rlabel, rcolor) = review_label(&d["review"]);
                     chip(ui, &rlabel, rcolor);
@@ -803,11 +785,7 @@ fn task_row(ui: &mut egui::Ui, t: &Value, selected: Option<&str>) -> bool {
 fn result_block(ui: &mut egui::Ui, id: &str, result: &Value) -> Option<String> {
     let mut toast = None;
     if !result.is_object() {
-        ui.label(
-            RichText::new("結果はまだありません")
-                .small()
-                .color(pal::muted()),
-        );
+        muted_small(ui, "結果はまだありません");
         return toast;
     }
     if result["read_only_violation"].as_bool() == Some(true) {
@@ -836,7 +814,7 @@ fn result_block(ui: &mut egui::Ui, id: &str, result: &Value) -> Option<String> {
         .show(ui, |ui| {
             if !summary.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("要約").small().color(pal::muted()));
+                    muted_small(ui, "要約");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("📋 要約をコピー").clicked() {
                             ui.ctx().copy_text(summary.to_owned());
@@ -898,17 +876,16 @@ fn result_block(ui: &mut egui::Ui, id: &str, result: &Value) -> Option<String> {
 fn ledger_card(ui: &mut egui::Ui, ledger: &Value) {
     crate::app::card(ui, "利用台帳", |ui| {
         if !ledger.is_object() {
-            ui.label(RichText::new(DASH).small().color(pal::muted()));
+            muted_small(ui, DASH);
             return;
         }
-        ui.label(
-            RichText::new(format!(
+        muted_small(
+            ui,
+            format!(
                 "今日 {} · 今月 {}",
                 text_or_dash(&ledger["day"]),
                 text_or_dash(&ledger["month"])
-            ))
-            .small()
-            .color(pal::muted()),
+            ),
         );
         let (today, month, quotas) = (&ledger["today"], &ledger["this_month"], &ledger["quotas"]);
         let mut names: Vec<String> = [today, month, quotas]
@@ -919,11 +896,7 @@ fn ledger_card(ui: &mut egui::Ui, ledger: &Value) {
         names.sort();
         names.dedup();
         if names.is_empty() && quotas.get("_total").is_none() {
-            ui.label(
-                RichText::new("記録はまだありません")
-                    .small()
-                    .color(pal::muted()),
-            );
+            muted_small(ui, "記録はまだありません");
             return;
         }
         let total = quotas.get("_total").is_some() || names.len() > 1;
@@ -940,7 +913,7 @@ fn ledger_card(ui: &mut egui::Ui, ledger: &Value) {
                     "今月 件数",
                     "今月 費用",
                 ] {
-                    ui.label(RichText::new(h).small().strong().color(pal::muted()));
+                    section_label(ui, h);
                 }
                 ui.end_row();
                 let rows = names
@@ -963,7 +936,7 @@ fn ledger_card(ui: &mut egui::Ui, ledger: &Value) {
                 for (name, d, m) in rows {
                     let q = &quotas[name];
                     let label = if name == "_total" { "合計" } else { name };
-                    ui.label(RichText::new(label).small().strong().color(pal::text()));
+                    strong_text_small(ui, label);
                     for cell in [
                         fmt_count_quota(&d["tasks"], &q["max_tasks_per_day"]),
                         fmt_usd_quota(&d["usd"], &d["unpriced"], &q["max_usd_per_day"]),
@@ -971,7 +944,7 @@ fn ledger_card(ui: &mut egui::Ui, ledger: &Value) {
                         fmt_count_quota(&m["tasks"], &q["max_tasks_per_month"]),
                         fmt_usd_quota(&m["usd"], &m["unpriced"], &q["max_usd_per_month"]),
                     ] {
-                        ui.label(RichText::new(cell).small().color(pal::text()));
+                        text_small(ui, cell);
                     }
                     ui.end_row();
                 }
@@ -983,11 +956,7 @@ fn stats_card(ui: &mut egui::Ui, stats: &Value) {
     crate::app::card(ui, "実績（モデル × ハーネス）", |ui| {
         let rows: Vec<&Value> = stats.as_array().into_iter().flatten().collect();
         if rows.is_empty() {
-            ui.label(
-                RichText::new("実績はまだありません")
-                    .small()
-                    .color(pal::muted()),
-            );
+            muted_small(ui, "実績はまだありません");
             return;
         }
         egui::ScrollArea::horizontal()
@@ -1009,7 +978,7 @@ fn stats_card(ui: &mut egui::Ui, stats: &Value) {
                             "平均費用",
                             "score",
                         ] {
-                            ui.label(RichText::new(h).small().strong().color(pal::muted()));
+                            section_label(ui, h);
                         }
                         ui.end_row();
                         for s in rows {
@@ -1030,7 +999,7 @@ fn stats_card(ui: &mut egui::Ui, stats: &Value) {
                                     .as_f64()
                                     .map_or_else(|| DASH.to_owned(), |x| format!("{x:.2}")),
                             ] {
-                                ui.label(RichText::new(cell).small().color(pal::text()));
+                                text_small(ui, cell);
                             }
                             ui.end_row();
                         }

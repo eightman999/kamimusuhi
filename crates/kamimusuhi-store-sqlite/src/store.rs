@@ -70,7 +70,68 @@ impl SqliteStore {
         let schema_version = migrations::migrate(&mut conn, clock.now_utc())?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS evidence_records_by_individual_source_kind
-             ON evidence_records(individual_id, source_id, kind);",
+             ON evidence_records(individual_id, source_id, kind);
+
+             CREATE TRIGGER IF NOT EXISTS trg_state_records_invariant_insert
+             BEFORE INSERT ON state_records
+             BEGIN
+                 SELECT CASE
+                     WHEN NEW.supersedes_state_record_id = NEW.state_record_id THEN
+                         RAISE(ABORT, 'state_records cannot supersede itself')
+                     WHEN (NEW.lifecycle_state = 'superseded') != (NEW.superseded_by_state_record_id IS NOT NULL) THEN
+                         RAISE(ABORT, 'superseded lifecycle requires superseded_by_state_record_id')
+                 END;
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS trg_state_records_invariant_update
+             BEFORE UPDATE ON state_records
+             BEGIN
+                 SELECT CASE
+                     WHEN NEW.supersedes_state_record_id = NEW.state_record_id THEN
+                         RAISE(ABORT, 'state_records cannot supersede itself')
+                     WHEN (NEW.lifecycle_state = 'superseded') != (NEW.superseded_by_state_record_id IS NOT NULL) THEN
+                         RAISE(ABORT, 'superseded lifecycle requires superseded_by_state_record_id')
+                 END;
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS trg_state_record_usage_non_negative_insert
+             BEFORE INSERT ON state_record_usage
+             WHEN NEW.use_count < 0
+             BEGIN
+                 SELECT RAISE(ABORT, 'state_record_usage.use_count must be non-negative');
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS trg_state_record_usage_non_negative_update
+             BEFORE UPDATE ON state_record_usage
+             WHEN NEW.use_count < 0
+             BEGIN
+                 SELECT RAISE(ABORT, 'state_record_usage.use_count must be non-negative');
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS trg_c0_proposals_confidence_bounds_insert
+             BEFORE INSERT ON c0_proposals
+             WHEN NEW.confidence IS NOT NULL AND (NEW.confidence < 0.0 OR NEW.confidence > 1.0)
+             BEGIN
+                 SELECT RAISE(ABORT, 'c0_proposals.confidence must be in [0.0, 1.0]');
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS trg_c0_proposals_confidence_bounds_update
+             BEFORE UPDATE ON c0_proposals
+             WHEN NEW.confidence IS NOT NULL AND (NEW.confidence < 0.0 OR NEW.confidence > 1.0)
+             BEGIN
+                 SELECT RAISE(ABORT, 'c0_proposals.confidence must be in [0.0, 1.0]');
+             END;
+
+             CREATE TRIGGER IF NOT EXISTS trg_utterance_index_map_no_ephemeral
+             BEFORE INSERT ON utterance_index_map
+             WHEN EXISTS (
+                 SELECT 1 FROM evidence_records
+                 WHERE evidence_id = NEW.evidence_id
+                   AND retention_class != 'standard'
+             )
+             BEGIN
+                 SELECT RAISE(ABORT, 'ephemeral evidence cannot enter utterance_index_map');
+             END;",
         )
         .map_err(map_sqlite)?;
         Ok(Self {

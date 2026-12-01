@@ -424,6 +424,54 @@ fn talk_inner(
     }
 }
 
+/// True when a journal line may carry `quoted` — the canonical JSON
+/// encoding of the requested subject, quotes included — in a `subject`
+/// field. A line that does not contain both the literal key and the literal
+/// quoted value cannot match unless the key or value was encoded with a
+/// `\uXXXX` or `\/` escape, so those lines are always admitted for the full
+/// parse. The test only ever rejects lines the exact comparison would drop.
+fn subject_may_match(line: &str, quoted: &str) -> bool {
+    (line.contains(quoted) && line.contains("\"subject\""))
+        || line.contains("\\u")
+        || line.contains("\\/")
+}
+
+/// Fold one record's `subject` + `ts` into the newest-timestamp map.
+fn note_latest_turn(
+    latest: &mut std::collections::BTreeMap<String, String>,
+    subject: Option<&str>,
+    ts: &str,
+) {
+    if let Some(subject) = subject.filter(|s| !s.is_empty()) {
+        let entry = latest.entry(subject.to_owned()).or_default();
+        if ts >= entry.as_str() {
+            *entry = ts.to_owned();
+        }
+    }
+}
+
+/// The two fields `history` needs from a journal line, borrowed straight
+/// from it. Unknown fields are validated and skipped without building a
+/// `Value` tree or allocating a map; lines serde cannot borrow (escapes in
+/// these fields, non-string values, duplicate keys, malformed JSON) make
+/// [`fast_head`] return `None`, and the caller falls back to the full parse.
+#[derive(serde::Deserialize)]
+struct JournalHead<'a> {
+    #[serde(default, borrow)]
+    subject: Option<&'a str>,
+    #[serde(default, borrow)]
+    ts: Option<&'a str>,
+}
+
+/// The top-level `subject` and `ts` of one journal line, read without
+/// building a [`serde_json::Value`] tree. `None` means "not provably
+/// readable fast"; the caller then parses the line in full, so accepted
+/// lines always agree with `Value` field access.
+fn fast_head(line: &str) -> Option<(Option<&str>, Option<&str>)> {
+    let head: JournalHead<'_> = serde_json::from_str(line).ok()?;
+    Some((head.subject, head.ts))
+}
+
 /// Recent dialogue turns for `subject`, oldest first, from the journal
 /// (NAS copy when reachable, plus what is still in the local spool).
 pub fn history(shared: &Shared, request: &Value) -> (u16, Value) {
@@ -446,9 +494,11 @@ pub fn history(shared: &Shared, request: &Value) -> (u16, Value) {
         .as_ref()
         .filter(|_| shared.nas_healthy())
         .map(|n| n.root.join("conversations/dialogue").join(&node));
-    // Reading the NAS must not hang this request on a sick mount.
+    // Reading the NAS must not hang this request on a sick mount. Only the
+    // file bytes live inside the bounded call: lines are borrowed from them
+    // below instead of copied into one `String` per journal record.
     let collected = crate::util::call_with_timeout(Duration::from_secs(8), move || {
-        let mut lines: Vec<(String, String)> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
         for dir in nas_dir.into_iter().chain(std::iter::once(spool_dir)) {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -458,28 +508,50 @@ pub fn history(shared: &Shared, request: &Value) -> (u16, Value) {
             // The last few days are enough for a conversation view.
             for file in files.iter().rev().take(4) {
                 if let Ok(text) = std::fs::read_to_string(file) {
-                    for line in text.lines() {
-                        lines.push((file.display().to_string(), line.to_owned()));
-                    }
+                    texts.push(text);
                 }
             }
         }
-        lines
+        texts
     })
     .unwrap_or_default();
-    let mut parsed: Vec<Value> = collected
-        .into_iter()
-        .filter_map(|(_, line)| serde_json::from_str::<Value>(&line).ok())
-        .collect();
+    let all_subjects = matches!(subject.as_str(), "*" | "all");
+    // Canonical encoding of the requested subject, quotes included: a line
+    // without it — and without a `\u`/`\/` escape that could spell it some
+    // other way — cannot carry it in a `subject` field, so it skips the
+    // full parse and only feeds subject discovery.
+    let quoted_subject = serde_json::to_string(&subject).ok();
+    let mut parsed: Vec<Value> = Vec::new();
     // Discover all active subjects in the recent journal, newest turn first.
     let mut latest_by_subject: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
-    for v in &parsed {
-        if let Some(sub) = v["subject"].as_str().filter(|s| !s.is_empty()) {
-            let ts = v["ts"].as_str().unwrap_or("");
-            let entry = latest_by_subject.entry(sub.to_owned()).or_default();
-            if ts >= entry.as_str() {
-                *entry = ts.to_owned();
+    for text in &collected {
+        for line in text.lines() {
+            let candidate = all_subjects
+                || quoted_subject
+                    .as_deref()
+                    .is_none_or(|quoted| subject_may_match(line, quoted));
+            if candidate {
+                if let Ok(v) = serde_json::from_str::<Value>(line) {
+                    note_latest_turn(
+                        &mut latest_by_subject,
+                        v["subject"].as_str(),
+                        v["ts"].as_str().unwrap_or(""),
+                    );
+                    parsed.push(v);
+                }
+            } else if let Some((head_subject, head_ts)) = fast_head(line) {
+                note_latest_turn(&mut latest_by_subject, head_subject, head_ts.unwrap_or(""));
+            } else if let Ok(v) = serde_json::from_str::<Value>(line) {
+                // A line whose shape the fast reader cannot vouch for still
+                // contributes to subject discovery through the full parse; it
+                // still cannot be a turn of the requested subject (the byte
+                // test above already proved that).
+                note_latest_turn(
+                    &mut latest_by_subject,
+                    v["subject"].as_str(),
+                    v["ts"].as_str().unwrap_or(""),
+                );
             }
         }
     }
@@ -487,7 +559,6 @@ pub fn history(shared: &Shared, request: &Value) -> (u16, Value) {
     subjects_with_ts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let subjects: Vec<String> = subjects_with_ts.into_iter().map(|(s, _)| s).collect();
 
-    let all_subjects = matches!(subject.as_str(), "*" | "all");
     let mut seen = std::collections::HashSet::new();
     let all: Vec<Value> = parsed
         .drain(..)
@@ -594,6 +665,76 @@ mod tests {
         assert!(!valid_subject("sister@mac"));
         assert!(!valid_subject("--dir"));
         assert!(!valid_subject("a b"));
+    }
+
+    #[test]
+    fn fast_head_matches_value_field_access_or_defers() {
+        let value_head = |line: &str| -> (Option<String>, Option<String>) {
+            let v: Value = serde_json::from_str(line).expect("valid json");
+            (
+                v["subject"].as_str().map(str::to_owned),
+                v["ts"].as_str().map(str::to_owned),
+            )
+        };
+        let canonical = r#"{"kind":"received","subject":"mio","task_id":"t1","message":"hi","id":"pi-1","ts":"2026-11-01T00:00:00Z","node":"pi"}"#;
+        assert_eq!(
+            fast_head(canonical),
+            Some((Some("mio"), Some("2026-11-01T00:00:00Z")))
+        );
+        // Escapes elsewhere in the line do not stop the reader …
+        let escaped_body = r#"{"kind":"answered","subject":"desk.top","message":"line\nbreak \"quoted\"","id":"pi-2","ts":"2026-11-01T00:01:00Z","node":"pi"}"#;
+        assert_eq!(
+            fast_head(escaped_body),
+            Some((Some("desk.top"), Some("2026-11-01T00:01:00Z")))
+        );
+        // … but any line it cannot vouch for is left to the full parse.
+        for line in [
+            // escaped subject value
+            r#"{"kind":"received","subject":"m\u0069o","id":"pi-4","ts":"2026-11-01T00:03:00Z","node":"pi"}"#,
+            // duplicate key
+            r#"{"kind":"received","subject":"a","subject":"b","id":"pi-3","ts":"2026-11-01T00:02:00Z","node":"pi"}"#,
+            // nested ts and no top-level one
+            r#"{"kind":"received","subject":"mio","route":{"ts":"x"},"id":"pi-5","node":"pi"}"#,
+            // non-string subject
+            r#"{"kind":"received","subject":42,"id":"pi-6","ts":"2026-11-01T00:06:00Z","node":"pi"}"#,
+            // reordered fields
+            r#"{"subject":"mio","kind":"received","id":"pi-7","ts":"2026-11-01T00:07:00Z","node":"pi"}"#,
+        ] {
+            if let Some((subject, ts)) = fast_head(line) {
+                assert_eq!(
+                    (subject.map(str::to_owned), ts.map(str::to_owned)),
+                    value_head(line),
+                    "fast head disagreed on {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn subject_prefilter_never_rejects_a_matching_line() {
+        let lines = [
+            r#"{"kind":"received","subject":"mio","id":"pi-1","ts":"2026-11-01T00:00:00Z","node":"pi"}"#,
+            // the subject spelled with a `\u` escape
+            r#"{"kind":"received","subject":"m\u0069o","id":"pi-2","ts":"2026-11-01T00:01:00Z","node":"pi"}"#,
+            // a quote inside the subject
+            r#"{"kind":"received","subject":"odd\"quote","id":"pi-3","ts":"2026-11-01T00:02:00Z","node":"pi"}"#,
+            // the subject only as message text
+            r#"{"kind":"received","subject":"other","message":"\"subject\":\"mio\"","id":"pi-4","ts":"2026-11-01T00:03:00Z","node":"pi"}"#,
+        ];
+        for line in lines {
+            let v: Value = serde_json::from_str(line).expect("valid json");
+            let Some(subject) = v["subject"].as_str() else {
+                continue;
+            };
+            let quoted = serde_json::to_string(subject).expect("quote");
+            assert!(
+                subject_may_match(line, &quoted),
+                "prefilter would drop a line of subject {subject:?}"
+            );
+        }
+        // A different subject is rejected without a parse.
+        let quoted = serde_json::to_string("nobody").expect("quote");
+        assert!(!subject_may_match(lines[0], &quoted));
     }
 
     /// A resident whose `runtime_binary` is a shell script that speaks the

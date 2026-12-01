@@ -1,33 +1,50 @@
 //! Text interaction over the existing individual and canonical evidence.
 //! Raw conversation is recallable, but never activated as a belief. Generated
 //! text and a successful write to the output surface have separate records.
+//!
+//! Three Wave 4 pure-core policies are wired into the turn, each through
+//! helpers that stay total and model-free: 0ms failure recall
+//! (`kamimusuhi_core::failure_recall`) keys on a tool call's typed outcome and
+//! formats past resolutions within byte budgets; the cognitive budget
+//! (`cognitive_budget`) selects the deliberation tier and tool-round cap from
+//! what the turn observes; and the state-path planner (`state_path`) derives
+//! the delegated tool menu, from which identity-protected tools are
+//! structurally absent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use kamimusuhi_core::cognitive_budget::{
+    BudgetDecision, BudgetSignals, DeliberationTier, sanitize_headroom_usd, select_budget,
+};
 use kamimusuhi_core::continuity::WriterIdentity;
 use kamimusuhi_core::digest::{content_digest, json_digest};
 use kamimusuhi_core::evidence::{
     EvidenceKind, EvidenceLookup, EvidenceRelation, EvidenceSource, EvidenceStore, NewEvidence,
     NewEvidenceLink, NewSession, NewTurn, RetentionClass,
 };
+use kamimusuhi_core::failure_recall::{
+    ErrorSignature, FailureCase, ToolOutcome, extract_error_signature, format_failure_hints,
+};
 use kamimusuhi_core::ids::{EvidenceId, IndividualId, MemoryId, SessionId, TurnId};
 use kamimusuhi_core::memory::MemoryUsage;
 use kamimusuhi_core::mutation::OriginClass;
 use kamimusuhi_core::persona::{
     ConversationMessage, ConversationRole, CurrentInput, PersonaBackendDescriptor, PersonaEnvelope,
-    PersonaTurnInput, ResponseGuidance, SessionWorkingState, TurnContext,
+    PersonaTurnInput, ResponseGuidance, SessionWorkingState, ToolCallRecord, TurnContext,
 };
 use kamimusuhi_core::routing::{LocalityClass, PrivacyConstraint};
+use kamimusuhi_core::state_path::{EffectClass, PlanResult, StatePathPlanner, ToolSpec};
 use kamimusuhi_core::trace::{TraceCorrelation, TraceEventKind};
 use kamimusuhi_core::workspace::WorkspaceBuilder;
+use kamimusuhi_persona_http::tools::{TASK_DELEGATE, TOOL_CATALOG, TOOL_ENABLE};
 use serde::{Deserialize, Serialize};
 
 use crate::c0::{self, eval};
 use crate::config::validate_language_provider_id;
 use crate::dialogue_recall::RecallPool;
-use crate::dialogue_recall_links::usage_sources;
+use crate::dialogue_recall_links::{MEMORY_USED_TOOL, usage_sources};
 use crate::dialogue_setup::{
     language_provider_auth_available, language_provider_kind, public_endpoint_origin,
 };
@@ -37,7 +54,7 @@ use crate::llm_jev::{
     LanguageProvider, LanguageProviderCandidate, LanguageProviderTelemetry,
     LanguageProviderTelemetrySnapshot, LanguageResponseCandidate, LanguageResponseSelectionRequest,
     LanguageResult, MAX_JEV_CANDIDATE_RESPONSE_BYTES, ObservationNeed,
-    PRIMARY_LANGUAGE_PROVIDER_ID, ResponseAssessment, ResponseAssessmentRequest,
+    PRIMARY_LANGUAGE_PROVIDER_ID, RecallRelevance, ResponseAssessment, ResponseAssessmentRequest,
     RuleBasedDecisionProvider, TurnPreparationRequest,
 };
 use crate::provider_boundary::Boundary;
@@ -164,6 +181,379 @@ fn required_information(state: &ConversationCoreState) -> Vec<String> {
         "greeting" => vec!["a brief acknowledgement".to_owned()],
         _ => Vec::new(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 0ms failure recall (`kamimusuhi_core::failure_recall`)
+// ---------------------------------------------------------------------------
+
+/// Bytes one past resolution may take in a failure-hint block.
+pub const FAILURE_HINT_CASE_BYTES: usize = 240;
+/// Bytes the whole failure-hint block may take in one turn or repair round.
+pub const FAILURE_HINT_TURN_BYTES: usize = 720;
+/// Past resolutions a session keeps for failure recall; the newest win.
+pub const FAILURE_CASES_MAX: usize = 32;
+/// Failure detail read per call, in characters, before signature extraction.
+const FAILURE_DETAIL_CHARS: usize = 512;
+
+/// A top-level error envelope: the result *is* the error the tool server
+/// returned, not material a successful call produced. Only the envelope's
+/// shape is read — never text inside a successful result.
+fn is_error_envelope(result: &serde_json::Value) -> bool {
+    result.get("error").is_some_and(|error| !error.is_null())
+        || result.get("ok") == Some(&serde_json::Value::Bool(false))
+}
+
+/// The failure's class code when the envelope names one (`error.code`,
+/// `error.kind`, `error.type`); `tool_error` otherwise. Generic words are
+/// signature noise, so an unstructured failure contributes no class token.
+fn error_kind(result: &serde_json::Value) -> String {
+    for key in ["code", "kind", "type"] {
+        if let Some(code) = result["error"].get(key).and_then(serde_json::Value::as_str)
+            && !code.trim().is_empty()
+        {
+            return code.to_owned();
+        }
+    }
+    "tool_error".to_owned()
+}
+
+/// The failure as the model saw it: the envelope's message when it has one,
+/// else the envelope itself, else the whole result. Bounded on a character
+/// boundary so a truncated tool result cannot grow the turn.
+fn error_detail(result: &serde_json::Value) -> String {
+    let error = result.get("error").filter(|error| !error.is_null());
+    let text = match error {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(object @ serde_json::Value::Object(_)) => object["message"]
+            .as_str()
+            .map_or_else(|| object.to_string(), str::to_owned),
+        Some(other) => other.to_string(),
+        None => result.to_string(),
+    };
+    match text.char_indices().nth(FAILURE_DETAIL_CHARS) {
+        Some((index, _)) => text[..index].to_owned(),
+        None => text,
+    }
+}
+
+/// The typed outcome failure recall keys on, read off one tool-call record.
+///
+/// Failure recall fires ONLY on an explicit failure: `ok == false`, or a
+/// top-level error envelope in the result (`"error"`, or `"ok": false`). A
+/// successful call is [`ToolOutcome::Ok`], which carries no payload at all,
+/// so error-like prose inside a successful result can never yield a
+/// signature.
+pub fn tool_outcome(call: &ToolCallRecord) -> ToolOutcome {
+    if call.ok && !is_error_envelope(&call.result) {
+        return ToolOutcome::Ok;
+    }
+    ToolOutcome::Failed {
+        tool_name: call.name.clone(),
+        error_kind: error_kind(&call.result),
+        detail: error_detail(&call.result),
+    }
+}
+
+/// One failed tool call and the signature extracted from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolFailure {
+    pub tool_name: String,
+    pub error_kind: String,
+    pub signature: ErrorSignature,
+}
+
+/// 0ms failure-triggered recall for one set of tool calls.
+///
+/// No model call and no memory write: failures are read off typed outcomes,
+/// and past resolutions are formatted within strict UTF-8 byte budgets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureRecall {
+    /// Failed calls in call order. Empty when nothing failed.
+    pub failures: Vec<ToolFailure>,
+    /// Past resolutions matching those failures, within budget. Empty when
+    /// nothing failed or no known resolution matches.
+    pub hints: String,
+}
+
+impl FailureRecall {
+    /// Whether any call failed — the only thing that ever triggers recall.
+    pub fn fired(&self) -> bool {
+        !self.failures.is_empty()
+    }
+
+    /// Whether a past resolution is about this failure: the same tool, or a
+    /// shared signature token.
+    fn resolves(failure: &ToolFailure, case: &FailureCase) -> bool {
+        case.tool_name == failure.tool_name
+            || case.error_signature.tokens.iter().any(|token| {
+                failure
+                    .signature
+                    .tokens
+                    .iter()
+                    .any(|found| found.eq_ignore_ascii_case(token))
+            })
+    }
+}
+
+/// The 0ms failure recall for `calls` against the known `cases`.
+///
+/// A successful call contributes nothing, whatever its result contains. Each
+/// failed call yields a signature; the cases that resolve a failure — same
+/// tool or shared token — become the hint block, bounded to
+/// [`FAILURE_HINT_TURN_BYTES`] with [`FAILURE_HINT_CASE_BYTES`] per case.
+pub fn recall_failures(calls: &[ToolCallRecord], cases: &[FailureCase]) -> FailureRecall {
+    let mut failures = Vec::new();
+    for call in calls {
+        let outcome = tool_outcome(call);
+        // `Ok` carries no payload: it never yields a signature.
+        let Some(signature) = extract_error_signature(&outcome) else {
+            continue;
+        };
+        let ToolOutcome::Failed {
+            tool_name,
+            error_kind,
+            ..
+        } = outcome
+        else {
+            continue;
+        };
+        failures.push(ToolFailure {
+            tool_name,
+            error_kind,
+            signature,
+        });
+    }
+    let matching: Vec<FailureCase> = cases
+        .iter()
+        .filter(|case| {
+            failures
+                .iter()
+                .any(|failure| FailureRecall::resolves(failure, case))
+        })
+        .cloned()
+        .collect();
+    FailureRecall {
+        hints: format_failure_hints(&matching, FAILURE_HINT_TURN_BYTES, FAILURE_HINT_CASE_BYTES),
+        failures,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cognitive budget (`kamimusuhi_core::cognitive_budget`)
+// ---------------------------------------------------------------------------
+
+/// Context items at which a turn's context counts as fully broad.
+const CONTEXT_SATURATION_ITEMS: usize = 8;
+
+/// What a turn observes about its own request before generation — the
+/// inputs its cognitive budget is selected from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurnSignals {
+    /// Characters of user input.
+    pub input_chars: usize,
+    /// Material the turn reasons over: history messages, surfaced memories
+    /// and recalled evidence.
+    pub context_items: usize,
+    /// Recall candidates the judge could not decide, and judged in total.
+    pub uncertain_candidates: usize,
+    pub judged_candidates: usize,
+    /// Whether a tool step may be needed: tools are offered this session, or
+    /// the judge asked for research/runtime material.
+    pub tool_needed: bool,
+    /// The session's privacy constraint forbids leaving the local boundary.
+    pub privacy_sensitive: bool,
+    /// The decision provider failed this turn and the turn runs on local
+    /// rules. The runtime has no load sensor; this is the one pressure it
+    /// observes, and it caps the turn at shallow-local deliberation rather
+    /// than paying for depth nothing can evaluate.
+    pub decision_degraded: bool,
+    /// Dollars the host allows this turn to spend; non-positive or
+    /// non-finite means none.
+    pub budget_headroom_usd: f64,
+}
+
+/// Complexity of the material a turn reasons over, `0.0..=1.0`.
+///
+/// Half is the input on a log scale up to [`MAX_INPUT_BYTES`] characters —
+/// ten times the text is not ten times the complexity — and half is the
+/// breadth of context, saturating at [`CONTEXT_SATURATION_ITEMS`] items.
+pub fn turn_complexity(input_chars: usize, context_items: usize) -> f64 {
+    0.5 * (1.0 + input_chars as f64).ln() / (1.0 + MAX_INPUT_BYTES as f64).ln()
+        + 0.5
+            * (context_items.min(CONTEXT_SATURATION_ITEMS) as f64 / CONTEXT_SATURATION_ITEMS as f64)
+}
+
+/// The budget signals of one turn: complexity from its material,
+/// uncertainty from the share of recall candidates the judge left uncertain,
+/// pressure from a degraded decision provider, and the session's privacy
+/// and headroom.
+pub fn turn_budget_signals(signals: &TurnSignals) -> BudgetSignals {
+    let uncertainty = if signals.judged_candidates == 0 {
+        0.0
+    } else {
+        signals.uncertain_candidates as f64 / signals.judged_candidates as f64
+    };
+    BudgetSignals::new(
+        turn_complexity(signals.input_chars, signals.context_items),
+        signals.tool_needed,
+        uncertainty,
+        signals.privacy_sensitive,
+        u8::from(signals.decision_degraded) as f64,
+        signals.budget_headroom_usd,
+    )
+}
+
+/// The deliberation tier and budget one turn runs under. Deterministic in
+/// its signals: the same turn always selects the same budget, so the tier,
+/// the tool-round cap and every de-escalation are attributable.
+pub fn turn_budget(signals: &TurnSignals) -> BudgetDecision {
+    select_budget(&turn_budget_signals(signals))
+}
+
+// ---------------------------------------------------------------------------
+// Delegated tool menus (`kamimusuhi_core::state_path`)
+// ---------------------------------------------------------------------------
+
+/// The built-in tool names the resident's `/v1/tools` surface exposes, used
+/// for the registry when the configuration offers every server tool.
+pub const BUILTIN_TOOL_NAMES: &[&str] = &[
+    "task_list",
+    "task_create",
+    "task_update",
+    TASK_DELEGATE,
+    "task_status",
+    "task_continue",
+    "library_list",
+    "library_tree",
+    "library_read",
+    "library_search",
+    "json_get",
+    "json_find",
+    "http_request",
+    "curl",
+    "agenthub",
+    "agora",
+    "browser",
+    "git",
+    "service_control",
+    "self_note",
+    "improve",
+    "self_improve",
+    "self_inspect",
+    MEMORY_USED_TOOL,
+    TOOL_CATALOG,
+    TOOL_ENABLE,
+];
+
+/// The delegated-authority boundary a tool crosses, derived from its name.
+///
+/// Absolute, per the Shikigami rule: tools that touch self-identity, canonical
+/// memory or approval are [`EffectClass::IdentityProtected`] and never enter
+/// a delegated menu, whatever the goal or `allow_mutating`. Everything else
+/// is read-only, external-network or mutating; a name this does not know is
+/// treated as mutating, so an unlisted tool is delegated only when mutating
+/// tools are explicitly allowed.
+pub fn tool_effect(name: &str) -> EffectClass {
+    match name {
+        MEMORY_USED_TOOL | "self_note" | "improve" | "self_improve" | "self_inspect" => {
+            EffectClass::IdentityProtected
+        }
+        "task_list" | "task_status" | "library_list" | "library_tree" | "library_read"
+        | "library_search" | "json_get" | "json_find" | TOOL_CATALOG | "tool_enable" => {
+            EffectClass::ReadOnly
+        }
+        TASK_DELEGATE | "task_continue" | "http_request" | "curl" | "agenthub" | "agora"
+        | "browser" => EffectClass::ExternalNetwork,
+        _ => EffectClass::Mutating,
+    }
+}
+
+/// A declarative spec for one tool: the facts its required parameters name,
+/// the facts it produces, and its effect class.
+///
+/// Facts follow the tools' own parameter dependencies. A tool that requires
+/// `library` requires the fact `library_name`, which only `library_list`
+/// produces; `task_update`/`task_status`/`task_continue` need a `task_id`
+/// that `task_list`, `task_create` or `task_delegate` produce; `tool_enable`
+/// needs a `tool_name` from `tool_catalog`. Research tools all produce
+/// `research_material`; the runtime observation the judge may ask for is
+/// produced only by `self_inspect`, which is identity-protected.
+pub fn tool_spec(name: &str) -> ToolSpec {
+    let (requires, produces): (&[&str], &[&str]) = match name {
+        "library_list" => (&[], &["library_name"]),
+        "library_tree" | "library_read" | "library_search" | "json_get" | "json_find" => {
+            (&["library_name"], &["research_material"])
+        }
+        "task_list" | "task_create" | TASK_DELEGATE => (&[], &["task_id"]),
+        "task_update" | "task_status" | "task_continue" => (&["task_id"], &[]),
+        TOOL_CATALOG => (&[], &["tool_name"]),
+        "tool_enable" => (&["tool_name"], &[]),
+        "http_request" | "curl" | "agenthub" | "agora" | "browser" => (&[], &["research_material"]),
+        "self_inspect" => (&[], &["runtime_state"]),
+        "self_note" => (&["self_observation"], &[]),
+        "improve" => (&["operative_evidence"], &[]),
+        _ => (&[], &[]),
+    };
+    ToolSpec {
+        name: name.to_owned(),
+        requires: requires.iter().map(|fact| (*fact).to_owned()).collect(),
+        produces: produces.iter().map(|fact| (*fact).to_owned()).collect(),
+        effect: tool_effect(name),
+        keywords: Vec::new(),
+    }
+}
+
+/// The registry of tools a session may delegate: one spec per name, sorted
+/// by name, with duplicates and allowlist prefix patterns left out.
+pub fn delegated_tool_registry(names: &[String]) -> Vec<ToolSpec> {
+    let names: BTreeSet<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.is_empty() && !name.ends_with('*'))
+        .collect();
+    names.into_iter().map(tool_spec).collect()
+}
+
+/// Which tools a delegated menu may offer at all: everything inside the
+/// boundary, by name. Identity-protected tools are never in it.
+pub fn delegated_menu(registry: &[ToolSpec], allow_mutating: bool) -> Vec<String> {
+    registry
+        .iter()
+        .filter(|tool| tool.is_delegable(allow_mutating))
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
+/// The ordered menu a delegated agent may run to reach `goal_facts` from
+/// `current_state`, within the `max_tool_rounds` a turn's budget allows.
+/// A plan that cannot be made carries an empty menu — never a partial one.
+pub fn plan_delegated_menu(
+    registry: &[ToolSpec],
+    current_state: &BTreeSet<String>,
+    goal_facts: &BTreeSet<String>,
+    max_tool_rounds: u32,
+    allow_mutating: bool,
+) -> PlanResult {
+    StatePathPlanner::plan(
+        registry,
+        current_state,
+        goal_facts,
+        max_tool_rounds as usize,
+        allow_mutating,
+    )
+}
+
+/// The facts the judge's observation need asks for, in the tool fact
+/// vocabulary. `None` and `Clarify` need nothing a tool can fetch.
+fn observation_goal(observation: ObservationNeed) -> BTreeSet<String> {
+    let facts: &[&str] = match observation {
+        ObservationNeed::Recall => &["recalled_memory"],
+        ObservationNeed::Runtime => &["runtime_state"],
+        ObservationNeed::Research => &["research_material"],
+        ObservationNeed::None | ObservationNeed::Clarify => &[],
+    };
+    facts.iter().map(|fact| (*fact).to_owned()).collect()
 }
 
 /// Per-turn C0 bookkeeping, surfaced for inspection.
@@ -454,6 +844,13 @@ pub struct DialogueSession {
     last_generation_latency_ms: u64,
     /// The last assembled workspace, for `/context` inspection.
     last_context: Option<serde_json::Value>,
+    /// Past failure resolutions the session recalls when a tool call fails
+    /// (0ms, no model call). Host-supplied and bounded; the runtime never
+    /// invents a resolution.
+    failure_cases: Vec<FailureCase>,
+    /// Dollars the session may spend on deliberation. None until the host
+    /// declares a headroom, so paid tiers are de-escalated by default.
+    budget_headroom_usd: f64,
 }
 
 impl DialogueSession {
@@ -664,6 +1061,8 @@ impl DialogueSession {
             last_generated_candidates: Vec::new(),
             last_generation_latency_ms: 0,
             last_context: None,
+            failure_cases: Vec::new(),
+            budget_headroom_usd: 0.0,
         })
     }
 
@@ -692,6 +1091,42 @@ impl DialogueSession {
     /// Include the secret-free Jev/LLM/core decision trace in replies.
     pub fn set_debug_trace(&mut self, enabled: bool) {
         self.debug_trace = enabled;
+    }
+
+    /// Past failure resolutions the session recalls on a failed tool call —
+    /// the 0ms recall's only source of hints. The newest [`FAILURE_CASES_MAX`]
+    /// are kept; the runtime itself never writes a resolution.
+    pub fn set_failure_cases(&mut self, cases: Vec<FailureCase>) {
+        let keep = cases.len().min(FAILURE_CASES_MAX);
+        self.failure_cases = cases[cases.len() - keep..].to_vec();
+    }
+
+    pub fn failure_cases(&self) -> &[FailureCase] {
+        &self.failure_cases
+    }
+
+    /// Dollars this session may spend on deliberation. Non-positive or
+    /// non-finite means none: the budget policy then de-escalates its paid
+    /// tiers (delegation, deep deliberation) with an explicit reason code.
+    /// The default is none — a host that wants delegation declares what it
+    /// can afford.
+    pub fn set_budget_headroom_usd(&mut self, usd: f64) {
+        self.budget_headroom_usd = sanitize_headroom_usd(usd);
+    }
+
+    /// The tools this session may delegate, derived from its tool-server
+    /// declaration: the allowed names, or the built-ins when every server
+    /// tool is allowed. Empty without a tool server.
+    fn delegated_tool_registry(&self) -> Vec<ToolSpec> {
+        let names: Vec<String> = match &self.provider_config.tools {
+            Some(tools) if !tools.allowed.is_empty() => tools.allowed.clone(),
+            Some(_) => BUILTIN_TOOL_NAMES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            None => Vec::new(),
+        };
+        delegated_tool_registry(&names)
     }
 
     fn ensure_session_identity(&self, runtime: &Runtime) -> Result<(), RuntimeError> {
@@ -1662,6 +2097,43 @@ impl DialogueSession {
             !memories.is_empty() || !recalled_evidence.is_empty(),
             recalled > 0,
         );
+        // The turn's cognitive budget and delegated tool plan, derived
+        // deterministically from what the turn observes. Nothing here calls
+        // a model or binds the backend's own tool loop: it is the contract
+        // the trace, the repair round and any delegated agent read. The
+        // planner may spend at most the budget's tool rounds, and may offer
+        // mutating tools only once the tier earned delegation — never an
+        // identity-protected one, at any tier.
+        let tool_registry = self.delegated_tool_registry();
+        let signals = TurnSignals {
+            input_chars: text.chars().count(),
+            context_items: history.len() + memories.len() + recalled_evidence.len(),
+            uncertain_candidates: preparation
+                .recall
+                .values()
+                .filter(|relevance| **relevance == RecallRelevance::Uncertain)
+                .count(),
+            judged_candidates: preparation.recall.len(),
+            tool_needed: !tool_registry.is_empty()
+                || matches!(
+                    preparation.observation,
+                    ObservationNeed::Research | ObservationNeed::Runtime
+                ),
+            privacy_sensitive: self.privacy != PrivacyConstraint::Unconstrained,
+            decision_degraded: decision_fallback.code.is_some(),
+            budget_headroom_usd: self.budget_headroom_usd,
+        };
+        let budget = turn_budget(&signals);
+        let allow_mutating =
+            budget.tier >= DeliberationTier::Delegated && !budget.budget.privacy_local_only;
+        let delegated_menu = delegated_menu(&tool_registry, allow_mutating);
+        let delegated_plan = plan_delegated_menu(
+            &tool_registry,
+            &BTreeSet::new(),
+            &observation_goal(preparation.observation),
+            budget.budget.max_tool_rounds,
+            allow_mutating,
+        );
         let assessment_evidence = decision_evidence(&input)?;
         // Surfaced durable records the response judge attributes usage for.
         // Their content is already in the evidence snapshot; only the ids are
@@ -1710,6 +2182,22 @@ impl DialogueSession {
                     "sync_failed": index_sync.as_ref().is_some_and(Result::is_err),
                 },
                 "used_marked": 0,
+            },
+            "cognitive_budget": {
+                "tier": budget.tier,
+                "reason_code": budget.reason_code,
+                "rationale": budget.rationale,
+                "budget": budget.budget,
+                "signals": turn_budget_signals(&signals),
+            },
+            "tools": {
+                "delegated_menu": delegated_menu,
+                "delegated_plan": {
+                    "status": delegated_plan.status,
+                    "menu": delegated_plan.menu,
+                    "terminal_state": delegated_plan.terminal_state,
+                },
+                "failure_recall": FailureRecall::default(),
             },
             "exploration": exploration,
         });
@@ -1909,15 +2397,30 @@ impl DialogueSession {
                 let repair_instruction = assessment
                     .repair_reason
                     .instruction_for_evidence(&assessment_evidence);
-                let repair = repair_instruction.as_deref().unwrap_or(
-                    "先の候補を見直し、相手の質問と提示された根拠に合う短い日本語の回答を作り直してください。",
-                );
+                let mut repair = repair_instruction.unwrap_or_else(|| {
+                    "先の候補を見直し、相手の質問と提示された根拠に合う短い日本語の回答を作り直してください。"
+                        .to_owned()
+                });
+                // 0ms failure recall: what past resolutions say about the
+                // tools this candidate failed on, bounded, so the repair
+                // does not repeat the failure. Nothing fails, nothing is added.
+                let repair_hints = recall_failures(
+                    &language_results[selected_index].persona.tool_calls,
+                    &self.failure_cases,
+                )
+                .hints;
+                if !repair_hints.is_empty() {
+                    repair.push_str(
+                        "\n過去に失敗したツールと判明している回避策です。同じ呼び出しを繰り返さないでください: ",
+                    );
+                    repair.push_str(&repair_hints);
+                }
                 // Preserve any observation/clarification instruction as well
                 // as the original input. Grounding repair rebuilds from its
                 // evidence, without re-presenting the unsupported prose.
                 let instruction = match &language_request.persona_input.envelope.response_guidance {
                     Some(guidance) => format!("{}\n{repair}", guidance.instruction),
-                    None => repair.to_owned(),
+                    None => repair.clone(),
                 };
                 repair_request.persona_input.envelope.response_guidance = Some(ResponseGuidance {
                     reason_code: assessment.repair_reason.as_str().to_owned(),
@@ -1932,7 +2435,7 @@ impl DialogueSession {
                                 .clone()
                         }),
                 });
-                repair_request.constraints.push(repair.to_owned());
+                repair_request.constraints.push(repair.clone());
                 let retried_provider_id = language_results[selected_index].provider_id.clone();
                 repaired_context = Some((
                     retried_provider_id.clone(),
@@ -2126,6 +2629,13 @@ impl DialogueSession {
             runtime.store().mark_used(&used, runtime.now());
             workspace_context["recall"]["used_marked"] = serde_json::json!(used_marked);
         }
+        // 0ms failure recall over the delivered turn's tool calls: a
+        // signature only for calls that explicitly failed — never for a
+        // successful result — and hints only from resolutions the host
+        // supplied. No model call, no memory write; recorded for the trace
+        // and whatever reads the context next.
+        let failure_recall = recall_failures(&result.tool_calls, &self.failure_cases);
+        workspace_context["tools"]["failure_recall"] = serde_json::json!(failure_recall);
         self.last_context = Some(workspace_context.clone());
         // Tool use is recorded as external results, one record per call, so
         // what was consulted stays auditable next to what was said.
@@ -2168,6 +2678,20 @@ impl DialogueSession {
                 "draft_count": if social.defer_delivery { result.proposals.len() } else { draft_outcomes.len() },
                 "drafts_activated": drafts_activated,
                 "used_marked": if social.defer_delivery { 0 } else { used_marked },
+                "cognitive_budget": {
+                    "tier": budget.tier,
+                    "reason_code": budget.reason_code,
+                    "max_tool_rounds": budget.budget.max_tool_rounds,
+                    "max_cost_usd": budget.budget.max_cost_usd,
+                    "privacy_local_only": budget.budget.privacy_local_only,
+                },
+                "delegated_menu": delegated_menu,
+                "delegated_plan_status": delegated_plan.status,
+                "failure_recall": {
+                    "fired": failure_recall.fired(),
+                    "failures": failure_recall.failures.len(),
+                    "hint_bytes": failure_recall.hints.len(),
+                },
                 "invocation_gate": invocation_gate,
                 "provider_selection": provider_selection_trace,
                 "provider_candidates": conversation_trace.provider_candidates.clone(),

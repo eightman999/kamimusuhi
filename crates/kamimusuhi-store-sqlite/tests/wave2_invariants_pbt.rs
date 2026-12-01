@@ -252,6 +252,12 @@ fn negative_stored_use_count_reads_as_zero() {
     }
     {
         let conn = rusqlite::Connection::open(&db.path).unwrap();
+        // Simulate a legacy/corrupt DB written before the DB-level trigger existed.
+        conn.execute(
+            "DROP TRIGGER IF EXISTS trg_state_record_usage_non_negative_update",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "UPDATE state_record_usage SET use_count = -7 WHERE state_record_id = ?1",
             params![ids[0].to_string()],

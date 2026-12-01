@@ -9,6 +9,71 @@ use eframe::egui::{self, Color32, RichText, Stroke};
 
 use crate::palette as pal;
 
+/// A small, muted label for secondary text.
+pub(crate) fn muted_small(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(RichText::new(text.to_string()).small().color(pal::muted()));
+}
+
+/// A full-size muted label.
+pub(crate) fn muted_body(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(RichText::new(text.to_string()).color(pal::muted()));
+}
+
+/// A small primary-text label.
+pub(crate) fn text_small(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(RichText::new(text.to_string()).small().color(pal::text()));
+}
+
+/// A full-size primary-text label.
+pub(crate) fn text_body(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(RichText::new(text.to_string()).color(pal::text()));
+}
+
+/// A small, strong section heading in muted text.
+pub(crate) fn section_label(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(
+        RichText::new(text.to_string())
+            .small()
+            .strong()
+            .color(pal::muted()),
+    );
+}
+
+/// A strong primary-text label.
+pub(crate) fn strong_text(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(RichText::new(text.to_string()).strong().color(pal::text()));
+}
+
+/// A label in an explicit colour.
+pub(crate) fn colored(ui: &mut egui::Ui, text: impl std::fmt::Display, color: Color32) {
+    ui.label(RichText::new(text.to_string()).color(color));
+}
+
+/// A small label in an explicit colour.
+pub(crate) fn small_colored(ui: &mut egui::Ui, text: impl std::fmt::Display, color: Color32) {
+    ui.label(RichText::new(text.to_string()).small().color(color));
+}
+
+/// A strong label in an explicit colour.
+pub(crate) fn strong_colored(ui: &mut egui::Ui, text: impl std::fmt::Display, color: Color32) {
+    ui.label(RichText::new(text.to_string()).strong().color(color));
+}
+
+/// A small, strong primary-text label.
+pub(crate) fn strong_text_small(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.label(
+        RichText::new(text.to_string())
+            .small()
+            .strong()
+            .color(pal::text()),
+    );
+}
+
+/// A full-size section heading.
+pub(crate) fn heading_label(ui: &mut egui::Ui, text: impl std::fmt::Display) {
+    ui.heading(RichText::new(text.to_string()).color(pal::text()));
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Toast {
     pub(crate) message: String,

@@ -19,6 +19,7 @@ webpki-roots = { workspace = true }
 # The fixture HTTP server: a real socket, so these tests exercise the real
 # transport rather than a stubbed function boundary.
 kamimusuhi-testkit = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 # Generates the certificates the TLS fixture server presents: a private CA, a
 # correct host certificate and a deliberately mismatched one.

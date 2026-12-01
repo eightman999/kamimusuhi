@@ -179,9 +179,14 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+/// 2xx means success for both the buffered and streamed responses.
+const fn success_status(status: u16) -> bool {
+    status >= 200 && status < 300
+}
+
 impl HttpResponse {
     pub const fn is_success(&self) -> bool {
-        self.status >= 200 && self.status < 300
+        success_status(self.status)
     }
 }
 
@@ -329,7 +334,7 @@ pub struct StreamedResponse {
 
 impl StreamedResponse {
     pub const fn is_success(&self) -> bool {
-        self.status >= 200 && self.status < 300
+        success_status(self.status)
     }
 }
 
@@ -747,14 +752,7 @@ fn read_streaming(
                                 }
                                 let line = std::str::from_utf8(&raw[cursor..end])
                                     .map_err(|_| malformed("chunk header is not UTF-8"))?;
-                                let size_text = line.split(';').next().unwrap_or("");
-                                if size_text.is_empty()
-                                    || !size_text.bytes().all(|b| b.is_ascii_hexdigit())
-                                {
-                                    return Err(malformed("invalid chunk size"));
-                                }
-                                let size = usize::from_str_radix(size_text, 16)
-                                    .map_err(|_| malformed("invalid chunk size"))?;
+                                let size = chunk_size(line)?;
                                 cursor = end + 2;
                                 chunk_state = if size == 0 {
                                     ChunkState::Trailers
@@ -948,6 +946,19 @@ fn parse_response_full(raw: &[u8]) -> Result<HttpResponseWithHeaders, HttpError>
     })
 }
 
+/// Parse a `hex-size[;extension]` chunk header, shared by the buffered and
+/// streaming readers so neither can accept a line the other rejects.
+fn chunk_size(line: &str) -> Result<usize, HttpError> {
+    let size_text = line.split(';').next().unwrap_or("");
+    if size_text.is_empty()
+        || !size_text.bytes().all(|b| b.is_ascii_hexdigit())
+        || !safe_header_value(line)
+    {
+        return Err(malformed("invalid chunk size"));
+    }
+    usize::from_str_radix(size_text, 16).map_err(|_| malformed("invalid chunk size"))
+}
+
 fn response_header(line: &str) -> Result<(&str, &str), HttpError> {
     let (name, value) = line
         .split_once(':')
@@ -970,15 +981,7 @@ fn decode_chunked(mut body: &[u8]) -> Result<String, HttpError> {
         }
         let header = std::str::from_utf8(&body[..line_end])
             .map_err(|_| malformed("chunk header is not UTF-8"))?;
-        let size_text = header.split(';').next().unwrap_or("");
-        if size_text.is_empty()
-            || !size_text.bytes().all(|b| b.is_ascii_hexdigit())
-            || !safe_header_value(header)
-        {
-            return Err(malformed("invalid chunk size"));
-        }
-        let size =
-            usize::from_str_radix(size_text, 16).map_err(|_| malformed("invalid chunk size"))?;
+        let size = chunk_size(header)?;
         body = &body[line_end + 2..];
         if size == 0 {
             if body.len() > MAX_HEADER_BYTES {
@@ -1024,6 +1027,21 @@ fn decode_chunked(mut body: &[u8]) -> Result<String, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loopback endpoint whose port refuses fast.
+    fn loopback() -> Endpoint {
+        Endpoint::parse("http://127.0.0.1:1/v1", "/chat").unwrap()
+    }
+
+    /// A POST with the test trust anchors.
+    fn post(
+        endpoint: &Endpoint,
+        body: &str,
+        headers: &[Header],
+        timeout: Duration,
+    ) -> Result<HttpResponse, HttpError> {
+        post_json(endpoint, body, headers, timeout, &TrustAnchors::default())
+    }
 
     #[test]
     fn endpoint_parsing_keeps_host_port_and_path() {
@@ -1112,15 +1130,8 @@ mod tests {
     #[test]
     fn an_expired_deadline_is_a_timeout_rather_than_an_unbounded_wait() {
         // Zero left must never reach the kernel as "no timeout".
-        let endpoint = Endpoint::parse("http://127.0.0.1:1/v1", "/chat").unwrap();
-        let error = post_json(
-            &endpoint,
-            "{}",
-            &[],
-            Duration::ZERO,
-            &TrustAnchors::default(),
-        )
-        .unwrap_err();
+        let endpoint = loopback();
+        let error = post(&endpoint, "{}", &[], Duration::ZERO).unwrap_err();
         assert!(
             matches!(error, HttpError::Timeout { .. }),
             "expected a timeout, got {error:?}"
@@ -1131,15 +1142,8 @@ mod tests {
     fn connecting_to_a_closed_port_is_transport_not_timeout() {
         // Port 1 on loopback refuses fast; the distinction matters because a
         // refusal is not worth waiting out and a timeout is.
-        let endpoint = Endpoint::parse("http://127.0.0.1:1/v1", "/chat").unwrap();
-        let error = post_json(
-            &endpoint,
-            "{}",
-            &[],
-            Duration::from_millis(500),
-            &TrustAnchors::default(),
-        )
-        .unwrap_err();
+        let endpoint = loopback();
+        let error = post(&endpoint, "{}", &[], Duration::from_millis(500)).unwrap_err();
         assert!(
             matches!(error, HttpError::Transport(_)),
             "expected transport, got {error:?}"
@@ -1259,14 +1263,7 @@ mod tests {
                 value: "value".to_owned(),
             },
         ] {
-            let error = post_json(
-                &endpoint,
-                "{}",
-                &[header],
-                Duration::from_millis(100),
-                &TrustAnchors::default(),
-            )
-            .unwrap_err();
+            let error = post(&endpoint, "{}", &[header], Duration::from_millis(100)).unwrap_err();
             assert!(matches!(error, HttpError::InvalidRequest(_)));
             assert!(!format!("{error:?}").contains("PRIVATE_TOKEN"));
         }
@@ -1281,13 +1278,7 @@ mod tests {
             tls: false,
         };
         assert!(matches!(
-            post_json(
-                &endpoint,
-                "{}",
-                &[],
-                Duration::from_millis(100),
-                &TrustAnchors::default()
-            ),
+            post(&endpoint, "{}", &[], Duration::from_millis(100)),
             Err(HttpError::InvalidRequest(_))
         ));
     }

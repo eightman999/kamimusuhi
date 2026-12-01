@@ -3,10 +3,21 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use kamimusuhi_core::interoception::{InteroceptionSnapshot, ViabilityRegulator};
 use kamimusuhi_resource_http::Header;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::probes::get_json;
+
+/// Key of the derived interoception block in a `/status` document.
+pub const INTEROCEPTION_KEY: &str = "interoception";
+
+/// Reference spool sizes used to normalize backlog pressure when the node has
+/// not flagged the backlog yet. They describe "large", not a configured
+/// threshold: an operator warning or an unavailable NAS is harder evidence and
+/// takes precedence.
+const SPOOL_FILES_REFERENCE: f64 = 500.0;
+const SPOOL_BYTES_REFERENCE: f64 = 512.0 * 1024.0 * 1024.0;
 
 pub fn fetch(url: &str, token: Option<&str>) -> Result<Value, String> {
     let headers: Vec<Header> = token
@@ -16,7 +27,11 @@ pub fn fetch(url: &str, token: Option<&str>) -> Result<Value, String> {
         })
         .into_iter()
         .collect();
-    get_json(url, "/status", &headers, Duration::from_secs(8))
+    let mut status = get_json(url, "/status", &headers, Duration::from_secs(8))?;
+    // The payload is enriched at the boundary, never rewritten: every field the
+    // node reported is kept exactly as it was.
+    attach_interoception(&mut status);
+    Ok(status)
 }
 
 fn mark(ok: bool) -> &'static str {
@@ -28,6 +43,203 @@ fn s(v: Option<&Value>) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => "-".to_owned(),
         Some(other) => other.to_string(),
+    }
+}
+
+fn clamp_unit(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Healthy share of probe records that actually report health. Entries with
+/// no `healthy` field are unmeasured and must not be counted as failures.
+fn measured_health_ratio(entries: Option<&serde_json::Map<String, Value>>) -> Option<f64> {
+    let entries = entries?;
+    let mut measured = 0usize;
+    let mut healthy = 0usize;
+    for entry in entries.values() {
+        if let Some(ok) = entry.get("healthy").and_then(Value::as_bool) {
+            measured += 1;
+            if ok {
+                healthy += 1;
+            }
+        }
+    }
+    (measured > 0).then(|| healthy as f64 / measured as f64)
+}
+
+/// Share of failed completions in the router's observation window.
+fn completion_failure_ratio(routing: &Value) -> Option<f64> {
+    let completions = routing.get("completions")?.as_object()?;
+    let mut observations = 0u64;
+    let mut failures = 0u64;
+    for entry in completions.values() {
+        observations += entry
+            .get("observations")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        failures += entry.get("failures").and_then(Value::as_u64).unwrap_or(0);
+    }
+    (observations > 0).then(|| clamp_unit(failures as f64 / observations as f64))
+}
+
+fn peer_connectivity(status: &Value) -> f64 {
+    measured_health_ratio(status.get("peers").and_then(Value::as_object)).unwrap_or(1.0)
+}
+
+fn nas_connectivity(status: &Value) -> f64 {
+    let nas = &status["nas"];
+    if !nas
+        .get("configured")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return 1.0;
+    }
+    if nas
+        .get("probe")
+        .and_then(|probe| probe.get("healthy"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn memory_integrity_signal(status: &Value) -> f64 {
+    let mut integrity: f64 = match status["memory_stall"].get("state").and_then(Value::as_str) {
+        // Memory that cannot grow while conversation accumulates is the
+        // strongest integrity failure the resident can observe.
+        Some("stalled") => 0.05,
+        Some("ok") | Some("disabled") | None => 1.0,
+        // A check that could not run is unknown, not healthy.
+        Some(_) => 0.5,
+    };
+    if status["routing"]["usage"]["persistence_healthy"].as_bool() == Some(false) {
+        integrity = integrity.min(0.5);
+    }
+    integrity
+}
+
+fn consolidation_debt_signal(status: &Value) -> f64 {
+    let nas = &status["nas"];
+    if status["memory_stall"]["state"].as_str() == Some("stalled") {
+        return 0.9;
+    }
+    let nas_configured = nas
+        .get("configured")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let nas_unavailable = nas_configured && nas_connectivity(status) < 1.0;
+    let backlog_warned = nas
+        .get("spool_warn")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if nas_unavailable || backlog_warned {
+        return 0.9;
+    }
+    let files = nas
+        .get("spool_backlog_files")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as f64;
+    let bytes = nas
+        .get("spool_backlog_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as f64;
+    (files / SPOOL_FILES_REFERENCE)
+        .max(bytes / SPOOL_BYTES_REFERENCE)
+        .clamp(0.0, 0.7)
+}
+
+fn budget_headroom_signal(status: &Value) -> f64 {
+    let guard = &status["routing"]["cost_guard"];
+    let mut headroom = 1.0;
+    let spent = guard.get("session_usd").and_then(Value::as_f64);
+    let remaining = guard.get("session_remaining_usd").and_then(Value::as_f64);
+    if let (Some(spent), Some(remaining)) = (spent, remaining) {
+        let spent = spent.max(0.0);
+        let remaining = remaining.max(0.0);
+        let total = spent + remaining;
+        if total.is_finite() && total > 0.0 {
+            headroom = clamp_unit(remaining / total);
+        }
+    }
+    if status["hai_account"]["detail"]["low_balance"].as_bool() == Some(true) {
+        headroom = headroom.min(0.1);
+    }
+    headroom
+}
+
+/// Derive the viability snapshot from the operational evidence the resident
+/// already publishes. Only owned telemetry feeds the snapshot: tier and
+/// completion health, peer and NAS reachability, spool backlog, memory stall
+/// state and the budget/usage rollup.
+///
+/// Missing sections mean "not configured" and stay healthy; an explicit failed
+/// probe is never optimistic. Signals with no resident owner (novelty,
+/// unresolved goals, privacy risk) are reported as zero rather than invented.
+pub fn interoception_snapshot(status: &Value) -> InteroceptionSnapshot {
+    let routing = &status["routing"];
+    let tier_pressure = measured_health_ratio(routing.get("tiers").and_then(Value::as_object))
+        .map(|ratio| 1.0 - ratio);
+    let completion_error = completion_failure_ratio(routing);
+    let compute_pressure = tier_pressure
+        .unwrap_or(0.0)
+        .max(completion_error.unwrap_or(0.0));
+    let prediction_error = completion_error.unwrap_or(0.0);
+
+    InteroceptionSnapshot::sanitized(
+        compute_pressure,
+        memory_integrity_signal(status),
+        prediction_error,
+        0.0,
+        0.0,
+        consolidation_debt_signal(status),
+        budget_headroom_signal(status),
+        peer_connectivity(status).min(nas_connectivity(status)),
+        0.0,
+    )
+}
+
+/// The `interoception` object for `/status`: a live snapshot plus the
+/// regulator's read-only decision. Every emitted control signal carries its
+/// reasons, and no field here can mutate canonical state.
+pub fn interoception(status: &Value) -> Value {
+    let snapshot = interoception_snapshot(status);
+    let report = ViabilityRegulator::evaluate(&snapshot);
+    json!({
+        "snapshot": snapshot,
+        "sleep_pressure_high": report.sleep_pressure_high,
+        "degrade_to_reflex": report.degrade_to_reflex,
+        "salience_threshold": report.salience_threshold,
+        "maintenance_actions": report
+            .maintenance_actions
+            .iter()
+            .map(|action| action.as_str())
+            .collect::<Vec<_>>(),
+        "reasons": report
+            .reasons
+            .iter()
+            .map(|reason| reason.as_str())
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Add (or refresh) the derived block without touching any existing field.
+/// Returns `false` when the document is not a JSON object.
+pub fn attach_interoception(status: &mut Value) -> bool {
+    let block = interoception(status);
+    match status {
+        Value::Object(map) => {
+            map.insert(INTEROCEPTION_KEY.to_owned(), block);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -441,6 +653,52 @@ pub fn render(status: &Value) -> (String, bool) {
             let _ = writeln!(out, "  {}", describe_approval(a));
         }
     }
+    // Interoception is derived evidence, not a health verdict: it is shown
+    // when present (the fetch boundary attaches it) and never changes the
+    // status exit code.
+    let interoception = &status[INTEROCEPTION_KEY];
+    if interoception.is_object() {
+        let snapshot = &interoception["snapshot"];
+        let degraded = interoception["sleep_pressure_high"]
+            .as_bool()
+            .unwrap_or(false)
+            || interoception["degrade_to_reflex"]
+                .as_bool()
+                .unwrap_or(false);
+        let list = |key: &str| {
+            interoception[key]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| s(Some(item)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|line| !line.is_empty())
+                .unwrap_or_else(|| "-".to_owned())
+        };
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "INTEROCEPTION  [{}] sleep={} reflex={} salience={:.2}",
+            mark(!degraded),
+            s(interoception.get("sleep_pressure_high")),
+            s(interoception.get("degrade_to_reflex")),
+            interoception["salience_threshold"].as_f64().unwrap_or(0.5),
+        );
+        let _ = writeln!(
+            out,
+            "  compute={} memory={} debt={} budget={} connectivity={}",
+            s(snapshot.get("compute_pressure")),
+            s(snapshot.get("memory_integrity")),
+            s(snapshot.get("consolidation_debt")),
+            s(snapshot.get("budget_headroom")),
+            s(snapshot.get("connectivity_health")),
+        );
+        let _ = writeln!(out, "  actions: {}", list("maintenance_actions"));
+        let _ = writeln!(out, "  reasons: {}", list("reasons"));
+    }
     let snapshot = &status["snapshot"];
     if !snapshot.is_null() {
         let _ = writeln!(
@@ -547,5 +805,37 @@ mod tests {
         );
         // Unreported → no label at all.
         assert_eq!(route_cache_label(&json!({"prompt_tokens": 100})), None);
+    }
+
+    #[test]
+    fn interoception_attachment_preserves_existing_fields_and_exit_code() {
+        let status = json!({
+            "node": {"node": "pi", "role": "continuity"},
+            "routing": {
+                "tiers": {
+                    "local": {"healthy": true, "checked_at": "2026-12-01T00:00:00Z"}
+                },
+                "completions": {"local": {"observations": 4, "failures": 0}},
+                "cost_guard": {"session_usd": 0.1, "session_remaining_usd": 9.9},
+            },
+            "peers": {"mac": {"healthy": true}},
+            "nas": {"configured": true, "probe": {"healthy": true}, "spool_warn": false},
+            "memory_stall": {"state": "ok"},
+            "generated_at": "2026-12-01T00:00:00Z",
+        });
+        let (_, before) = render(&status);
+        let mut attached = status.clone();
+        assert!(attach_interoception(&mut attached));
+        assert_eq!(attached["node"], status["node"]);
+        assert_eq!(attached["routing"], status["routing"]);
+        assert_eq!(attached["peers"], status["peers"]);
+        assert_eq!(attached["generated_at"], status["generated_at"]);
+        let block = &attached[INTEROCEPTION_KEY];
+        assert_eq!(block["sleep_pressure_high"], false);
+        assert_eq!(block["degrade_to_reflex"], false);
+        assert_eq!(block["maintenance_actions"], json!([]));
+        assert!(render(&attached).0.contains("INTEROCEPTION"));
+        // Evidence about the body never rewrites the operational verdict.
+        assert_eq!(render(&attached).1, before);
     }
 }
