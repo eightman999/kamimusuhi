@@ -754,8 +754,10 @@ impl OpenAiCompatiblePersona {
                     "{instruction}\n\
                     必要なら提供されたツールを呼んで確認してから答えてください。\
                     コード・設定・ログ・ファイル・状態・外部情報の調査や確認を求められたら、推測や一般論で即答せず、\
-                    まずあなた自身が提供ツール（登録リポジトリのgit list/files/read_file/log/diff、library_search/library_read、\
-                    検索・閲覧など）を複数ラウンド使って一次情報を確認してから根拠付きで答えてください。\
+                    まずあなた自身が提供ツール（self_inspectのoverview/host_metrics/list/read/tail/search/db_query/write/edit/delete/restart/identity_status/identity_accept、\
+                    host_exec、self_improve、git、service_control、library_rag_search/library_search/library_read、\
+                    rustxng、imozuruなど）を複数ラウンド使って一次情報を確認してから根拠付きで答えてください。\
+                    自己改善では、ソースや設定の調査・編集・テスト/clippy/kani検証・デプロイ・再起動（ターン完了後に自動反映）まで手元のツールで安全に進められます。\
                     独立した呼び出しはまとめ、前の結果が必要な調査は結果を読んで次のツールを呼んでください。{discovery}\
                     ファイル・リポジトリ・Webの確認は、まずあなた自身が提供ツールで実行してください。\
                     登録リポジトリはgitのlistで選び、filesで未追跡を含む一覧、read_fileで本文を調べられます。\

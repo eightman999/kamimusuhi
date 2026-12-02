@@ -81,11 +81,11 @@ pub fn unrecovered_delegation_failure(records: &[ToolCallRecord]) -> bool {
 }
 
 /// Longest tool description sent to the model, in characters.
-pub const TOOL_DESCRIPTION_CHARS: usize = 200;
+pub const TOOL_DESCRIPTION_CHARS: usize = 800;
 /// Longest parameter description sent to the model, in characters.
-pub const PARAMETER_DESCRIPTION_CHARS: usize = 120;
+pub const PARAMETER_DESCRIPTION_CHARS: usize = 500;
 /// Longest description in a catalog entry.
-const CATALOG_DESCRIPTION_CHARS: usize = 120;
+const CATALOG_DESCRIPTION_CHARS: usize = 200;
 
 /// Schema keys that carry no meaning for calling the tool.
 const DROPPED_SCHEMA_KEYS: [&str; 6] = [
@@ -334,16 +334,16 @@ impl ToolServerConfig {
         Self {
             base_url: base_url.into(),
             auth_env: None,
-            max_rounds: 4,
-            timeout_ms: 30_000,
+            max_rounds: 8,
+            timeout_ms: 180_000,
             allowed: Vec::new(),
             core: None,
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.max_rounds == 0 || self.max_rounds > 16 {
-            return Err("tools.max_rounds must be 1..=16".to_owned());
+        if self.max_rounds == 0 || self.max_rounds > 48 {
+            return Err("tools.max_rounds must be 1..=48".to_owned());
         }
         if self.timeout_ms == 0 {
             return Err("tools.timeout_ms is zero".to_owned());
@@ -476,14 +476,81 @@ impl ToolServerConfig {
 }
 
 /// Bound what one tool result may add to the model context.
-pub const MAX_TOOL_RESULT_CHARS: usize = 12_000;
+pub const MAX_TOOL_RESULT_CHARS: usize = 32_768;
 
-fn truncate(value: Value, max: usize) -> Value {
+fn clip_tail_preserving(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    let prefix = format!("[... truncated {} leading chars ...]\n", total.saturating_sub(max_chars));
+    let keep = max_chars.saturating_sub(prefix.chars().count());
+    let tail: String = text
+        .chars()
+        .skip(total.saturating_sub(keep))
+        .collect();
+    format!("{prefix}{tail}")
+}
+
+fn clip_head_tail(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars < 80 {
+        return clip(text, max_chars);
+    }
+    let sep = format!("\n[... truncated {} middle chars ...]\n", total.saturating_sub(max_chars));
+    let budget = max_chars.saturating_sub(sep.chars().count());
+    let head_len = budget * 2 / 3;
+    let tail_len = budget.saturating_sub(head_len);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
+    format!("{head}{sep}{tail}")
+}
+
+fn truncate(mut value: Value, max: usize) -> Value {
     let text = value.to_string();
     if text.chars().count() <= max {
         return value;
     }
-    json!({"truncated": true, "partial_json": text.chars().take(max).collect::<String>()})
+    // Field-aware truncation for JSON objects: keep structured metadata
+    // (`exit_code`, `eof`, `error`, `status`, `path`, ...) intact and trim
+    // oversized text blobs (`stderr`/`stdout` keep tail where errors appear).
+    if let Value::Object(map) = &mut value {
+        let mut large_keys: Vec<(String, usize)> = map
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.chars().count())))
+            .filter(|(_, len)| *len > 256)
+            .collect();
+        if !large_keys.is_empty() {
+            large_keys.sort_by(|a, b| b.1.cmp(&a.1));
+            let total_large: usize = large_keys.iter().map(|(_, n)| *n).sum();
+            let overhead = text.chars().count().saturating_sub(total_large);
+            let target_large = max.saturating_sub(overhead + 64);
+            if target_large >= 128 {
+                for (key, len) in &large_keys {
+                    let share = ((*len as u128) * (target_large as u128) / (total_large as u128))
+                        as usize;
+                    let cap = share.max(128);
+                    if let Some(Value::String(s)) = map.get_mut(key) {
+                        *s = if matches!(key.as_str(), "stderr" | "stdout" | "log" | "stderr_tail")
+                        {
+                            clip_tail_preserving(s, cap)
+                        } else {
+                            clip_head_tail(s, cap)
+                        };
+                    }
+                }
+                map.insert("truncated".to_owned(), Value::Bool(true));
+                if value.to_string().chars().count() <= max {
+                    return value;
+                }
+            }
+        }
+    }
+    let final_text = value.to_string();
+    json!({"truncated": true, "partial_json": final_text.chars().take(max).collect::<String>()})
 }
 
 /// Parse `tool_calls` out of an assistant message: (id, name, arguments).
@@ -756,5 +823,27 @@ mod tests {
         let big = json!({"x": "a".repeat(50_000)});
         let t = truncate(big, 100);
         assert_eq!(t["truncated"], true);
+    }
+
+    #[test]
+    fn field_aware_truncation_preserves_metadata_and_stderr_tail() {
+        let val = json!({
+            "exit_code": 101,
+            "end": "exited",
+            "stdout": "x".repeat(20_000),
+            "stderr": format!("{}error[E0425]: cannot find value `foo`", "w".repeat(20_000)),
+        });
+        let t = truncate(val, 2_000);
+        assert_eq!(t["truncated"], true);
+        assert_eq!(t["exit_code"], 101);
+        assert_eq!(t["end"], "exited");
+        assert!(
+            t["stderr"]
+                .as_str()
+                .unwrap_or("")
+                .contains("error[E0425]: cannot find value `foo`"),
+            "stderr tail must survive truncation: {t}"
+        );
+        assert!(t.to_string().chars().count() <= 2_000);
     }
 }

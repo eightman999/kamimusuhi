@@ -364,6 +364,184 @@ pub fn is_peer(shared: &Shared, url: &str) -> Result<bool, String> {
     }))
 }
 
+const PENDING_ACCEPT_FILE: &str = "pending-identity-accept.json";
+
+pub fn pending_self_accept_path(shared: &Shared) -> std::path::PathBuf {
+    shared
+        .config
+        .paths
+        .current_state()
+        .join(PENDING_ACCEPT_FILE)
+}
+
+/// Write a one-shot marker requesting automatic identity acceptance on next
+/// boot or after the active dialogue turn finishes. Only allowed in
+/// `AccessMode::Full`.
+pub fn write_pending_self_accept(
+    shared: &Shared,
+    reason: &str,
+) -> Result<std::path::PathBuf, String> {
+    if shared.config.tools.access_mode != crate::config::AccessMode::Full {
+        return Err("self identity acceptance requires tools.access_mode = \"full\"".to_owned());
+    }
+    let path = pending_self_accept_path(shared);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create current_state: {e}"))?;
+    }
+    let payload = json!({
+        "requested_at": crate::util::unix_now(),
+        "boot_epoch": shared.boot_epoch,
+        "reason": reason,
+    });
+    crate::util::atomic_write(&path, payload.to_string().as_bytes())
+        .map_err(|e| format!("write pending-identity-accept: {e}"))?;
+    Ok(path)
+}
+
+fn run_runtime_identity_cmd(
+    runtime_binary: &std::path::Path,
+    individual_dir: &std::path::Path,
+    identity_context_json: &str,
+    subargs: &[&str],
+) -> Result<Value, String> {
+    let mut cmd = std::process::Command::new(runtime_binary);
+    cmd.arg("--dir").arg(individual_dir);
+    for arg in subargs {
+        cmd.arg(arg);
+    }
+    cmd.env(CONTEXT_ENV, identity_context_json)
+        .stdin(std::process::Stdio::null());
+    let output = cmd
+        .output()
+        .map_err(|e| format!("spawn {}: {e}", runtime_binary.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if !output.status.success() {
+        let detail = if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("exit code {:?}", output.status.code())
+        };
+        return Err(format!("kamimusuhi-runtime {:?} failed: {detail}", subargs));
+    }
+    serde_json::from_str::<Value>(&stdout)
+        .or_else(|_| Ok(json!({"raw_output": stdout})))
+}
+
+/// Query the live `identity-status` of this node's individual using the exact
+/// `KAMIMUSUHI_IDENTITY_DECLARATIONS` context passed to dialogue hosts.
+pub fn runtime_identity_status(shared: &Shared) -> Result<Value, String> {
+    let Some(dialogue) = &shared.config.dialogue else {
+        return Err("dialogue is not configured on this node".to_owned());
+    };
+    let ctx = context(shared)?;
+    run_runtime_identity_cmd(
+        &dialogue.runtime_binary,
+        &dialogue.dir,
+        &ctx.to_string(),
+        &["identity-status", "--json"],
+    )
+}
+
+/// Execute `identity-status` and, if `accept_required`, accept the exact
+/// candidate digest using its `review_token`. Must NOT be called while the
+/// caller holds `identity-use.lock` (call after active turns drain or on boot).
+pub fn runtime_identity_accept_with_paths(
+    runtime_binary: &std::path::Path,
+    individual_dir: &std::path::Path,
+    identity_context_json: &str,
+) -> Result<Value, String> {
+    let before = run_runtime_identity_cmd(
+        runtime_binary,
+        individual_dir,
+        identity_context_json,
+        &["identity-status", "--json"],
+    )?;
+    if before["state"].as_str() != Some("accept_required") {
+        return Ok(json!({
+            "accepted": false,
+            "already_current": before["state"].as_str() == Some("continue"),
+            "status": before,
+        }));
+    }
+    let Some(review_token) = before["review_token"].as_str().filter(|s| !s.is_empty()) else {
+        return Err("identity-status returned accept_required without review_token".to_owned());
+    };
+    let _ = run_runtime_identity_cmd(
+        runtime_binary,
+        individual_dir,
+        identity_context_json,
+        &["identity-accept", "--review-token", review_token],
+    )?;
+    let after = run_runtime_identity_cmd(
+        runtime_binary,
+        individual_dir,
+        identity_context_json,
+        &["identity-status", "--json"],
+    )?;
+    Ok(json!({
+        "accepted": true,
+        "before_state": before["state"],
+        "changed_components": before["changed_components"],
+        "status": after,
+    }))
+}
+
+/// Boot-time hook: if a one-shot `pending-identity-accept.json` marker was
+/// staged by `self_inspect` under `AccessMode::Full`, accept the new boot's
+/// exact identity declaration before spawning cognition/dialogue so Mio is
+/// never locked out after a self-edit or self-rebuild restart.
+pub fn consume_pending_self_accept_on_boot(shared: &Shared) {
+    if shared.config.tools.access_mode != crate::config::AccessMode::Full {
+        return;
+    }
+    let marker = pending_self_accept_path(shared);
+    if !marker.is_file() {
+        return;
+    }
+    let Some(dialogue) = &shared.config.dialogue else {
+        let _ = fs::remove_file(&marker);
+        return;
+    };
+    let outcome = match context(shared) {
+        Ok(ctx) => runtime_identity_accept_with_paths(
+            &dialogue.runtime_binary,
+            &dialogue.dir,
+            &ctx.to_string(),
+        ),
+        Err(e) => Err(e),
+    };
+    let _ = fs::remove_file(&marker);
+    match outcome {
+        Ok(val) => {
+            eprintln!("kamimusuhi-resident: boot self-identity acceptance complete: {val}");
+            let _ = shared.spool.append_sync(
+                "logs/lifecycle",
+                json!({
+                    "event": "boot_identity_self_accept",
+                    "ok": true,
+                    "boot_epoch": shared.boot_epoch,
+                    "result": val,
+                }),
+            );
+        }
+        Err(err) => {
+            eprintln!("kamimusuhi-resident: boot self-identity acceptance failed: {err}");
+            let _ = shared.spool.append_sync(
+                "logs/lifecycle",
+                json!({
+                    "event": "boot_identity_self_accept",
+                    "ok": false,
+                    "boot_epoch": shared.boot_epoch,
+                    "error": err,
+                }),
+            );
+        }
+    }
+}
+
 pub fn supplied_pins(value: &Value) -> Result<(), String> {
     let map = value
         .as_object()

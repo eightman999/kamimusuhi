@@ -495,13 +495,32 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
         return fail(e);
     }
     journal(&shared.spool, &ticket);
+    let delay_secs = args["delay_secs"]
+        .as_u64()
+        .map(|s| Duration::from_secs(s.min(60)));
+    let initial_delay = delay_secs.unwrap_or(RESTART_DELAY);
+    let drain_turns = service.self_service;
     let service = service.clone();
     let execution_path = path.clone();
     let spool: Arc<Spool> = Arc::clone(&shared.spool);
     if std::thread::Builder::new()
         .name("service-restart".to_owned())
         .spawn(move || {
-            std::thread::sleep(RESTART_DELAY);
+            if drain_turns && crate::dialogue::active_turn_count() > 0 {
+                // Wait for in-flight dialogue turns to finish replying & writing back
+                // before restarting ourselves, bounded by a 30s grace window.
+                let drain_deadline =
+                    std::time::Instant::now() + Duration::from_secs(30);
+                while crate::dialogue::active_turn_count() > 0
+                    && std::time::Instant::now() < drain_deadline
+                {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                // Give the HTTP response and spool sync a moment to flush cleanly.
+                std::thread::sleep(initial_delay.max(Duration::from_millis(1500)));
+            } else {
+                std::thread::sleep(initial_delay);
+            }
             if service.restart_via_exit {
                 let _ = exit_for_supervisor(&execution_path, ticket, &spool, |code| {
                     std::process::exit(code)
@@ -522,7 +541,16 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
     }
     (
         200,
-        json!({"ok":true,"result":{"accepted":true,"request_id":id,"state":"queued","delay_ms":RESTART_DELAY.as_millis()}}),
+        json!({
+            "ok": true,
+            "result": {
+                "accepted": true,
+                "request_id": id,
+                "state": "queued",
+                "delay_ms": initial_delay.as_millis(),
+                "drain_active_turns": drain_turns,
+            }
+        }),
     )
 }
 

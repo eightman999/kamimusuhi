@@ -199,23 +199,48 @@ pub fn call(shared: &Shared, args: &Value, turn: Option<&str>) -> (u16, Value) {
                         return fail("empty validation command");
                     };
                     let remaining = deadline.saturating_duration_since(Instant::now());
+                    let extra_env = [
+                        ("PATH".to_owned(), crate::host_exec::enriched_path()),
+                        ("CARGO_TERM_COLOR".to_owned(), "never".to_owned()),
+                    ];
                     let outcome = process::run(
                         &ProcessSpec {
                             program,
                             args: argv,
                             cwd: Some(&path),
                             env_passthrough: &[],
-                            extra_env: &[],
+                            extra_env: &extra_env,
                             timeout: remaining,
                         },
                         &AtomicBool::new(false),
                         |_| {},
                     );
-                    // Test stdout may contain private content. Persist only status.
                     let passed = outcome.as_ref().is_ok_and(process::ProcessResult::success);
-                    checks.push(json!({"phase":phase,"argv":command,"passed":passed,
-                        "exit_code":outcome.as_ref().ok().and_then(|o|o.exit_code),
-                        "duration_ms":outcome.as_ref().ok().map(|o|o.duration_ms)}));
+                    let mut entry = json!({
+                        "phase": phase,
+                        "argv": command,
+                        "passed": passed,
+                        "exit_code": outcome.as_ref().ok().and_then(|o| o.exit_code),
+                        "duration_ms": outcome.as_ref().ok().map(|o| o.duration_ms),
+                    });
+                    if !passed && let Some(obj) = entry.as_object_mut() {
+                        match &outcome {
+                            Ok(res) => {
+                                let stderr_tail = tail_chars(&res.stderr_tail, 1500);
+                                let stdout_tail = tail_chars(&res.stdout, 1000);
+                                if !stderr_tail.is_empty() {
+                                    obj.insert("stderr_tail".to_owned(), json!(stderr_tail));
+                                }
+                                if !stdout_tail.is_empty() {
+                                    obj.insert("stdout_tail".to_owned(), json!(stdout_tail));
+                                }
+                            }
+                            Err(err) => {
+                                obj.insert("spawn_error".to_owned(), json!(err.to_string()));
+                            }
+                        }
+                    }
+                    checks.push(entry);
                     if !passed {
                         phase_passed = false;
                         break;
@@ -266,6 +291,18 @@ pub fn call(shared: &Shared, args: &Value, turn: Option<&str>) -> (u16, Value) {
         }
         _ => fail("action must be start, status or apply"),
     }
+}
+
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let total = trimmed.chars().count();
+    if total <= max_chars {
+        return trimmed.to_owned();
+    }
+    trimmed
+        .chars()
+        .skip(total.saturating_sub(max_chars))
+        .collect()
 }
 
 fn cascade_summary(cascade: &VerificationCascade) -> Value {

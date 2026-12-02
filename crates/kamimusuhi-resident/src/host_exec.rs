@@ -23,7 +23,7 @@ use crate::state::Shared;
 
 const MAX_COMMAND_BYTES: usize = 8 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
-const MAX_TIMEOUT_SECS: u64 = 300;
+const MAX_TIMEOUT_SECS: u64 = 900;
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 
 pub fn definitions() -> Vec<Value> {
@@ -31,7 +31,7 @@ pub fn definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "host_exec",
-            "description": "Run a bounded shell command on this host node (only when tools.access_mode is full). Use for checking host load/processes/logs (uptime, free, ps, df, journalctl --user), running builds/tests/formal verification (cargo test, cargo kani), or inspecting local workspaces. Runs with a sanitized minimal environment (no API keys or node tokens), process-group timeout (default 30s, max 300s), and 32KiB stdout/stderr caps.",
+            "description": "Run a bounded shell command on this host node (only when tools.access_mode is full). Use for checking host load/processes/logs (uptime, free, ps, df, journalctl --user), running builds/tests/formal verification (cargo test, cargo clippy, cargo kani, deploy-self.sh), or inspecting local workspaces. Runs with a sanitized minimal environment (no API keys or node tokens), process-group timeout (default 30s, max 900s), and 32KiB stdout/stderr caps.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -48,9 +48,9 @@ pub fn definitions() -> Vec<Value> {
                     "timeout_secs": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 300,
+                        "maximum": 900,
                         "default": 30,
-                        "description": "Hard timeout in seconds (1..=300, default 30)"
+                        "description": "Hard timeout in seconds (1..=900, default 30)"
                     }
                 },
                 "required": ["command"]
@@ -96,10 +96,24 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
         ("PATH".to_owned(), enriched_path()),
         ("CARGO_TERM_COLOR".to_owned(), "never".to_owned()),
     ];
-    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR")
-        && !runtime_dir.is_empty()
-    {
-        extra_env.push(("XDG_RUNTIME_DIR".to_owned(), runtime_dir));
+    for var in [
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SSH_AUTH_SOCK",
+        "RUSTUP_HOME",
+        "CARGO_HOME",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "LANG",
+        "LC_ALL",
+    ] {
+        if let Ok(val) = std::env::var(var)
+            && !val.is_empty()
+        {
+            extra_env.push((var.to_owned(), val));
+        }
     }
 
     let spec = ProcessSpec {
@@ -124,22 +138,50 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
         ProcessEnd::Cancelled => "cancelled",
     };
 
-    (
-        200,
-        json!({
-            "ok": result.success(),
-            "result": {
-                "end": end,
-                "exit_code": result.exit_code,
-                "duration_ms": result.duration_ms,
-                "cwd": cwd.display().to_string(),
-                "stdout": stdout,
-                "stderr": stderr,
-                "stdout_truncated": stdout_truncated,
-                "stderr_truncated": stderr_truncated,
+    let payload = json!({
+        "end": end,
+        "exit_code": result.exit_code,
+        "duration_ms": result.duration_ms,
+        "cwd": cwd.display().to_string(),
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_truncated": stdout_truncated,
+        "stderr_truncated": stderr_truncated,
+    });
+    if result.success() {
+        (200, json!({"ok": true, "result": payload}))
+    } else {
+        let last_line = stderr
+            .lines()
+            .rev()
+            .chain(stdout.lines().rev())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        let summary: String = last_line.chars().take(240).collect();
+        let error = match result.end {
+            ProcessEnd::TimedOut => format!("command timed out after {timeout_secs}s"),
+            ProcessEnd::Cancelled => "command cancelled".to_owned(),
+            ProcessEnd::Exited => {
+                let code = result
+                    .exit_code
+                    .map_or_else(|| "signal".to_owned(), |c| c.to_string());
+                if summary.is_empty() {
+                    format!("command exited with code {code}")
+                } else {
+                    format!("command exited with code {code}: {summary}")
+                }
             }
-        }),
-    )
+        };
+        (
+            200,
+            json!({
+                "ok": false,
+                "error": error,
+                "result": payload,
+            }),
+        )
+    }
 }
 
 pub(crate) fn enriched_path() -> String {
@@ -149,8 +191,11 @@ pub(crate) fn enriched_path() -> String {
     {
         parts.push(format!("{home}/.cargo/bin"));
         parts.push(format!("{home}/.local/bin"));
+        parts.push(format!("{home}/.opencode/bin"));
+        parts.push(format!("{home}/.local/node/bin"));
     }
     for std_dir in [
+        "/srv/kamimusuhi/runtime/bin",
         "/usr/local/sbin",
         "/usr/local/bin",
         "/usr/sbin",

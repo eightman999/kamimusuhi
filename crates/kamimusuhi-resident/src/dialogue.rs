@@ -37,6 +37,15 @@ struct GateState {
 
 static GATE: TurnGate = TurnGate::new();
 
+/// Number of dialogue turns currently executing on this node.
+pub fn active_turn_count() -> usize {
+    GATE.state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .running
+        .len()
+}
+
 /// Holds one admitted turn; dropping it admits the next.
 struct TurnSlot {
     gate: &'static TurnGate,

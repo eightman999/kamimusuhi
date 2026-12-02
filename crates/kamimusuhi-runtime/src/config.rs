@@ -687,11 +687,11 @@ pub struct ToolServerSetting {
 }
 
 const fn default_tool_rounds() -> u32 {
-    4
+    16
 }
 
 const fn default_tool_timeout_ms() -> u64 {
-    30_000
+    180_000
 }
 
 impl ToolServerSetting {
@@ -707,7 +707,7 @@ impl ToolServerSetting {
 }
 
 const fn default_provider_timeout_ms() -> u64 {
-    120_000
+    300_000
 }
 
 impl RuntimeConfig {
@@ -837,9 +837,9 @@ impl RuntimeConfig {
     }
 
     pub fn provider_timeout(&self) -> Result<std::time::Duration, RuntimeError> {
-        if !(1..=600_000).contains(&self.provider_timeout_ms) {
+        if !(1..=1_800_000).contains(&self.provider_timeout_ms) {
             return Err(RuntimeError::Usage(
-                "provider_timeout_ms must be 1..=600000".to_owned(),
+                "provider_timeout_ms must be 1..=1800000".to_owned(),
             ));
         }
         Ok(std::time::Duration::from_millis(self.provider_timeout_ms))
@@ -1011,9 +1011,9 @@ mod tests {
         let mut restored: RuntimeConfig = serde_json::from_value(value).unwrap();
         assert_eq!(
             restored.provider_timeout().unwrap(),
-            std::time::Duration::from_secs(120)
+            std::time::Duration::from_secs(300)
         );
-        for invalid in [0, 600_001, u64::MAX] {
+        for invalid in [0, 1_800_001, u64::MAX] {
             restored.provider_timeout_ms = invalid;
             assert!(restored.provider_timeout().is_err());
         }

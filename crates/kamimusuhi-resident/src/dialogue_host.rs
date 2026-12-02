@@ -265,8 +265,9 @@ struct PoolInner {
 /// the map itself lives behind one mutex, but a turn runs *outside* the
 /// lock: the host is checked out, served, and checked back in, so a slow
 /// turn for one subject never blocks another's.
+#[derive(Clone)]
 pub struct HostPool {
-    inner: Mutex<PoolInner>,
+    inner: Arc<Mutex<PoolInner>>,
     /// A host idle this long is reaped on the next pool access.
     idle: Duration,
     /// Maximum hosts held at once; a new subject evicts the LRU host.
@@ -276,12 +277,21 @@ pub struct HostPool {
 impl HostPool {
     pub fn new(idle: Duration, max: usize) -> Self {
         Self {
-            inner: Mutex::new(PoolInner {
+            inner: Arc::new(Mutex::new(PoolInner {
                 hosts: HashMap::new(),
                 total_spawns: 0,
-            }),
+            })),
             idle,
             max: max.max(1),
+        }
+    }
+
+    /// Kill and evict every idle warm host so the next turn spawns a fresh
+    /// `kamimusuhi-runtime` process (e.g. after `runtime.json` self-update).
+    pub fn clear(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        for (_, mut host) in inner.hosts.drain() {
+            host.kill();
         }
     }
 

@@ -424,6 +424,18 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     TASK_DELEGATE,
     "task_status",
     "task_continue",
+    "task_cancel",
+    "agent_models",
+    "agent_health",
+    "commit_create",
+    "commit_list",
+    "commit_show",
+    "commit_update",
+    "commit_resume",
+    "commit_close",
+    "commit_abandon",
+    "peer_list",
+    "peer_say",
     "library_list",
     "library_tree",
     "library_read",
@@ -460,14 +472,31 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
 /// tools are explicitly allowed.
 pub fn tool_effect(name: &str) -> EffectClass {
     match name {
-        MEMORY_USED_TOOL | "self_note" | "improve" | "self_improve" | "self_inspect" => {
-            EffectClass::IdentityProtected
-        }
-        "task_list" | "task_status" | "library_list" | "library_tree" | "library_read"
-        | "library_search" | "library_rag_search" | "json_get" | "json_find" | TOOL_CATALOG
+        MEMORY_USED_TOOL
+        | "self_note"
+        | "improve"
+        | "self_improve"
+        | "self_inspect"
+        | "host_exec"
+        | "service_control" => EffectClass::IdentityProtected,
+        "task_list"
+        | "task_status"
+        | "agent_models"
+        | "agent_health"
+        | "commit_list"
+        | "commit_show"
+        | "peer_list"
+        | "library_list"
+        | "library_tree"
+        | "library_read"
+        | "library_search"
+        | "library_rag_search"
+        | "json_get"
+        | "json_find"
+        | TOOL_CATALOG
         | "tool_enable" => EffectClass::ReadOnly,
-        TASK_DELEGATE | "task_continue" | "http_request" | "curl" | "agenthub" | "agora"
-        | "browser" | "rustxng" => EffectClass::ExternalNetwork,
+        TASK_DELEGATE | "task_continue" | "peer_say" | "http_request" | "curl" | "agenthub"
+        | "agora" | "browser" | "rustxng" => EffectClass::ExternalNetwork,
         _ => EffectClass::Mutating,
     }
 }
@@ -488,15 +517,23 @@ pub fn tool_spec(name: &str) -> ToolSpec {
         "library_tree" | "library_read" | "library_search" | "library_rag_search" | "json_get"
         | "json_find" => (&["library_name"], &["research_material"]),
         "task_list" | "task_create" | TASK_DELEGATE => (&[], &["task_id"]),
-        "task_update" | "task_status" | "task_continue" => (&["task_id"], &[]),
+        "task_update" | "task_status" | "task_continue" | "task_cancel" => (&["task_id"], &[]),
+        "commit_list" | "commit_create" => (&[], &["commitment_id"]),
+        "commit_show" | "commit_update" | "commit_resume" | "commit_close" | "commit_abandon" => {
+            (&["commitment_id"], &[])
+        }
+        "peer_list" => (&[], &["peer_id"]),
+        "peer_say" => (&["peer_id"], &[]),
+        "agent_models" | "agent_health" => (&[], &["executor_status"]),
         TOOL_CATALOG => (&[], &["tool_name"]),
         "tool_enable" => (&["tool_name"], &[]),
         "http_request" | "curl" | "agenthub" | "agora" | "browser" | "rustxng" | "imozuru" => {
             (&[], &["research_material"])
         }
-        "self_inspect" => (&[], &["runtime_state"]),
+        "self_inspect" | "host_exec" => (&[], &["runtime_state"]),
+        "git" => (&[], &["research_material"]),
         "self_note" => (&["self_observation"], &[]),
-        "improve" => (&["operative_evidence"], &[]),
+        "improve" | "self_improve" => (&["operative_evidence"], &[]),
         _ => (&[], &[]),
     };
     ToolSpec {

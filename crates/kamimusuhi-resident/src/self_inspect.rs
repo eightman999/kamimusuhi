@@ -24,13 +24,15 @@ use crate::state::Shared;
 
 const DEFAULT_READ_BYTES: usize = 16 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024;
+const DEFAULT_READ_LINES: usize = 200;
+const MAX_READ_LINES: usize = 1_000;
 const MAX_WRITE_BYTES: usize = 512 * 1024;
 const DEFAULT_TAIL_LINES: usize = 40;
 const MAX_TAIL_LINES: usize = 200;
 const MAX_LIST_ENTRIES: usize = 200;
 const DEFAULT_SEARCH_HITS: usize = 15;
 const MAX_SEARCH_HITS: usize = 30;
-const MAX_SEARCH_FILES: usize = 400;
+const MAX_SEARCH_FILES: usize = 2_000;
 const MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const DEFAULT_DB_ROWS: usize = 40;
 const MAX_DB_ROWS: usize = 100;
@@ -40,7 +42,7 @@ pub fn definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "self_inspect",
-            "description": "Inspect, edit, and restart this Kamimusuhi node (only when tools.access_mode is full). Read/audit config (resident.json, agent-executors.json), workspace source code, current_state, individual files, logs, mounted NAS, host_metrics, and read-only kamimusuhi.sqlite queries; write/edit/delete non-secret text files inside allowed roots (with automatic backup, atomic write, and pre-write Config::validate() for resident.json); and trigger durable service restarts (default: resident) via restart / restart_status. Secret/credential files and raw SQLite writes are always refused.",
+            "description": "Inspect, edit, accept identity, and restart this Kamimusuhi node (only when tools.access_mode is full). Read/audit config (resident.json, agent-executors.json, runtime.json), workspace source code, skills, research, current_state, individual files, logs, mounted NAS, host_metrics, and read-only SQLite; write/edit/delete non-secret text files with pre-write validation (resident.json/runtime.json/agent-executors.json) and automatic staging for in-turn runtime.json edits; inspect/accept identity digests (identity_status/identity_accept); and trigger turn-draining service restarts via restart/restart_status.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -58,14 +60,16 @@ pub fn definitions() -> Vec<Value> {
                             "write",
                             "edit",
                             "delete",
+                            "identity_status",
+                            "identity_accept",
                             "restart",
                             "restart_status"
                         ],
-                        "description": "overview: show available roots and services; host_metrics: live CPU/RAM/thermal/disk/process/tooling snapshot; list/read/tail/search: inspect files; db_tables/db_query: read-only SQLite audit; write: atomically create or overwrite a text file (validated for JSON/resident.json, auto-backed up); edit: exact target->replacement edit; delete: remove a single non-protected file; restart: trigger durable service restart (default service='resident'); restart_status: check restart ticket by request_id"
+                        "description": "overview: roots/services; host_metrics: CPU/RAM/disk/tooling; list/read/tail/search: inspect files (read supports start_line/max_lines or byte offset); db_tables/db_query: read-only SQLite; write/edit/delete: validated file mutations (runtime.json auto-stages until turn end); identity_status/identity_accept: check or accept identity digest without flock deadlock; restart/restart_status: turn-draining service restart (default service='resident', accept_identity=true)"
                     },
                     "root": {
                         "type": "string",
-                        "enum": ["node_root", "config", "individual", "current_state", "logs", "nas", "workspace"],
+                        "enum": ["node_root", "config", "individual", "current_state", "logs", "nas", "workspace", "skills", "research"],
                         "description": "Named root to inspect or modify (optional when path is an absolute path inside one of these roots)"
                     },
                     "path": {
@@ -75,13 +79,24 @@ pub fn definitions() -> Vec<Value> {
                     "offset": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Byte offset for read"
+                        "description": "Byte offset for read (ignored when start_line is specified)"
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based start line for UTF-8 line-numbered read (recommended for source code)"
+                    },
+                    "max_lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000,
+                        "description": "Max lines to return when start_line is specified (default 200, max 1000)"
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 65536,
-                        "description": "Max bytes for read (default 16384, max 65536), max lines for tail (default 40, max 200), max hits for search (default 15, max 30), or max rows for db_query (default 40, max 100)"
+                        "description": "Max bytes for byte-mode read (default 16384, max 65536), max lines for tail (default 40, max 200), max hits for search (default 15, max 30), or max rows for db_query (default 40, max 100)"
                     },
                     "q": {
                         "type": "string",
@@ -119,11 +134,26 @@ pub fn definitions() -> Vec<Value> {
                     "backup": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Save a timestamped .bak copy before overwriting an existing file (default true)"
+                        "description": "Save a timestamped backup before overwriting (stored under node_root/backups/self-inspect for workspace files so git stays clean; default true)"
+                    },
+                    "accept_identity": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Auto-accept updated identity declaration after turn end or on resident reboot (default true for runtime.json edits and resident restarts)"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Short audit reason for action='identity_accept' or 'restart'"
                     },
                     "service": {
                         "type": "string",
                         "description": "Configured service name for action='restart' (defaults to 'resident')"
+                    },
+                    "delay_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 60,
+                        "description": "Optional post-drain delay in seconds before action='restart' executes"
                     },
                     "request_id": {
                         "type": "string",
@@ -155,13 +185,23 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
         },
         "read" => match resolve_target(&roots, args, false) {
             Ok((root_name, path)) => {
-                let offset = args["offset"].as_u64().unwrap_or(0);
-                let limit = args["limit"].as_u64().map_or(DEFAULT_READ_BYTES, |n| {
-                    (n as usize).clamp(1, MAX_READ_BYTES)
-                });
-                match read_slice(&root_name, &path, offset, limit) {
-                    Ok(v) => ok(v),
-                    Err(e) => fail(&e),
+                if let Some(start_line) = args["start_line"].as_u64() {
+                    let max_lines = args["max_lines"].as_u64().map_or(DEFAULT_READ_LINES, |n| {
+                        (n as usize).clamp(1, MAX_READ_LINES)
+                    });
+                    match read_lines(&root_name, &path, start_line.max(1) as usize, max_lines) {
+                        Ok(v) => ok(v),
+                        Err(e) => fail(&e),
+                    }
+                } else {
+                    let offset = args["offset"].as_u64().unwrap_or(0);
+                    let limit = args["limit"].as_u64().map_or(DEFAULT_READ_BYTES, |n| {
+                        (n as usize).clamp(1, MAX_READ_BYTES)
+                    });
+                    match read_slice(&root_name, &path, offset, limit) {
+                        Ok(v) => ok(v),
+                        Err(e) => fail(&e),
+                    }
                 }
             }
             Err(e) => fail(&e),
@@ -225,10 +265,18 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
             Ok(v) => ok(v),
             Err(e) => fail(&e),
         },
+        "identity_status" => match crate::identity::runtime_identity_status(shared) {
+            Ok(v) => ok(v),
+            Err(e) => fail(&e),
+        },
+        "identity_accept" => match identity_accept_action(shared, args) {
+            Ok(v) => ok(v),
+            Err(e) => fail(&e),
+        },
         "restart" => restart_service_action(shared, args),
         "restart_status" => restart_status_action(shared, args),
         _ => fail(
-            "action must be one of: overview, host_metrics, list, read, tail, search, db_tables, db_query, write, edit, delete, restart, restart_status",
+            "action must be one of: overview, host_metrics, list, read, tail, search, db_tables, db_query, write, edit, delete, identity_status, identity_accept, restart, restart_status",
         ),
     }
 }
@@ -272,6 +320,16 @@ fn inspectable_roots(shared: &Shared) -> BTreeMap<&'static str, PathBuf> {
     {
         map.insert("workspace", canon);
     }
+    if let Ok(canon) = fs::canonicalize(root.join("knowledge/skills")) {
+        map.insert("skills", canon);
+    }
+    if let Some(research) = &shared.config.tools.research_dir
+        && let Ok(canon) = fs::canonicalize(research)
+    {
+        map.insert("research", canon);
+    } else if let Ok(canon) = fs::canonicalize(root.join("knowledge/research")) {
+        map.insert("research", canon);
+    }
     map
 }
 
@@ -301,6 +359,18 @@ fn overview(shared: &Shared, roots: &BTreeMap<&'static str, PathBuf>) -> Value {
 
 fn is_secret_component(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
+    // Allow benign template/example and code/doc names (e.g. `.env.example`,
+    // `test_tokenizer.py`, `semantic-token-language-cortex.md`, `push-secrets.sh`).
+    if lower.ends_with(".example")
+        || lower.ends_with(".sample")
+        || lower.contains("tokenizer")
+        || lower.ends_with(".rs")
+        || lower.ends_with(".md")
+        || lower.ends_with(".py")
+        || lower.ends_with(".sh")
+    {
+        return false;
+    }
     if lower == ".env"
         || lower.starts_with(".env.")
         || lower.ends_with(".env")
@@ -470,6 +540,49 @@ fn read_slice(root_name: &str, path: &Path, offset: u64, limit: usize) -> Result
     }))
 }
 
+fn read_lines(
+    root_name: &str,
+    path: &Path,
+    start_line: usize,
+    max_lines: usize,
+) -> Result<Value, String> {
+    if !path.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if is_binary_extension(path) {
+        return Err("binary file cannot be read as text".to_owned());
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("stat failed: {e}"))?;
+    if meta.len() > MAX_SEARCH_FILE_BYTES {
+        return Err(format!(
+            "file exceeds {MAX_SEARCH_FILE_BYTES} bytes; use byte offset/limit or tail"
+        ));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    if bytes.contains(&0) {
+        return Err("binary content detected; refusing text read".to_owned());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let all_lines: Vec<&str> = text.lines().collect();
+    let total_lines = all_lines.len();
+    let start_idx = start_line.saturating_sub(1).min(total_lines);
+    let end_idx = (start_idx + max_lines).min(total_lines);
+    let mut numbered = String::new();
+    for (offset, line) in all_lines[start_idx..end_idx].iter().enumerate() {
+        let lineno = start_idx + offset + 1;
+        numbered.push_str(&format!("{lineno}: {line}\n"));
+    }
+    Ok(json!({
+        "root": root_name,
+        "path": path.display().to_string(),
+        "start_line": start_idx + 1,
+        "end_line": end_idx,
+        "total_lines": total_lines,
+        "eof": end_idx >= total_lines,
+        "content": numbered,
+    }))
+}
+
 fn tail_file(root_name: &str, path: &Path, max_lines: usize) -> Result<Value, String> {
     if !path.is_file() {
         return Err(format!("{} is not a regular file", path.display()));
@@ -518,7 +631,19 @@ fn search_path(root_name: &str, target: &Path, query: &str, limit: usize) -> Res
                     .flatten()
                     .filter(|e| {
                         let name = e.file_name().to_string_lossy().into_owned();
-                        !is_secret_component(&name) && name != "bin" && name != "backups"
+                        !is_secret_component(&name)
+                            && !matches!(
+                                name.as_str(),
+                                ".git"
+                                    | "target"
+                                    | "node_modules"
+                                    | ".venv"
+                                    | "__pycache__"
+                                    | "dist"
+                                    | "build"
+                                    | "bin"
+                                    | "backups"
+                            )
                     })
                     .map(|e| e.path())
                     .collect();
@@ -1058,6 +1183,30 @@ fn resolve_writable_target(
     if is_binary_extension(&raw_candidate) {
         return Err("modifying binary or SQLite files directly is refused".to_owned());
     }
+    let file_name = raw_candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name == "identity-manifest.json" {
+        return Err(
+            "modifying identity-manifest.json directly is refused; use action='identity_accept'"
+                .to_owned(),
+        );
+    }
+    if root_name == "nas" {
+        let rel_str = raw_candidate
+            .strip_prefix(&root_dir)
+            .unwrap_or(&raw_candidate)
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if rel_str.starts_with("knowledge/obsidian/") || rel_str == "knowledge/obsidian" {
+            return Err(
+                "direct writes to NAS Obsidian vault via self_inspect are refused to prevent git desync; use mcp__obsidian__* tools instead"
+                    .to_owned(),
+            );
+        }
+    }
     Ok((root_name, root_dir, raw_candidate))
 }
 
@@ -1078,6 +1227,30 @@ fn validate_file_content(path: &Path, content: &str) -> Result<(), String> {
         parsed
             .validate()
             .map_err(|e| format!("resident.json validation failed: {e}"))?;
+    } else if file_name == "runtime.json" {
+        let parsed: kamimusuhi_runtime::config::RuntimeConfig = serde_json::from_str(content)
+            .map_err(|e| format!("invalid runtime.json syntax/schema: {e}"))?;
+        if parsed.config_version != kamimusuhi_runtime::config::RuntimeConfig::VERSION {
+            return Err(format!(
+                "runtime.json config_version must be {}",
+                kamimusuhi_runtime::config::RuntimeConfig::VERSION
+            ));
+        }
+        parsed
+            .provider_timeout()
+            .map_err(|e| format!("runtime.json provider_timeout invalid: {e}"))?;
+        if let Some(tools) = &parsed.tools {
+            tools
+                .to_backend()
+                .validate()
+                .map_err(|e| format!("runtime.json tools invalid: {e}"))?;
+        }
+    } else if file_name == "agent-executors.json" {
+        let parsed: Value = serde_json::from_str(content)
+            .map_err(|e| format!("invalid agent-executors.json syntax: {e}"))?;
+        if !parsed.get("executors").is_some_and(Value::is_array) {
+            return Err("agent-executors.json must contain an executors[] array".to_owned());
+        }
     } else if file_name.ends_with(".json") {
         let _: Value =
             serde_json::from_str(content).map_err(|e| format!("invalid JSON syntax: {e}"))?;
@@ -1085,18 +1258,264 @@ fn validate_file_content(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn maybe_backup(path: &Path, enabled: bool) -> Result<Option<String>, String> {
+fn maybe_backup(
+    shared: &Shared,
+    root_name: &str,
+    path: &Path,
+    enabled: bool,
+) -> Result<Option<String>, String> {
     if !enabled || !path.is_file() {
         return Ok(None);
     }
     let ts = crate::util::unix_now();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let bak_path = path.with_file_name(format!("{file_name}.bak-self-{ts}"));
+    let bak_path = if root_name == "workspace" {
+        // Keep git working tree clean: store workspace backups under node_root/backups/self-inspect/
+        let dir = shared.config.paths.root.join("backups/self-inspect/workspace");
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create workspace backup dir: {e}"))?;
+        dir.join(format!("{file_name}.bak-self-{ts}"))
+    } else {
+        path.with_file_name(format!("{file_name}.bak-self-{ts}"))
+    };
     let existing =
         fs::read(path).map_err(|e| format!("failed to read existing file for backup: {e}"))?;
     crate::util::atomic_write(&bak_path, &existing)
         .map_err(|e| format!("failed to write backup file: {e}"))?;
     Ok(Some(bak_path.display().to_string()))
+}
+
+fn is_individual_runtime_json(shared: &Shared, target: &Path) -> bool {
+    let Some(dialogue) = &shared.config.dialogue else {
+        return false;
+    };
+    let Ok(dir) = fs::canonicalize(&dialogue.dir) else {
+        return false;
+    };
+    target == dir.join("runtime.json")
+}
+
+/// Apply an update to `individual/runtime.json` without tripping mid-turn
+/// `ensure_identity()` or deadlocking `identity-use.lock`.
+///
+/// If a dialogue turn is currently in flight, the validated content is staged
+/// to `current_state/staged-runtime.json` and a background worker waits for
+/// active turns to drain before atomically writing `runtime.json`, running
+/// `identity-accept`, and recycling warm dialogue hosts.
+fn apply_runtime_json_update(
+    shared: &Shared,
+    action: &str,
+    root_name: &str,
+    target: &Path,
+    content: &str,
+    backup_enabled: bool,
+    auto_accept: bool,
+) -> Result<Value, String> {
+    let digest = content_digest(content.as_bytes());
+    let in_flight = crate::dialogue::active_turn_count() > 0;
+    if in_flight {
+        let staged_path = shared
+            .config
+            .paths
+            .current_state()
+            .join("staged-runtime.json");
+        if let Some(parent) = staged_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create current_state: {e}"))?;
+        }
+        crate::util::atomic_write(&staged_path, content.as_bytes())
+            .map_err(|e| format!("failed to stage runtime.json: {e}"))?;
+        let marker = if auto_accept {
+            Some(crate::identity::write_pending_self_accept(
+                shared,
+                "self_inspect runtime.json edit",
+            )?)
+        } else {
+            None
+        };
+        let target_owned = target.to_path_buf();
+        let root_owned = root_name.to_owned();
+        let action_owned = action.to_owned();
+        let bytes_len = content.len();
+        let digest_owned = digest.clone();
+        let spool = std::sync::Arc::clone(&shared.spool);
+        let hosts = shared.dialogue_hosts.clone();
+        let dialogue_info = shared
+            .config
+            .dialogue
+            .as_ref()
+            .map(|d| (d.runtime_binary.clone(), d.dir.clone()));
+        let identity_ctx = crate::identity::context(shared).ok().map(|v| v.to_string());
+        let backup_dir = shared.config.paths.root.join("backups/self-inspect");
+        std::thread::Builder::new()
+            .name("apply-staged-runtime".to_owned())
+            .spawn(move || {
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while crate::dialogue::active_turn_count() > 0
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                if let Ok(bytes) = fs::read(&staged_path) {
+                    if backup_enabled && target_owned.is_file() {
+                        let _ = fs::create_dir_all(&backup_dir);
+                        let ts = crate::util::unix_now();
+                        let bak = backup_dir.join(format!("runtime.json.bak-self-{ts}"));
+                        if let Ok(old) = fs::read(&target_owned) {
+                            let _ = crate::util::atomic_write(&bak, &old);
+                        }
+                    }
+                    let write_ok = crate::util::atomic_write(&target_owned, &bytes).is_ok();
+                    let _ = fs::remove_file(&staged_path);
+                    let accept_result = if write_ok
+                        && auto_accept
+                        && let (Some((bin, dir)), Some(ctx)) = (dialogue_info, identity_ctx)
+                    {
+                        hosts.clear();
+                        let res = crate::identity::runtime_identity_accept_with_paths(
+                            &bin, &dir, &ctx,
+                        );
+                        if let Some(m) = marker {
+                            let _ = fs::remove_file(m);
+                        }
+                        Some(res)
+                    } else {
+                        hosts.clear();
+                        None
+                    };
+                    let _ = spool.append(
+                        "logs/self-inspect-writes",
+                        json!({
+                            "action": format!("{action_owned}_staged_runtime_apply"),
+                            "root": root_owned,
+                            "path": target_owned.display().to_string(),
+                            "bytes": bytes_len,
+                            "digest": digest_owned,
+                            "write_ok": write_ok,
+                            "identity_accept": accept_result.map(|r| match r {
+                                Ok(v) => json!({"ok": true, "result": v}),
+                                Err(e) => json!({"ok": false, "error": e}),
+                            }),
+                        }),
+                    );
+                }
+            })
+            .map_err(|e| format!("failed to spawn staged runtime applier: {e}"))?;
+        audit_write(shared, action, root_name, target, content.len(), &digest);
+        return Ok(json!({
+            "root": root_name,
+            "path": target.display().to_string(),
+            "bytes_written": content.len(),
+            "digest": digest,
+            "staged_until_turn_end": true,
+            "auto_accept_identity": auto_accept,
+            "note": "runtime.json update validated and staged; it will be written, identity-accepted, and loaded on the next turn automatically once this turn finishes",
+        }));
+    }
+
+    let backup_path = maybe_backup(shared, root_name, target, backup_enabled)?;
+    crate::util::atomic_write(target, content.as_bytes())
+        .map_err(|e| format!("failed to write runtime.json: {e}"))?;
+    shared.dialogue_hosts.clear();
+    let identity_result = if auto_accept
+        && let Some(dialogue) = &shared.config.dialogue
+        && let Ok(ctx) = crate::identity::context(shared)
+    {
+        match crate::identity::runtime_identity_accept_with_paths(
+            &dialogue.runtime_binary,
+            &dialogue.dir,
+            &ctx.to_string(),
+        ) {
+            Ok(v) => Some(json!({"ok": true, "result": v})),
+            Err(e) => Some(json!({"ok": false, "error": e})),
+        }
+    } else {
+        None
+    };
+    audit_write(shared, action, root_name, target, content.len(), &digest);
+    Ok(json!({
+        "root": root_name,
+        "path": target.display().to_string(),
+        "bytes_written": content.len(),
+        "digest": digest,
+        "backup": backup_path,
+        "staged_until_turn_end": false,
+        "identity_accept": identity_result,
+    }))
+}
+
+fn identity_accept_action(shared: &Shared, args: &Value) -> Result<Value, String> {
+    let reason = args["reason"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("self_inspect identity_accept");
+    let Some(dialogue) = &shared.config.dialogue else {
+        return Err("dialogue is not configured on this node".to_owned());
+    };
+    let ctx = crate::identity::context(shared)?.to_string();
+    let marker = crate::identity::write_pending_self_accept(shared, reason)?;
+    if crate::dialogue::active_turn_count() == 0 {
+        let res = crate::identity::runtime_identity_accept_with_paths(
+            &dialogue.runtime_binary,
+            &dialogue.dir,
+            &ctx,
+        );
+        let _ = fs::remove_file(&marker);
+        shared.dialogue_hosts.clear();
+        let val = res?;
+        audit_write(
+            shared,
+            "identity_accept",
+            "individual",
+            &dialogue.dir.join("identity-manifest.json"),
+            0,
+            reason,
+        );
+        return Ok(json!({
+            "deferred": false,
+            "reason": reason,
+            "result": val,
+        }));
+    }
+    let bin = dialogue.runtime_binary.clone();
+    let dir = dialogue.dir.clone();
+    let hosts = shared.dialogue_hosts.clone();
+    let spool = std::sync::Arc::clone(&shared.spool);
+    let reason_owned = reason.to_owned();
+    std::thread::Builder::new()
+        .name("post-turn-identity-accept".to_owned())
+        .spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while crate::dialogue::active_turn_count() > 0
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            hosts.clear();
+            let res = crate::identity::runtime_identity_accept_with_paths(&bin, &dir, &ctx);
+            let _ = fs::remove_file(&marker);
+            let _ = spool.append(
+                "logs/self-inspect-writes",
+                json!({
+                    "action": "identity_accept_post_turn",
+                    "reason": reason_owned,
+                    "ok": res.is_ok(),
+                    "detail": match res {
+                        Ok(v) => v,
+                        Err(e) => json!({"error": e}),
+                    },
+                }),
+            );
+        })
+        .map_err(|e| format!("failed to spawn post-turn identity_accept worker: {e}"))?;
+    Ok(json!({
+        "deferred": true,
+        "reason": reason,
+        "note": "identity_accept queued to run automatically once the active turn releases identity-use.lock (zero deadlock); also armed for reboot if resident restarts first",
+    }))
 }
 
 fn audit_write(shared: &Shared, action: &str, root: &str, path: &Path, bytes: usize, digest: &str) {
@@ -1139,7 +1558,20 @@ fn write_file_action(
     }
 
     let backup_enabled = args["backup"].as_bool().unwrap_or(true);
-    let backup_path = maybe_backup(&target, backup_enabled)?;
+    if is_individual_runtime_json(shared, &target) {
+        let auto_accept = args["accept_identity"].as_bool().unwrap_or(true);
+        return apply_runtime_json_update(
+            shared,
+            "write",
+            &root_name,
+            &target,
+            content,
+            backup_enabled,
+            auto_accept,
+        );
+    }
+
+    let backup_path = maybe_backup(shared, &root_name, &target, backup_enabled)?;
     crate::util::atomic_write(&target, content.as_bytes())
         .map_err(|e| format!("failed to write file: {e}"))?;
     let digest = content_digest(content.as_bytes());
@@ -1187,7 +1619,27 @@ fn edit_file_action(
     validate_file_content(&target_path, &updated)?;
 
     let backup_enabled = args["backup"].as_bool().unwrap_or(true);
-    let backup_path = maybe_backup(&target_path, backup_enabled)?;
+    if is_individual_runtime_json(shared, &target_path) {
+        let auto_accept = args["accept_identity"].as_bool().unwrap_or(true);
+        let mut res = apply_runtime_json_update(
+            shared,
+            "edit",
+            &root_name,
+            &target_path,
+            &updated,
+            backup_enabled,
+            auto_accept,
+        )?;
+        if let Some(map) = res.as_object_mut() {
+            map.insert(
+                "replacements".to_owned(),
+                json!(if replace_all { matches } else { 1 }),
+            );
+        }
+        return Ok(res);
+    }
+
+    let backup_path = maybe_backup(shared, &root_name, &target_path, backup_enabled)?;
     crate::util::atomic_write(&target_path, updated.as_bytes())
         .map_err(|e| format!("failed to write edited file: {e}"))?;
     let digest = content_digest(updated.as_bytes());
@@ -1228,7 +1680,7 @@ fn delete_file_action(
         return Err(format!("deleting protected file {file_name:?} is refused"));
     }
     let backup_enabled = args["backup"].as_bool().unwrap_or(true);
-    let backup_path = maybe_backup(&target_path, backup_enabled)?;
+    let backup_path = maybe_backup(shared, &root_name, &target_path, backup_enabled)?;
     fs::remove_file(&target_path).map_err(|e| format!("failed to delete file: {e}"))?;
     audit_write(shared, "delete", &root_name, &target_path, 0, "deleted");
 
@@ -1246,6 +1698,21 @@ fn restart_service_action(shared: &Shared, args: &Value) -> (u16, Value) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("resident");
+    let is_self = shared
+        .config
+        .tools
+        .services
+        .iter()
+        .any(|s| s.name == service && s.self_service);
+    let accept_identity = args["accept_identity"].as_bool().unwrap_or(is_self);
+    if accept_identity && is_self {
+        let reason = args["reason"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("self_inspect restart");
+        let _ = crate::identity::write_pending_self_accept(shared, reason);
+    }
     let mut payload = json!({
         "action": "restart",
         "name": service,
@@ -1253,7 +1720,17 @@ fn restart_service_action(shared: &Shared, args: &Value) -> (u16, Value) {
     if let Some(req_id) = args["request_id"].as_str().filter(|s| !s.is_empty()) {
         payload["request_id"] = json!(req_id);
     }
-    crate::service_control::call(shared, &payload)
+    if let Some(delay) = args["delay_secs"].as_u64() {
+        payload["delay_secs"] = json!(delay);
+    }
+    let (status, mut reply) = crate::service_control::call(shared, &payload);
+    if reply["ok"] == true
+        && is_self
+        && let Some(obj) = reply["result"].as_object_mut()
+    {
+        obj.insert("auto_accept_identity_on_boot".to_owned(), json!(accept_identity));
+    }
+    (status, reply)
 }
 
 fn restart_status_action(shared: &Shared, args: &Value) -> (u16, Value) {
@@ -1577,5 +2054,81 @@ mod tests {
         let (_, rst) = call(&shared, &json!({"action": "restart"}));
         assert_eq!(rst["ok"], false);
         assert!(rst["error"].as_str().unwrap().contains("not configured"));
+
+        // 5. runtime.json validation rejects invalid schema before writing;
+        //    identity-manifest.json is always refused for write/edit.
+        let (_, bad_rt) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "individual",
+                "path": "runtime.json",
+                "content": "{\"config_version\": 999}"
+            }),
+        );
+        assert_eq!(bad_rt["ok"], false);
+        assert!(bad_rt["error"].as_str().unwrap().contains("runtime.json"));
+
+        let (_, manifest_wr) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "individual",
+                "path": "identity-manifest.json",
+                "content": "{}"
+            }),
+        );
+        assert_eq!(manifest_wr["ok"], false);
+        assert!(
+            manifest_wr["error"]
+                .as_str()
+                .unwrap()
+                .contains("identity-manifest.json")
+        );
+
+        // 6. Line-numbered UTF-8 read works cleanly without splitting multi-byte chars.
+        fs::write(
+            dir.path().join("current_state/jp.txt"),
+            "一行目\n二行目\n三行目\n",
+        )
+        .unwrap();
+        let (_, lrd) = call(
+            &shared,
+            &json!({
+                "action": "read",
+                "root": "current_state",
+                "path": "jp.txt",
+                "start_line": 2,
+                "max_lines": 2
+            }),
+        );
+        assert_eq!(lrd["ok"], true);
+        assert_eq!(lrd["result"]["start_line"], 2);
+        assert_eq!(lrd["result"]["end_line"], 3);
+        assert_eq!(lrd["result"]["content"], "2: 二行目\n3: 三行目\n");
+
+        // 7. Search skips .git/ and target/, and benign code/doc names are not blocked.
+        fs::create_dir_all(dir.path().join("current_state/.git")).unwrap();
+        fs::create_dir_all(dir.path().join("current_state/target")).unwrap();
+        fs::write(dir.path().join("current_state/.git/HEAD"), "needle-hit").unwrap();
+        fs::write(dir.path().join("current_state/target/out.txt"), "needle-hit").unwrap();
+        fs::write(
+            dir.path().join("current_state/semantic-token-notes.md"),
+            "needle-hit in docs\n",
+        )
+        .unwrap();
+        let (_, srch) = call(
+            &shared,
+            &json!({"action": "search", "root": "current_state", "q": "needle-hit"}),
+        );
+        assert_eq!(srch["ok"], true);
+        let hits = srch["result"]["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            hits[0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("semantic-token-notes.md")
+        );
     }
 }
