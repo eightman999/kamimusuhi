@@ -350,6 +350,7 @@ pub fn list_with(shared: &Shared, local_only: bool) -> Value {
     }
     if shared.config.tools.access_mode == crate::config::AccessMode::Full {
         tools.extend(crate::self_inspect::definitions());
+        tools.extend(crate::host_exec::definitions());
     }
     tools.extend(local_mcp(shared));
     let mut seen: std::collections::HashSet<String> = tools
@@ -734,6 +735,7 @@ fn call_inner(shared: &Shared, request: &Value, turn: Option<&str>) -> (u16, Val
             | "browser"
             | "self_improve"
             | "self_inspect"
+            | "host_exec"
     ) {
         let args = match &request["arguments"] {
             Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
@@ -746,6 +748,7 @@ fn call_inner(shared: &Shared, request: &Value, turn: Option<&str>) -> (u16, Val
             "agora" => crate::agora::call(shared, &args),
             "browser" => crate::browser::call(shared, &args, request["local_only"] == true),
             "self_inspect" => crate::self_inspect::call(shared, &args),
+            "host_exec" => crate::host_exec::call(shared, &args),
             _ => crate::self_improvement::call(shared, &args, turn),
         };
     }

@@ -35,14 +35,14 @@ pub fn definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "self_inspect",
-            "description": "Read-only audit/inspection of this Kamimusuhi node's own configuration (resident.json, runtime.json, identity-manifest.json), current_state, individual files, logs (trace.jsonl, routing/dialogue logs), mounted NAS, and read-only SQLite tables/queries on kamimusuhi.sqlite (c0_proposals, c0_head, state_records, turns, audit_events, schema_meta, etc.). Only available when tools.access_mode is full. Secret/credential files and writes are always refused.",
+            "description": "Read-only audit/inspection of this Kamimusuhi node's own configuration (resident.json, runtime.json, identity-manifest.json), current_state, individual files, logs (trace.jsonl, routing/dialogue logs), mounted NAS, host load/memory/disk/thermal/top processes (host_metrics), and read-only SQLite tables/queries on kamimusuhi.sqlite (c0_proposals, c0_head, state_records, turns, audit_events, schema_meta, etc.). Only available when tools.access_mode is full. Secret/credential files and writes are always refused.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["overview", "list", "read", "tail", "search", "db_tables", "db_query"],
-                        "description": "overview: show available roots and paths; list: list a directory; read: read text slice; tail: read last N lines; search: substring search; db_tables: list kamimusuhi.sqlite tables and row counts; db_query: run a bounded read-only SELECT/PRAGMA query on kamimusuhi.sqlite"
+                        "enum": ["overview", "host_metrics", "list", "read", "tail", "search", "db_tables", "db_query"],
+                        "description": "overview: show available roots and paths; host_metrics: inspect live CPU load, memory/swap, thermal sensors, disks, top processes, and installed dev tooling (cargo/cargo-kani/rustxng); list: list a directory; read: read text slice; tail: read last N lines; search: substring search; db_tables: list kamimusuhi.sqlite tables and row counts; db_query: run a bounded read-only SELECT/PRAGMA query on kamimusuhi.sqlite"
                     },
                     "root": {
                         "type": "string",
@@ -89,6 +89,7 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
     let roots = inspectable_roots(shared);
     match action {
         "overview" => ok(overview(shared, &roots)),
+        "host_metrics" => ok(host_metrics()),
         "list" => match resolve_target(&roots, args, true) {
             Ok((root_name, path)) => match list_dir(&root_name, &path) {
                 Ok(v) => ok(v),
@@ -156,7 +157,9 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
                 Err(e) => fail(&e),
             }
         }
-        _ => fail("action must be one of: overview, list, read, tail, search, db_tables, db_query"),
+        _ => fail(
+            "action must be one of: overview, host_metrics, list, read, tail, search, db_tables, db_query",
+        ),
     }
 }
 
@@ -629,6 +632,253 @@ fn db_query(
     }))
 }
 
+fn host_metrics() -> Value {
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let hostname = run_quick("hostname", &[])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let load_average = read_load_average();
+    let uptime_secs = read_uptime_secs();
+    let memory = read_memory_metrics();
+    let thermal_celsius = read_thermal_zones();
+    let disks = read_disk_metrics();
+    let top_processes = read_top_processes();
+    let tooling = detect_tooling();
+
+    json!({
+        "hostname": hostname,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "cpu_cores": cpu_cores,
+        "load_average": load_average,
+        "uptime_secs": uptime_secs,
+        "memory": memory,
+        "thermal_celsius": thermal_celsius,
+        "disks": disks,
+        "top_processes": top_processes,
+        "tooling": tooling,
+    })
+}
+
+fn run_quick(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn read_load_average() -> Option<[f64; 3]> {
+    if let Ok(text) = fs::read_to_string("/proc/loadavg") {
+        let nums: Vec<f64> = text
+            .split_whitespace()
+            .take(3)
+            .filter_map(|t| t.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 3 {
+            return Some([nums[0], nums[1], nums[2]]);
+        }
+    }
+    if let Some(text) = run_quick("sysctl", &["-n", "vm.loadavg"]) {
+        let nums: Vec<f64> = text
+            .trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace())
+            .split_whitespace()
+            .take(3)
+            .filter_map(|t| t.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 3 {
+            return Some([nums[0], nums[1], nums[2]]);
+        }
+    }
+    None
+}
+
+fn read_uptime_secs() -> Option<u64> {
+    let text = fs::read_to_string("/proc/uptime").ok()?;
+    let first = text.split_whitespace().next()?;
+    first.parse::<f64>().ok().map(|v| v.max(0.0) as u64)
+}
+
+fn read_memory_metrics() -> Value {
+    if let Ok(text) = fs::read_to_string("/proc/meminfo") {
+        let mut kb = BTreeMap::<String, u64>::new();
+        for line in text.lines() {
+            if let Some((k, rest)) = line.split_once(':')
+                && let Some(val) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|n| n.parse::<u64>().ok())
+            {
+                kb.insert(k.trim().to_owned(), val);
+            }
+        }
+        let total = kb.get("MemTotal").copied().unwrap_or(0);
+        let avail = kb
+            .get("MemAvailable")
+            .copied()
+            .or_else(|| kb.get("MemFree").copied())
+            .unwrap_or(0);
+        let used = total.saturating_sub(avail);
+        let swap_total = kb.get("SwapTotal").copied().unwrap_or(0);
+        let swap_free = kb.get("SwapFree").copied().unwrap_or(0);
+        let swap_used = swap_total.saturating_sub(swap_free);
+        let used_pct = if total > 0 {
+            ((used as f64 / total as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        return json!({
+            "total_mib": total / 1024,
+            "available_mib": avail / 1024,
+            "used_mib": used / 1024,
+            "used_pct": used_pct,
+            "swap_total_mib": swap_total / 1024,
+            "swap_used_mib": swap_used / 1024,
+        });
+    }
+    if let Some(total_bytes) =
+        run_quick("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return json!({
+            "total_mib": total_bytes / (1024 * 1024),
+        });
+    }
+    Value::Null
+}
+
+fn read_thermal_zones() -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    let Ok(entries) = fs::read_dir("/sys/class/thermal") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("thermal_zone") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(temp_raw) = fs::read_to_string(path.join("temp")) else {
+            continue;
+        };
+        let Ok(milli_c) = temp_raw.trim().parse::<i64>() else {
+            continue;
+        };
+        let label = fs::read_to_string(path.join("type"))
+            .map(|s| s.trim().to_owned())
+            .unwrap_or(name);
+        out.insert(label, ((milli_c as f64) / 100.0).round() / 10.0);
+    }
+    out
+}
+
+fn read_disk_metrics() -> Vec<Value> {
+    let mut targets: Vec<&str> = vec!["/"];
+    for candidate in ["/home", "/srv"] {
+        if Path::new(candidate).exists() {
+            targets.push(candidate);
+        }
+    }
+    let mut args = vec!["-Pk"];
+    args.extend(targets);
+    let Some(output) = run_quick("df", &args) else {
+        return Vec::new();
+    };
+    let mut seen_mounts = std::collections::HashSet::new();
+    let mut disks = Vec::new();
+    for line in output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 {
+            continue;
+        }
+        let mount = cols[5..].join(" ");
+        if !seen_mounts.insert(mount.clone()) {
+            continue;
+        }
+        let total_kb = cols[1].parse::<u64>().unwrap_or(0);
+        let used_kb = cols[2].parse::<u64>().unwrap_or(0);
+        let avail_kb = cols[3].parse::<u64>().unwrap_or(0);
+        disks.push(json!({
+            "filesystem": cols[0],
+            "mount": mount,
+            "total_gib": ((total_kb as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+            "used_gib": ((used_kb as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+            "avail_gib": ((avail_kb as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+            "capacity": cols[4],
+        }));
+    }
+    disks
+}
+
+fn read_top_processes() -> Vec<Value> {
+    let output = if cfg!(target_os = "linux") {
+        run_quick(
+            "ps",
+            &["-eo", "pid,pcpu,pmem,rss,comm,args", "--sort=-pcpu"],
+        )
+    } else {
+        run_quick("ps", &["-eo", "pid,pcpu,pmem,rss,comm,args", "-r"])
+    };
+    let Some(output) = output else {
+        return Vec::new();
+    };
+    let mut procs = Vec::new();
+    for line in output.lines().skip(1).take(10) {
+        let mut parts = line.split_whitespace();
+        let Some(pid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let cpu_pct = parts
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let mem_pct = parts
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let rss_kib = parts
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let comm = parts.next().unwrap_or("").to_owned();
+        let rest: String = parts.collect::<Vec<_>>().join(" ");
+        let cmd_preview: String = rest.chars().take(160).collect();
+        procs.push(json!({
+            "pid": pid,
+            "cpu_pct": cpu_pct,
+            "mem_pct": mem_pct,
+            "rss_mib": rss_kib / 1024,
+            "comm": comm,
+            "cmd": cmd_preview,
+        }));
+    }
+    procs
+}
+
+fn detect_tooling() -> BTreeMap<String, Option<String>> {
+    let search_path = crate::host_exec::enriched_path();
+    let dirs: Vec<&str> = search_path.split(':').filter(|s| !s.is_empty()).collect();
+    let mut found = BTreeMap::new();
+    for bin in ["cargo", "rustc", "cargo-kani", "git", "rg", "python3"] {
+        let hit = dirs
+            .iter()
+            .map(|d| Path::new(d).join(bin))
+            .find(|p| p.is_file())
+            .map(|p| p.display().to_string());
+        found.insert(bin.to_owned(), hit);
+    }
+    let rustxng = Path::new("/srv/kamimusuhi/mcp/rustxng/rustxng");
+    if rustxng.is_file() {
+        found.insert("rustxng".to_owned(), Some(rustxng.display().to_string()));
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +1066,17 @@ mod tests {
             &json!({"action": "db_query", "sql": "DELETE FROM c0_proposals"}),
         );
         assert_eq!(write_attempt["ok"], false);
+    }
+
+    #[test]
+    fn full_mode_reports_host_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = test_shared(dir.path(), AccessMode::Full);
+        let (_, metrics) = call(&shared, &json!({"action": "host_metrics"}));
+        assert_eq!(metrics["ok"], true);
+        assert!(metrics["result"]["cpu_cores"].as_u64().unwrap_or(0) >= 1);
+        assert!(metrics["result"]["os"].as_str().is_some());
+        assert!(metrics["result"]["disks"].is_array());
+        assert!(metrics["result"]["tooling"].is_object());
     }
 }

@@ -428,6 +428,7 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     "library_tree",
     "library_read",
     "library_search",
+    "library_rag_search",
     "json_get",
     "json_find",
     "http_request",
@@ -437,6 +438,7 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     "browser",
     "git",
     "service_control",
+    "host_exec",
     "self_note",
     "improve",
     "self_improve",
@@ -460,9 +462,8 @@ pub fn tool_effect(name: &str) -> EffectClass {
             EffectClass::IdentityProtected
         }
         "task_list" | "task_status" | "library_list" | "library_tree" | "library_read"
-        | "library_search" | "json_get" | "json_find" | TOOL_CATALOG | "tool_enable" => {
-            EffectClass::ReadOnly
-        }
+        | "library_search" | "library_rag_search" | "json_get" | "json_find" | TOOL_CATALOG
+        | "tool_enable" => EffectClass::ReadOnly,
         TASK_DELEGATE | "task_continue" | "http_request" | "curl" | "agenthub" | "agora"
         | "browser" => EffectClass::ExternalNetwork,
         _ => EffectClass::Mutating,
@@ -482,9 +483,8 @@ pub fn tool_effect(name: &str) -> EffectClass {
 pub fn tool_spec(name: &str) -> ToolSpec {
     let (requires, produces): (&[&str], &[&str]) = match name {
         "library_list" => (&[], &["library_name"]),
-        "library_tree" | "library_read" | "library_search" | "json_get" | "json_find" => {
-            (&["library_name"], &["research_material"])
-        }
+        "library_tree" | "library_read" | "library_search" | "library_rag_search" | "json_get"
+        | "json_find" => (&["library_name"], &["research_material"]),
         "task_list" | "task_create" | TASK_DELEGATE => (&[], &["task_id"]),
         "task_update" | "task_status" | "task_continue" => (&["task_id"], &[]),
         TOOL_CATALOG => (&[], &["tool_name"]),

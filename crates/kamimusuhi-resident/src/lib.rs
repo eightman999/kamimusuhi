@@ -23,6 +23,7 @@ pub mod delegation;
 pub mod dialogue;
 pub mod dialogue_host;
 pub mod git_tool;
+pub mod host_exec;
 pub mod identity;
 pub mod intercom;
 pub mod jobs;

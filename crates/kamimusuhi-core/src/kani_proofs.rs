@@ -66,6 +66,7 @@ fn proof_bitemporal_inverted_interval_contains_nothing() {
 }
 
 #[kani::proof]
+#[kani::unwind(16)]
 fn proof_c0_gate_rejects_nan_repetition_ratio() {
     let base_rep: f64 = kani::any();
     kani::assume(base_rep.is_finite() && (0.0..=1.0).contains(&base_rep));
@@ -121,6 +122,7 @@ fn proof_phenotype_reflection_interval_never_truncates_down() {
 }
 
 #[kani::proof]
+#[kani::unwind(10)]
 fn proof_interoception_sanitized_snapshot_always_valid() {
     let raw = InteroceptionSnapshot {
         compute_pressure: kani::any(),
