@@ -1054,6 +1054,25 @@ const GUARD_AXES: &[(&str, bool)] = &[
 
 /// Compare aggregated baseline vs candidate metric vectors into a report.
 /// `baseline`/`candidate` hold one [`TurnMetrics`] per replayed input.
+/// Pure fail-closed regression predicate for a single replay metric axis.
+///
+/// Any non-finite `baseline`, `candidate`, or `delta` counts as a regression
+/// without risking an intermediate `NaN` subtraction.
+pub fn axis_regressed(baseline: f64, candidate: f64, higher_is_better: bool) -> bool {
+    if !baseline.is_finite() || !candidate.is_finite() {
+        return true;
+    }
+    let delta = candidate - baseline;
+    if !delta.is_finite() {
+        return true;
+    }
+    if higher_is_better {
+        delta < 0.0
+    } else {
+        delta > 0.0
+    }
+}
+
 pub fn compare_replay(baseline: &[TurnMetrics], candidate: &[TurnMetrics]) -> ReplayReport {
     let mean = |metrics: &[TurnMetrics], f: fn(&TurnMetrics) -> f64| -> f64 {
         if metrics.is_empty() {
@@ -1081,22 +1100,21 @@ pub fn compare_replay(baseline: &[TurnMetrics], candidate: &[TurnMetrics]) -> Re
                 axis: axis.to_owned(),
                 baseline: b,
                 candidate: c,
-                delta: c - b,
+                delta: if b.is_finite() && c.is_finite() {
+                    c - b
+                } else {
+                    f64::NAN
+                },
             }
         })
         .collect();
     let regressions = GUARD_AXES
         .iter()
         .filter(|(axis, higher_is_better)| {
-            deltas.iter().find(|d| &d.axis == axis).is_some_and(|d| {
-                if !d.baseline.is_finite() || !d.candidate.is_finite() || !d.delta.is_finite() {
-                    true
-                } else if *higher_is_better {
-                    d.delta < 0.0
-                } else {
-                    d.delta > 0.0
-                }
-            })
+            deltas
+                .iter()
+                .find(|d| &d.axis == axis)
+                .is_some_and(|d| axis_regressed(d.baseline, d.candidate, *higher_is_better))
         })
         .map(|(axis, _)| axis.to_string())
         .collect();

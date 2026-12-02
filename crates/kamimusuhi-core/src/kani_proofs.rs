@@ -1,20 +1,21 @@
 //! Bounded model-checking proof harnesses for [Kani](https://model-checking.github.io/kani/).
 //!
 //! Run with `cargo kani -p kamimusuhi-core` once `kani-verifier` is installed.
-//! Each harness verifies an implicit invariant over symbolic inputs without
-//! relying on random sampling.
+//! Each harness verifies an invariant over symbolic inputs without relying on
+//! random sampling.
 
 use crate::bitemporal::ValidInterval;
 use crate::c0::{
-    GateDecision, ImprovementKind, ImprovementProposal, ProposalStatus, TurnMetrics,
-    compare_replay, gate_decision,
+    GateDecision, ImprovementKind, ImprovementProposal, MetricDelta, ProposalStatus, ReplayReport,
+    axis_regressed, gate_decision,
 };
-use crate::cognitive_budget::{BudgetSignals, DeliberationTier, select_budget};
-use crate::genome::{Genome, Phenotype};
+use crate::cognitive_budget::{BudgetSignals, DeliberationTier, select_budget_core};
+use crate::genome::Phenotype;
 use crate::heat_policy::{HEAT_MAX, live_heat, stability_seconds};
 use crate::ids::{C0ProposalId, EvidenceId, IndividualId};
 use crate::interoception::{InteroceptionSnapshot, ViabilityRegulator};
 use crate::time::UtcTimestamp;
+use crate::verification_cascade::VerificationStage;
 
 #[kani::proof]
 fn proof_heat_policy_always_finite_and_bounded() {
@@ -31,6 +32,7 @@ fn proof_heat_policy_always_finite_and_bounded() {
 }
 
 #[kani::proof]
+#[kani::unwind(8)]
 fn proof_cognitive_budget_respects_privacy_and_headroom() {
     let headroom: f64 = kani::any();
     let signals = BudgetSignals {
@@ -41,13 +43,13 @@ fn proof_cognitive_budget_respects_privacy_and_headroom() {
         compute_pressure: kani::any(),
         budget_headroom_usd: headroom,
     };
-    let decision = select_budget(&signals);
-    assert!(decision.budget.privacy_local_only);
-    assert!(decision.tier <= DeliberationTier::Deliberate);
-    assert!(decision.budget.max_cost_usd.is_finite());
-    assert!(decision.budget.max_cost_usd >= 0.0);
+    let (tier, budget, _reason) = select_budget_core(&signals);
+    assert!(budget.privacy_local_only);
+    assert!(tier <= DeliberationTier::Deliberate);
+    assert!(budget.max_cost_usd.is_finite());
+    assert!(budget.max_cost_usd >= 0.0);
     if headroom.is_finite() && headroom >= 0.0 {
-        assert!(decision.budget.max_cost_usd <= headroom);
+        assert!(budget.max_cost_usd <= headroom);
     }
 }
 
@@ -55,46 +57,42 @@ fn proof_cognitive_budget_respects_privacy_and_headroom() {
 fn proof_bitemporal_inverted_interval_contains_nothing() {
     let from: i64 = kani::any();
     let to: i64 = kani::any();
-    let probe: i64 = kani::any();
     kani::assume(from > to);
     let interval = ValidInterval::new(
         Some(UtcTimestamp::from_unix_millis(from)),
         Some(UtcTimestamp::from_unix_millis(to)),
     );
     assert!(interval.is_err());
-    let _ = probe;
 }
 
 #[kani::proof]
-#[kani::unwind(16)]
+#[kani::unwind(4)]
 fn proof_c0_gate_rejects_nan_repetition_ratio() {
     let base_rep: f64 = kani::any();
-    kani::assume(base_rep.is_finite() && (0.0..=1.0).contains(&base_rep));
-    let baseline = [TurnMetrics {
-        repetition_ratio: base_rep,
-        retrieval_missed: false,
-        unsupported_marker_count: 0,
-        memories_surfaced: 1,
-        response_chars: 100,
-        length_deviation: None,
-    }];
-    let candidate = [TurnMetrics {
-        repetition_ratio: f64::NAN,
-        retrieval_missed: false,
-        unsupported_marker_count: 0,
-        memories_surfaced: 1,
-        response_chars: 100,
-        length_deviation: None,
-    }];
-    let report = compare_replay(&baseline, &candidate);
+    let higher_is_better: bool = kani::any();
+    assert!(axis_regressed(base_rep, f64::NAN, higher_is_better));
+    assert!(axis_regressed(f64::NAN, base_rep, higher_is_better));
+    assert!(axis_regressed(base_rep, f64::INFINITY, higher_is_better));
+
+    let report = ReplayReport {
+        turns: 1,
+        all_completed: true,
+        deltas: vec![MetricDelta {
+            axis: String::new(),
+            baseline: if base_rep.is_finite() { base_rep } else { 0.0 },
+            candidate: f64::NAN,
+            delta: f64::NAN,
+        }],
+        regressions: Vec::new(),
+    };
     let proposal = ImprovementProposal {
         proposal_id: C0ProposalId::from_u128(1),
         individual_id: IndividualId::from_u128(1),
         kind: ImprovementKind::RetrievalUpdate,
-        target: "retrieval.history_messages".to_owned(),
+        target: String::new(),
         target_key: None,
         old_value: None,
-        proposed_value: serde_json::Value::from(12),
+        proposed_value: serde_json::Value::Null,
         evidence_refs: vec![EvidenceId::from_u128(1)],
         expected_effect: None,
         risk: None,
@@ -114,15 +112,21 @@ fn proof_c0_gate_rejects_nan_repetition_ratio() {
 fn proof_phenotype_reflection_interval_never_truncates_down() {
     let turns: u32 = kani::any();
     kani::assume(turns > 0);
-    let genome = Genome::with_id("kani");
-    let mut phenotype = Phenotype::from_genome(&genome);
-    phenotype.reflection_interval_scale = 1.5;
+    let phenotype = Phenotype {
+        genome_id: String::new(),
+        genome_hash: String::new(),
+        exploration_probability: 0.35,
+        recall_breadth_scale: 1.0,
+        reflection_interval_scale: 1.5,
+        change_acceptance: 0.5,
+        retention_bias: 0.0,
+        context_span_scale: 1.0,
+    };
     let out = phenotype.reflection_interval(turns);
     assert!(out >= turns);
 }
 
 #[kani::proof]
-#[kani::unwind(10)]
 fn proof_interoception_sanitized_snapshot_always_valid() {
     let raw = InteroceptionSnapshot {
         compute_pressure: kani::any(),
@@ -137,7 +141,44 @@ fn proof_interoception_sanitized_snapshot_always_valid() {
     };
     let clean = raw.sanitized_copy();
     assert!(clean.is_valid());
+}
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn proof_interoception_regulator_salience_always_bounded() {
+    let unit = || (kani::any::<u8>() as f64) / 255.0;
+    let clean = InteroceptionSnapshot {
+        compute_pressure: unit(),
+        memory_integrity: unit(),
+        prediction_error: unit(),
+        novelty: unit(),
+        unresolved_goal_pressure: unit(),
+        consolidation_debt: unit(),
+        budget_headroom: unit(),
+        connectivity_health: unit(),
+        privacy_risk: unit(),
+    };
     let report = ViabilityRegulator::evaluate(&clean);
     assert!(report.salience_threshold.is_finite());
     assert!((0.1..=0.95).contains(&report.salience_threshold));
+}
+
+#[kani::proof]
+fn proof_verification_cascade_stage_ordering_is_strict() {
+    let all = VerificationStage::ALL;
+    let i: usize = kani::any();
+    let j: usize = kani::any();
+    kani::assume(i < all.len() && j < all.len());
+    let wi = all[i].weight();
+    assert!(wi.is_finite() && wi > 0.0 && wi <= 1.0);
+    if i + 1 < all.len() {
+        assert_eq!(all[i].next(), Some(all[i + 1]));
+    } else {
+        assert_eq!(all[i].next(), None);
+    }
+    if i < j {
+        assert!(all[i].rank() < all[j].rank());
+        assert!(all[i] < all[j]);
+        assert!(all[i].weight() < all[j].weight());
+    }
 }

@@ -289,57 +289,60 @@ const fn budget_for(tier: DeliberationTier) -> CognitiveBudget {
     }
 }
 
-/// Selects a budget deterministically from the supplied signals.
-///
-/// Escalations are applied in fixed order (tool need, complexity, uncertainty,
-/// delegation, depth), then privacy, compute pressure and cost headroom act as
-/// caps. Each applied rule appends to `rationale`, and the last applied rule
-/// becomes `reason_code`, so no escalation or de-escalation is implicit.
-pub fn select_budget(signals: &BudgetSignals) -> BudgetDecision {
+/// Zero-allocation policy core shared by [`select_budget`] and formal proofs.
+pub fn select_budget_core(
+    signals: &BudgetSignals,
+) -> (DeliberationTier, CognitiveBudget, ReasonCode) {
+    eval_budget_policy(signals, |_| {})
+}
+
+fn eval_budget_policy(
+    signals: &BudgetSignals,
+    mut on_note: impl FnMut(&'static str),
+) -> (DeliberationTier, CognitiveBudget, ReasonCode) {
     let complexity = normalize_unit(signals.complexity);
     let uncertainty = normalize_unit(signals.uncertainty);
     let pressure = normalize_unit(signals.compute_pressure);
     let headroom = sanitize_headroom_usd(signals.budget_headroom_usd);
 
-    let mut notes: Vec<&'static str> = Vec::new();
     let mut tier = DeliberationTier::Reflex;
     let mut reason = ReasonCode::BaselineReflex;
-    notes.push("baseline reflex tier");
+    on_note("baseline reflex tier");
 
     if signals.tool_needed {
         if tier < DeliberationTier::ShallowLocal {
             tier = DeliberationTier::ShallowLocal;
             reason = ReasonCode::EscalatedToolNeeded;
         }
-        notes.push("tool use requested");
+        on_note("tool use requested");
     }
     if complexity >= 0.35 {
         if tier < DeliberationTier::Deliberate {
             tier = DeliberationTier::Deliberate;
             reason = ReasonCode::EscalatedComplexity;
         }
-        notes.push("complexity above shallow-local threshold");
+        on_note("complexity above shallow-local threshold");
     }
     if uncertainty >= 0.70 && complexity >= 0.25 {
         if tier < DeliberationTier::Deliberate {
             tier = DeliberationTier::Deliberate;
             reason = ReasonCode::EscalatedUncertainty;
         }
-        notes.push("uncertainty requires local deliberation");
+        on_note("uncertainty requires local deliberation");
     }
     if pressure < 0.60 && complexity >= 0.55 {
         if tier < DeliberationTier::Delegated {
             tier = DeliberationTier::Delegated;
             reason = ReasonCode::EscalatedDelegation;
         }
-        notes.push("delegation candidate: complex input and low compute pressure");
+        on_note("delegation candidate: complex input and low compute pressure");
     }
     if pressure < 0.40 && complexity >= 0.80 && uncertainty >= 0.50 {
         if tier < DeliberationTier::Deep {
             tier = DeliberationTier::Deep;
             reason = ReasonCode::EscalatedDeepDeliberation;
         }
-        notes.push("deep deliberation candidate");
+        on_note("deep deliberation candidate");
     }
 
     // Escalation candidates are computed without privacy so that a privacy
@@ -347,7 +350,7 @@ pub fn select_budget(signals: &BudgetSignals) -> BudgetDecision {
     if signals.privacy_sensitive && tier > DeliberationTier::Deliberate {
         tier = DeliberationTier::Deliberate;
         reason = ReasonCode::PrivacyLocalOnly;
-        notes.push("privacy-sensitive input capped at local deliberation");
+        on_note("privacy-sensitive input capped at local deliberation");
     }
     let pressure_cap = if pressure >= 0.90 {
         DeliberationTier::ShallowLocal
@@ -359,7 +362,7 @@ pub fn select_budget(signals: &BudgetSignals) -> BudgetDecision {
     if tier > pressure_cap {
         tier = pressure_cap;
         reason = ReasonCode::DeescalatedComputePressure;
-        notes.push("compute pressure de-escalation");
+        on_note("compute pressure de-escalation");
     }
     while let Some(lower) = lower_tier(tier) {
         if tier_cost(tier) <= headroom {
@@ -367,12 +370,24 @@ pub fn select_budget(signals: &BudgetSignals) -> BudgetDecision {
         }
         tier = lower;
         reason = ReasonCode::DeescalatedBudgetHeadroom;
-        notes.push("cost headroom de-escalation");
+        on_note("cost headroom de-escalation");
     }
 
     let mut budget = budget_for(tier);
     budget.max_cost_usd = budget.max_cost_usd.min(headroom);
     budget.privacy_local_only = signals.privacy_sensitive;
+    (tier, budget, reason)
+}
+
+/// Selects a budget deterministically from the supplied signals.
+///
+/// Escalations are applied in fixed order (tool need, complexity, uncertainty,
+/// delegation, depth), then privacy, compute pressure and cost headroom act as
+/// caps. Each applied rule appends to `rationale`, and the last applied rule
+/// becomes `reason_code`, so no escalation or de-escalation is implicit.
+pub fn select_budget(signals: &BudgetSignals) -> BudgetDecision {
+    let mut notes: Vec<&'static str> = Vec::new();
+    let (tier, budget, reason) = eval_budget_policy(signals, |note| notes.push(note));
 
     BudgetDecision {
         tier,

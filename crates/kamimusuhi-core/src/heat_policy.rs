@@ -44,10 +44,31 @@ pub fn stability_seconds(use_count: u32, type_multiplier: f64, valence: f64) -> 
     if !type_multiplier.is_finite() || !valence.is_finite() {
         return S_BASE_SECONDS;
     }
-    let value = S_BASE_SECONDS
-        * (1.0 + (1.0 + use_count as f64).ln())
-        * type_multiplier
-        * (0.45 * valence).exp();
+    if type_multiplier <= 0.0 {
+        return 1.0;
+    }
+    // 0.45 * 1575 > 708.75 (f64 exp overflow threshold) -> fallback S_BASE_SECONDS.
+    // 0.45 * -1660 < -747 (f64 subnormal underflow to 0.0) -> floor 1.0.
+    if valence > 1575.0 {
+        return S_BASE_SECONDS;
+    }
+    if valence < -1660.0 {
+        return 1.0;
+    }
+    let log_factor = 1.0 + (1.0 + use_count as f64).ln();
+    let exp_factor = (0.45 * valence).exp();
+    if !exp_factor.is_finite() {
+        return S_BASE_SECONDS;
+    }
+    if exp_factor == 0.0 {
+        return 1.0;
+    }
+    let base_scaled = S_BASE_SECONDS * log_factor;
+    let with_mult = base_scaled * type_multiplier;
+    if !with_mult.is_finite() {
+        return S_BASE_SECONDS;
+    }
+    let value = with_mult * exp_factor;
     if value.is_finite() {
         value.max(1.0)
     } else {
@@ -60,9 +81,33 @@ pub fn stability_seconds(use_count: u32, type_multiplier: f64, valence: f64) -> 
 /// `base_heat * exp(-max(elapsed_secs, 0) / max(stability_secs, 1))`, clamped to
 /// `[0.0, HEAT_MAX]`. A NaN anywhere yields `0.0`; no non-finite value escapes.
 pub fn live_heat(base_heat: f64, elapsed_secs: f64, stability_secs: f64) -> f64 {
+    if base_heat.is_nan() || elapsed_secs.is_nan() || stability_secs.is_nan() {
+        return 0.0;
+    }
+    if base_heat <= 0.0 {
+        return 0.0;
+    }
+    if elapsed_secs.is_infinite() {
+        return if elapsed_secs.is_sign_positive() {
+            0.0
+        } else {
+            base_heat.clamp(0.0, HEAT_MAX)
+        };
+    }
     let elapsed = elapsed_secs.max(0.0);
     let stability = stability_secs.max(1.0);
-    let value = base_heat * (-elapsed / stability).exp();
+    let decay = if stability.is_infinite() {
+        1.0
+    } else {
+        (-elapsed / stability).exp()
+    };
+    if !decay.is_finite() || decay <= 0.0 {
+        return 0.0;
+    }
+    if !base_heat.is_finite() {
+        return HEAT_MAX;
+    }
+    let value = base_heat * decay;
     if value.is_nan() {
         0.0
     } else {

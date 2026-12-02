@@ -378,33 +378,30 @@ impl ViabilityRegulator {
             reasons.push(RegulationReason::ReflexDegradationRequired);
         }
 
-        let mut push_action = |action: MaintenanceAction| {
-            if !actions.contains(&action) {
-                actions.push(action);
-            }
-        };
+        // Each branch appends a distinct MaintenanceAction variant, so order
+        // is deterministic and duplicates cannot occur.
         if s.consolidation_debt >= CONSOLIDATION_DEBT_SLEEP
             || s.memory_integrity <= MEMORY_INTEGRITY_LOW
         {
-            push_action(MaintenanceAction::ScheduleConsolidation);
+            actions.push(MaintenanceAction::ScheduleConsolidation);
         }
         if s.compute_pressure >= COMPUTE_PRESSURE_SLEEP || s.budget_headroom <= BUDGET_HEADROOM_LOW
         {
-            push_action(MaintenanceAction::DeferNonEssentialWork);
+            actions.push(MaintenanceAction::DeferNonEssentialWork);
         }
         if s.compute_pressure >= COMPUTE_PRESSURE_REFLEX
             || s.budget_headroom <= BUDGET_HEADROOM_LOW / 2.0
         {
-            push_action(MaintenanceAction::ReduceWorkspaceLoad);
+            actions.push(MaintenanceAction::ReduceWorkspaceLoad);
         }
         if sleep_pressure_high {
-            push_action(MaintenanceAction::EnterRestCycle);
+            actions.push(MaintenanceAction::EnterRestCycle);
         }
         if s.connectivity_health <= CONNECTIVITY_HEALTH_LOW {
-            push_action(MaintenanceAction::VerifyConnectivity);
+            actions.push(MaintenanceAction::VerifyConnectivity);
         }
         if s.privacy_risk >= PRIVACY_RISK_HIGH {
-            push_action(MaintenanceAction::TightenPrivacyBoundary);
+            actions.push(MaintenanceAction::TightenPrivacyBoundary);
         }
 
         // Scarcity raises the admission bar; surprise and unresolved goals
