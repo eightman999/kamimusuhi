@@ -683,6 +683,20 @@ fn upstream_body(
             // estimate an enforceable upper bound for metered fallbacks.
             map.insert("max_tokens".into(), Value::from(max_tokens));
         }
+        if let Some(floor) = tier.min_completion_tokens {
+            let floor_u64 = u64::from(floor);
+            if let Some(existing) = map.get("max_completion_tokens").and_then(Value::as_u64) {
+                if existing < floor_u64 {
+                    map.insert("max_completion_tokens".into(), Value::from(floor));
+                }
+            } else if let Some(existing) = map.get("max_tokens").and_then(Value::as_u64) {
+                if existing < floor_u64 {
+                    map.insert("max_tokens".into(), Value::from(floor));
+                }
+            } else {
+                map.insert("max_tokens".into(), Value::from(floor));
+            }
+        }
     }
     upstream
 }
@@ -2140,6 +2154,7 @@ mod tests {
             strip_fields: Vec::new(),
             prefer_lanes: Vec::new(),
             session_header: None,
+            min_completion_tokens: None,
         };
         let (cost, kind) = cost_of(&tier, &usage);
         assert_eq!(cost, Some(0.007));
@@ -3261,5 +3276,37 @@ mod wave2_pbt {
                 .abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn upstream_body_enforces_min_completion_tokens_floor() {
+        let (s, _dir) = shared_with_tier(json!({
+            "name": "opencode_go", "billing": "subscription", "base_url": "http://127.0.0.1:1/v1",
+            "model": "deepseek-v4.1-flash", "auth_env": null, "min_completion_tokens": 2048
+        }));
+        let tier = &s.config.tiers[0];
+        let small = upstream_body(
+            tier,
+            "deepseek-v4.1-flash",
+            &json!({"model": "opencode_go", "max_tokens": 256, "messages": []}),
+            None,
+        );
+        assert_eq!(small["max_tokens"], 2048);
+
+        let large = upstream_body(
+            tier,
+            "deepseek-v4.1-flash",
+            &json!({"model": "opencode_go", "max_tokens": 4096, "messages": []}),
+            None,
+        );
+        assert_eq!(large["max_tokens"], 4096);
+
+        let omitted = upstream_body(
+            tier,
+            "deepseek-v4.1-flash",
+            &json!({"model": "opencode_go", "messages": []}),
+            None,
+        );
+        assert_eq!(omitted["max_tokens"], 2048);
     }
 }

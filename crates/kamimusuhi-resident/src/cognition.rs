@@ -199,13 +199,8 @@ pub(crate) fn tick(shared: &Shared, subject: &str, timeout: Duration) -> Value {
         );
     };
     if !output.success {
-        return outcome(
-            shared,
-            subject,
-            "failed",
-            "COGITATION_PROCESS_FAILED",
-            started,
-        );
+        let reason = classify_process_failure(&output.stdout, &output.stderr);
+        return outcome(shared, subject, "failed", reason, started);
     }
     if output.stdout.len() > MAX_REPORT_BYTES {
         return outcome(
@@ -298,6 +293,19 @@ pub(crate) fn tick(shared: &Shared, subject: &str, timeout: Duration) -> Value {
         report["reflection"] = Value::Object(summary);
     }
     publish(shared, report)
+}
+
+fn classify_process_failure(stdout: &str, stderr: &str) -> &'static str {
+    let mentions_identity = |text: &str| {
+        text.contains("accept_required")
+            || text.contains("BEHAVIOR_DECLARATION_CHANGED")
+            || text.contains("identity-accept")
+    };
+    if mentions_identity(stdout) || mentions_identity(stderr) {
+        "COGITATION_IDENTITY_ACCEPT_REQUIRED"
+    } else {
+        "COGITATION_PROCESS_FAILED"
+    }
 }
 
 fn classify(status: &str) -> Option<(&'static str, &'static str)> {
@@ -572,5 +580,20 @@ mod tests {
             cognition.timeout_secs = timeout;
             assert!(config.validate().is_err());
         }
+    }
+
+    #[test]
+    fn classify_process_failure_detects_identity_accept_required() {
+        assert_eq!(
+            classify_process_failure(
+                "",
+                "error: state=accept_required (BEHAVIOR_DECLARATION_CHANGED)"
+            ),
+            "COGITATION_IDENTITY_ACCEPT_REQUIRED"
+        );
+        assert_eq!(
+            classify_process_failure("", "unexpected exit 1"),
+            "COGITATION_PROCESS_FAILED"
+        );
     }
 }

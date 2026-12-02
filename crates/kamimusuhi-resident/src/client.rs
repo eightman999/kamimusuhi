@@ -330,7 +330,12 @@ pub fn auth(token: Option<&str>) -> Vec<Header> {
     headers
 }
 
-/// First candidate whose `/health` answers.
+/// Fastest healthy candidate whose `/health` answers.
+///
+/// Probes all candidates concurrently (e.g. Cloudflare `https://mio.furinlab.com`
+/// alongside LAN and Tailnet auxiliary routes). Once the first healthy URL
+/// answers, waits up to 150 ms for a faster route to finish, then returns the
+/// lowest-latency healthy URL.
 pub fn discover(candidates: &[String]) -> Result<String, String> {
     if candidates.is_empty() {
         return Err(
@@ -339,14 +344,67 @@ pub fn discover(candidates: &[String]) -> Result<String, String> {
         );
     }
     let headers = cf_access_headers();
-    let mut errors = Vec::new();
+    if candidates.len() == 1 {
+        let url = &candidates[0];
+        return match get_json(url, "/health", &headers, Duration::from_secs(3)) {
+            Ok(_) => Ok(url.clone()),
+            Err(e) => Err(format!("no resident reachable ({url}: {e})")),
+        };
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<(String, Result<(), String>, u128)>();
     for url in candidates {
-        match get_json(url, "/health", &headers, Duration::from_secs(3)) {
-            Ok(_) => return Ok(url.clone()),
+        let tx = tx.clone();
+        let url = url.clone();
+        let headers = headers.clone();
+        let _ = std::thread::Builder::new()
+            .name("kamimusuhi-discover".to_owned())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let res = get_json(&url, "/health", &headers, Duration::from_secs(3)).map(|_| ());
+                let ms = started.elapsed().as_millis();
+                let _ = tx.send((url, res, ms));
+            });
+    }
+    drop(tx);
+
+    let mut best: Option<(String, u128)> = None;
+    let mut errors = Vec::new();
+    let mut grace_deadline: Option<std::time::Instant> = None;
+
+    for _ in 0..candidates.len() {
+        let msg = match grace_deadline {
+            Some(deadline) => {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(rem) {
+                    Ok(m) => m,
+                    Err(_) => break,
+                }
+            }
+            None => match rx.recv_timeout(Duration::from_secs(4)) {
+                Ok(m) => m,
+                Err(_) => break,
+            },
+        };
+        let (url, res, ms) = msg;
+        match res {
+            Ok(()) => {
+                if grace_deadline.is_none() {
+                    grace_deadline = Some(std::time::Instant::now() + Duration::from_millis(150));
+                }
+                if best.as_ref().is_none_or(|(_, best_ms)| ms < *best_ms) {
+                    best = Some((url, ms));
+                }
+            }
             Err(e) => errors.push(format!("{url}: {e}")),
         }
     }
-    Err(format!("no resident reachable ({})", errors.join("; ")))
+
+    best.map(|(url, _)| url)
+        .ok_or_else(|| format!("no resident reachable ({})", errors.join("; ")))
 }
 
 pub fn candidates(explicit: Option<&str>) -> Vec<String> {

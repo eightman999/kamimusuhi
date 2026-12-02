@@ -5,6 +5,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::{state::Shared, tasks::TaskStatus};
+use kamimusuhi_core::verification_cascade::{
+    StageCheck, VerificationCascade, VerificationStage, quote_digest,
+};
 use kamimusuhi_runtime::agent_exec::process::{self, ProcessSpec};
 use serde_json::{Value, json};
 
@@ -129,9 +132,68 @@ pub fn call(shared: &Shared, args: &Value, turn: Option<&str>) -> (u16, Value) {
             if let Err(e) = unchanged() {
                 return fail(e);
             }
+            let evidence_digest = quote_digest(&format!("{branch}@{head}"));
+            let worker_family = task.detail["executor"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("worker-agent");
+            let mut cascade = VerificationCascade::new();
+            let _ = cascade.record(StageCheck::new(
+                VerificationStage::AdversarialSameFamily,
+                "candidate-revision-check",
+                worker_family,
+                true,
+                &evidence_digest,
+                "clean candidate worktree matching recorded candidate_head",
+            ));
+            let review_verdict = task.detail["review"]["verdict"].as_str();
+            let review_passed = review_verdict != Some("reject");
+            let reviewer_family = if worker_family.eq_ignore_ascii_case("resident-reviewer") {
+                "independent-reviewer"
+            } else {
+                "resident-reviewer"
+            };
+            let _ = cascade.record(StageCheck::new(
+                VerificationStage::CrossFamily,
+                "task-review",
+                reviewer_family,
+                review_passed,
+                &evidence_digest,
+                review_verdict.unwrap_or("no_blocking_review"),
+            ));
+            if !review_passed {
+                let summary = cascade_summary(&cascade);
+                record(shared, &task.id, &head, &[], &summary, false);
+                return (
+                    200,
+                    json!({"ok":false,"error":"verification cascade blocked: task review rejected candidate",
+                    "result":{"checks":[],"verification_cascade":summary,"applied":false}}),
+                );
+            }
+            let _ = cascade.record(StageCheck::new(
+                VerificationStage::Confirmation,
+                "worktree-base-confirmation",
+                "deterministic",
+                true,
+                &evidence_digest,
+                "base HEAD and worktree clean before test execution",
+            ));
+
             let deadline = Instant::now() + Duration::from_secs(policy.timeout_secs);
             let mut checks = Vec::new();
-            for (phase, commands) in [("test", &policy.tests), ("evaluation", &policy.evaluation)] {
+            for (phase, stage, commands) in [
+                (
+                    "test",
+                    VerificationStage::IndependentVerifier,
+                    &policy.tests,
+                ),
+                (
+                    "evaluation",
+                    VerificationStage::DeterministicKernel,
+                    &policy.evaluation,
+                ),
+            ] {
+                let mut phase_passed = true;
                 for command in commands {
                     let Some((program, argv)) = command.split_first() else {
                         return fail("empty validation command");
@@ -155,26 +217,48 @@ pub fn call(shared: &Shared, args: &Value, turn: Option<&str>) -> (u16, Value) {
                         "exit_code":outcome.as_ref().ok().and_then(|o|o.exit_code),
                         "duration_ms":outcome.as_ref().ok().map(|o|o.duration_ms)}));
                     if !passed {
-                        record(shared, &task.id, &head, &checks, false);
-                        return (
-                            200,
-                            json!({"ok":false,"error":"validation failed; candidate preserved",
-                            "result":{"checks":checks,"applied":false}}),
-                        );
+                        phase_passed = false;
+                        break;
                     }
                 }
+                let _ = cascade.record(StageCheck::new(
+                    stage,
+                    format!("policy-{phase}"),
+                    "deterministic-runner",
+                    phase_passed,
+                    &evidence_digest,
+                    format!("{} command(s)", commands.len()),
+                ));
+                if !phase_passed {
+                    let summary = cascade_summary(&cascade);
+                    record(shared, &task.id, &head, &checks, &summary, false);
+                    return (
+                        200,
+                        json!({"ok":false,"error":"validation failed; candidate preserved",
+                        "result":{"checks":checks,"verification_cascade":summary,"applied":false}}),
+                    );
+                }
+            }
+            let summary = cascade_summary(&cascade);
+            if cascade.failed_stage().is_some() || cascade.verified_fitness() <= 0.0 {
+                record(shared, &task.id, &head, &checks, &summary, false);
+                return (
+                    200,
+                    json!({"ok":false,"error":"verification cascade did not achieve positive verified fitness",
+                    "result":{"checks":checks,"verification_cascade":summary,"applied":false}}),
+                );
             }
             if let Err(e) = unchanged() {
-                record(shared, &task.id, &head, &checks, false);
+                record(shared, &task.id, &head, &checks, &summary, false);
                 return fail(e);
             }
             let (status, result) =
                 crate::task_orchestrator::worktree_action_locked(shared, args, "operator", true);
-            record(shared, &task.id, &head, &checks, status == 200);
+            record(shared, &task.id, &head, &checks, &summary, status == 200);
             if status == 200 {
                 (
                     200,
-                    json!({"ok":true,"result":{"applied":true,"checks":checks,"application":result}}),
+                    json!({"ok":true,"result":{"applied":true,"checks":checks,"verification_cascade":summary,"application":result}}),
                 )
             } else {
                 fail(result["error"].as_str().unwrap_or("application failed"))
@@ -184,9 +268,29 @@ pub fn call(shared: &Shared, args: &Value, turn: Option<&str>) -> (u16, Value) {
     }
 }
 
-fn record(shared: &Shared, id: &str, head: &str, checks: &[Value], applied: bool) {
-    let detail =
-        json!({"self_improvement_validation":{"head":head,"checks":checks,"applied":applied}});
+fn cascade_summary(cascade: &VerificationCascade) -> Value {
+    let fitness = if cascade.failed_stage().is_some() {
+        0.0
+    } else {
+        cascade.verified_fitness()
+    };
+    json!({
+        "verified_fitness": fitness,
+        "highest_verified_stage": cascade.highest_verified_stage().map(VerificationStage::label),
+        "failed_stage": cascade.failed_stage().map(VerificationStage::label),
+        "checks_recorded": cascade.len(),
+    })
+}
+
+fn record(shared: &Shared, id: &str, head: &str, checks: &[Value], cascade: &Value, applied: bool) {
+    let detail = json!({
+        "self_improvement_validation": {
+            "head": head,
+            "checks": checks,
+            "verification_cascade": cascade,
+            "applied": applied,
+        }
+    });
     shared
         .tasks
         .update(&shared.spool, id, None, None, Some(detail.clone()));
@@ -373,6 +477,44 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ws/code.txt")).unwrap(),
             "before\n"
+        );
+    }
+
+    #[test]
+    fn self_improvement_verification_cascade_blocks_rejected_review_and_scores_pass() {
+        let (shared, dir, id) = fixture(vec!["git".into(), "diff".into(), "--check".into()]);
+        shared.tasks.update(
+            &shared.spool,
+            &id,
+            None,
+            None,
+            Some(json!({"review": {"verdict": "reject", "note": "missing tests"}})),
+        );
+        let (_, blocked) = call(&shared, &json!({"action":"apply","id":id}), None);
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(
+            blocked["result"]["verification_cascade"]["verified_fitness"],
+            0.0
+        );
+        assert_eq!(
+            blocked["result"]["verification_cascade"]["failed_stage"],
+            "cross_family"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ws/code.txt")).unwrap(),
+            "before\n"
+        );
+
+        let (shared2, _dir2, id2) = fixture(vec!["git".into(), "diff".into(), "--check".into()]);
+        let (_, applied) = call(&shared2, &json!({"action":"apply","id":id2}), None);
+        assert_eq!(applied["ok"], true);
+        assert_eq!(
+            applied["result"]["verification_cascade"]["verified_fitness"],
+            1.0
+        );
+        assert_eq!(
+            applied["result"]["verification_cascade"]["highest_verified_stage"],
+            "deterministic_kernel"
         );
     }
 }

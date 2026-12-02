@@ -109,31 +109,120 @@ pub fn probe_tier(tier: &TierConfig) -> Result<Value, String> {
     Ok(json!({"models": catalog.len(), "configured_model_listed": has_model}))
 }
 
-/// Probe one peer: the address that last answered first, then the
-/// configured order; remember which one answered.
+/// Grace window after the first healthy response to let a faster route
+/// (e.g. LAN/Tailscale alongside a Cloudflare Tunnel) finish and win.
+const FASTEST_ROUTE_GRACE: Duration = Duration::from_millis(150);
+
+/// Probe one peer across all configured addresses (`url` + `alt_urls`) in
+/// parallel and remember whichever healthy address answered fastest.
+///
+/// Once the first healthy address answers, we wait up to [`FASTEST_ROUTE_GRACE`]
+/// (or until all candidates report) so an unreachable auxiliary route (e.g. LAN
+/// when away from home) never stalls failover to `https://mio.furinlab.com`.
 pub fn probe_peer(s: &Shared, peer: &crate::config::PeerConfig) {
-    let preferred = s.peer_url(peer);
-    let mut order: Vec<&str> = vec![preferred.as_str()];
-    order.extend(peer.urls().filter(|u| *u != preferred));
-    let mut answered = None;
-    let (outcome, ms) = timed(|| {
-        let mut last = Err("no address".to_owned());
-        for url in &order {
-            last = get_json(url, "/health", &[], Duration::from_secs(5));
-            if let Ok(v) = &mut last {
-                answered = Some((*url).to_owned());
-                v["reached_via"] = serde_json::json!(url);
-                break;
-            }
+    let mut urls: Vec<String> = Vec::new();
+    for u in peer.urls() {
+        if !urls.iter().any(|existing| existing == u) {
+            urls.push(u.to_owned());
         }
-        last
-    });
-    if let Some(url) = answered {
-        s.peer_urls
+    }
+    let headers = crate::client::cf_access_headers();
+    if urls.len() <= 1 {
+        let mut answered = None;
+        let (outcome, ms) = timed(|| {
+            let Some(url) = urls.first() else {
+                return Err("no address".to_owned());
+            };
+            let mut res = get_json(url, "/health", &headers, Duration::from_secs(5));
+            if let Ok(v) = &mut res {
+                answered = Some(url.clone());
+                v["reached_via"] = serde_json::json!(url);
+            }
+            res
+        });
+        if let Some(url) = answered {
+            s.peer_urls
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(peer.id.clone(), url);
+        }
+        s.peers
             .write()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(peer.id.clone(), url);
+            .entry(peer.id.clone())
+            .or_default()
+            .record(outcome, ms);
+        return;
     }
+
+    let (tx, rx) = std::sync::mpsc::channel::<(String, Result<Value, String>, u64)>();
+    for url in &urls {
+        let tx = tx.clone();
+        let url = url.clone();
+        let headers = headers.clone();
+        let _ = thread::Builder::new()
+            .name(format!("probe-peer-{}", peer.id))
+            .spawn(move || {
+                let (res, ms) =
+                    timed(|| get_json(&url, "/health", &headers, Duration::from_secs(4)));
+                let _ = tx.send((url, res, ms));
+            });
+    }
+    drop(tx);
+
+    let total = urls.len();
+    let mut best: Option<(String, Value, u64)> = None;
+    let mut candidates = Vec::new();
+    let mut last_err = "no address".to_owned();
+    let mut grace_deadline: Option<Instant> = None;
+
+    for _ in 0..total {
+        let msg = match grace_deadline {
+            Some(deadline) => {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(rem) {
+                    Ok(m) => m,
+                    Err(_) => break,
+                }
+            }
+            None => match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(m) => m,
+                Err(_) => break,
+            },
+        };
+        let (url, res, ms) = msg;
+        match res {
+            Ok(v) => {
+                candidates.push(json!({"url": url, "ok": true, "latency_ms": ms}));
+                if grace_deadline.is_none() {
+                    grace_deadline = Some(Instant::now() + FASTEST_ROUTE_GRACE);
+                }
+                if best.as_ref().is_none_or(|(_, _, best_ms)| ms < *best_ms) {
+                    best = Some((url, v, ms));
+                }
+            }
+            Err(e) => {
+                candidates.push(json!({"url": url, "ok": false, "latency_ms": ms}));
+                last_err = e;
+            }
+        }
+    }
+
+    let (outcome, ms) = match best {
+        Some((url, mut v, best_ms)) => {
+            v["reached_via"] = serde_json::json!(&url);
+            v["candidates"] = serde_json::json!(candidates);
+            s.peer_urls
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(peer.id.clone(), url);
+            (Ok(v), best_ms)
+        }
+        None => (Err(last_err), 0),
+    };
     s.peers
         .write()
         .unwrap_or_else(|p| p.into_inner())
@@ -482,6 +571,70 @@ mod tests {
         let peers = shared.peers.read().expect("peers");
         assert!(peers["mac"].healthy);
         assert_eq!(peers["mac"].detail["reached_via"], json!(alive_url));
+    }
+
+    #[test]
+    fn probe_peer_and_client_discover_pick_fastest_healthy_route() {
+        use std::io::{Read, Write};
+        let slow = std::net::TcpListener::bind("127.0.0.1:0").expect("bind slow");
+        let slow_url = format!("http://{}", slow.local_addr().expect("addr"));
+        let slow_handle = thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = slow.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = s.read(&mut buf);
+                    thread::sleep(Duration::from_millis(90));
+                    let body = r#"{"ok":true,"route":"slow"}"#;
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                }
+            }
+        });
+
+        let fast = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fast");
+        let fast_url = format!("http://{}", fast.local_addr().expect("addr"));
+        let fast_handle = thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = fast.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = s.read(&mut buf);
+                    let body = r#"{"ok":true,"route":"fast"}"#;
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                }
+            }
+        });
+
+        // 1. probe_peer picks the faster alt_url even though slow_url is primary.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config: crate::config::Config = serde_json::from_value(json!({
+            "node": {"id": "mac", "role": "cognition", "listen": "127.0.0.1:0"},
+            "paths": {"root": dir.path()},
+            "peers": [{"id": "pi", "role": "continuity", "url": slow_url,
+                       "alt_urls": [fast_url]}]
+        }))
+        .expect("config");
+        let peer = config.peers[0].clone();
+        let spool = crate::spool::Spool::new(dir.path().join("spool"), "mac").expect("spool");
+        let shared = Shared::new(config, spool, 1, None);
+        probe_peer(&shared, &peer);
+        assert_eq!(shared.peer_url(&peer), fast_url);
+
+        // 2. client::discover picks the faster URL across concurrent candidates.
+        let chosen = crate::client::discover(&[slow_url.clone(), fast_url.clone()])
+            .expect("discover fastest");
+        assert_eq!(chosen, fast_url);
+
+        let _ = slow_handle.join();
+        let _ = fast_handle.join();
     }
 
     use super::*;

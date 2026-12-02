@@ -566,10 +566,34 @@ impl ProviderCapacity {
         let mut ticket = None;
         loop {
             let now = Instant::now();
-            let group = state.groups.entry(name.to_owned()).or_default();
+            let State { groups, ledger } = &mut *state;
+            let group = groups.entry(name.to_owned()).or_default();
             group.limits = limits.clone();
+            let window_exhausted = if limits.windows.is_empty() {
+                false
+            } else {
+                let max_seconds = limits
+                    .windows
+                    .iter()
+                    .map(|window| window.seconds)
+                    .max()
+                    .unwrap_or(0);
+                let at = i64::try_from(crate::util::unix_now()).unwrap_or(i64::MAX);
+                match ensure_ledger(ledger, &self.path)
+                    .ok()
+                    .and_then(|conn| group.window.hydrate(conn, name, max_seconds, at).ok())
+                {
+                    Some(()) => {
+                        let at = group.window.clamp_now(at);
+                        group.window.exhausted(&limits.windows, at)
+                    }
+                    None => false,
+                }
+            };
             let denial = if group.cooling_down(now) {
                 Some(Denied::RateLimited)
+            } else if window_exhausted {
+                Some(Denied::WindowExhausted)
             } else if wait_until.is_some_and(|until| until <= now) {
                 Some(Denied::Busy)
             } else {
@@ -994,5 +1018,48 @@ mod tests {
         assert!(peek.min_headroom_ratio < 1.0);
         reopened.record_usage("p", Some(&limits), 300, 0.0);
         assert!(reopened.peek("p", Some(&limits)).window_exhausted);
+    }
+
+    #[test]
+    fn concurrent_acquire_and_admit_never_exceeds_window_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let capacity = std::sync::Arc::new(ProviderCapacity::new(dir.path().join("race.sqlite")));
+        let limits = std::sync::Arc::new(ProviderCapacityConfig {
+            max_concurrent: Some(8),
+            windows: vec![ProviderRequestWindow {
+                seconds: 60,
+                max_requests: 1,
+                max_tokens: None,
+                max_cost_usd: None,
+            }],
+            prepaid_expires_at: None,
+        });
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let cap = std::sync::Arc::clone(&capacity);
+            let lim = std::sync::Arc::clone(&limits);
+            let bar = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                match cap.acquire("burst", Some(lim.as_ref()), None) {
+                    Ok(lease) => lease.admit().is_ok(),
+                    Err(_) => false,
+                }
+            }));
+        }
+        let admitted: usize = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(
+            admitted, 1,
+            "at most 1 concurrent caller may consume remaining=1 window"
+        );
+        assert!(matches!(
+            capacity.acquire("burst", Some(limits.as_ref()), None),
+            Err(Denied::WindowExhausted)
+        ));
     }
 }

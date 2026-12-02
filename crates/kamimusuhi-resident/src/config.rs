@@ -1079,6 +1079,11 @@ pub struct TierConfig {
     /// required by OpenCode Go for routing & prompt caching).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_header: Option<String>,
+    /// Optional completion-token floor for reasoning models (e.g. OpenCode Go
+    /// `deepseek-v4.1-flash`) so thinking tokens do not exhaust a small caller
+    /// `max_tokens` before emitting content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_completion_tokens: Option<u32>,
 }
 
 impl TierConfig {
