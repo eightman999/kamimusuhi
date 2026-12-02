@@ -280,6 +280,45 @@ pub fn get_json(
     request_json("GET", endpoint, "", headers, timeout, anchors)
 }
 
+/// Send a `GET` request with RFC-3986 percent-encoded query parameters and no
+/// request body (omits `Content-Type: application/json` so query-based HTTP
+/// endpoints such as RustXNG `/search`, `/map`, `/extract`, `/crawl`, and
+/// `/research` accept it cleanly).
+pub fn get_query(
+    endpoint: &Endpoint,
+    query: &[(&str, &str)],
+    headers: &[Header],
+    timeout: Duration,
+    anchors: &TrustAnchors,
+) -> Result<HttpResponse, HttpError> {
+    let target = if query.is_empty() {
+        endpoint.path.clone()
+    } else {
+        let encoded: Vec<String> = query
+            .iter()
+            .map(|(k, v)| format!("{}={}", percent_encode(k), percent_encode(v)))
+            .collect();
+        format!("{}?{}", endpoint.path, encoded.join("&"))
+    };
+    let (mut stream, started) =
+        open_request_target("GET", endpoint, &target, "", headers, timeout, anchors)?;
+    let raw = read_to_close(&mut stream, started, timeout)?;
+    parse_response(&raw)
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 /// One HTTP response with its headers kept. [`HttpResponse`] drops them
 /// because most callers only classify status; a caller that surfaces the
 /// reply to another principal (a tool result) needs the headers too.
@@ -450,7 +489,36 @@ fn open_request(
     timeout: Duration,
     anchors: &TrustAnchors,
 ) -> Result<(Transport, Instant), HttpError> {
+    open_request_target(
+        method,
+        endpoint,
+        &endpoint.path,
+        body,
+        headers,
+        timeout,
+        anchors,
+    )
+}
+
+fn open_request_target(
+    method: &str,
+    endpoint: &Endpoint,
+    request_target: &str,
+    body: &str,
+    headers: &[Header],
+    timeout: Duration,
+    anchors: &TrustAnchors,
+) -> Result<(Transport, Instant), HttpError> {
     endpoint.validate().map_err(HttpError::InvalidRequest)?;
+    if !request_target.starts_with('/')
+        || !request_target
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"#\\".contains(&b))
+    {
+        return Err(HttpError::InvalidRequest(
+            "invalid request target".to_owned(),
+        ));
+    }
     for header in headers {
         if !token_name(&header.name)
             || !safe_header_value(&header.value)
@@ -545,13 +613,20 @@ fn open_request(
         Transport::Plain(socket)
     };
 
-    let mut request = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n",
-        endpoint.path,
-        endpoint.authority(),
-        body.len()
-    );
+    let mut request = if method == "GET" && body.is_empty() && request_target.contains('?') {
+        format!(
+            "{method} {request_target} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
+             Connection: close\r\n",
+            endpoint.authority()
+        )
+    } else {
+        format!(
+            "{method} {request_target} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n",
+            endpoint.authority(),
+            body.len()
+        )
+    };
     for header in headers {
         request.push_str(&format!("{}: {}\r\n", header.name, header.value));
     }

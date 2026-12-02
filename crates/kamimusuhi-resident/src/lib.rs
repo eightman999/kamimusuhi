@@ -36,6 +36,7 @@ pub mod memory_stall;
 pub mod probes;
 mod provider_capacity;
 pub mod remote;
+pub mod research_tool;
 pub mod router;
 pub mod self_improvement;
 pub mod self_inspect;

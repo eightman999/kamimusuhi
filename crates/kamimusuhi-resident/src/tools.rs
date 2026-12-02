@@ -352,6 +352,12 @@ pub fn list_with(shared: &Shared, local_only: bool) -> Value {
         tools.extend(crate::self_inspect::definitions());
         tools.extend(crate::host_exec::definitions());
     }
+    if shared.config.tools.rustxng_url.is_some() {
+        tools.extend(crate::research_tool::rustxng_definitions());
+    }
+    if shared.config.tools.imozuru_dir.is_some() {
+        tools.extend(crate::research_tool::imozuru_definitions());
+    }
     tools.extend(local_mcp(shared));
     let mut seen: std::collections::HashSet<String> = tools
         .iter()
@@ -736,6 +742,8 @@ fn call_inner(shared: &Shared, request: &Value, turn: Option<&str>) -> (u16, Val
             | "self_improve"
             | "self_inspect"
             | "host_exec"
+            | "rustxng"
+            | "imozuru"
     ) {
         let args = match &request["arguments"] {
             Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
@@ -749,6 +757,8 @@ fn call_inner(shared: &Shared, request: &Value, turn: Option<&str>) -> (u16, Val
             "browser" => crate::browser::call(shared, &args, request["local_only"] == true),
             "self_inspect" => crate::self_inspect::call(shared, &args),
             "host_exec" => crate::host_exec::call(shared, &args),
+            "rustxng" => crate::research_tool::call_rustxng(shared, &args),
+            "imozuru" => crate::research_tool::call_imozuru(shared, &args),
             _ => crate::self_improvement::call(shared, &args, turn),
         };
     }

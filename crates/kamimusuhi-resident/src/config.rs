@@ -538,6 +538,19 @@ pub struct ToolsConfig {
     /// Self-inspection access mode (`standard` or `full`).
     #[serde(default)]
     pub access_mode: AccessMode,
+    /// Optional local RustXNG HTTP API base URL (e.g. `http://127.0.0.1:29483`).
+    /// When set, exposes the native `rustxng` tool (`/search`, `/scrape`,
+    /// `/extract`, `/map`, `/crawl`, `/research`, `/healthz`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustxng_url: Option<String>,
+    /// Optional `MaryCache/imozuru` skill directory (`SKILL.md` + `scripts/`).
+    /// When set, exposes the native `imozuru` tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imozuru_dir: Option<PathBuf>,
+    /// Optional directory where `imozuru` topics (`<topic>/sources/`, `map.md`,
+    /// `watch.tsv`) are stored. Defaults to `$HOME/research`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_dir: Option<PathBuf>,
 }
 
 fn default_http_allow_methods() -> Vec<String> {
@@ -553,6 +566,9 @@ impl Default for ToolsConfig {
             git_repositories: Vec::new(),
             services: Vec::new(),
             access_mode: AccessMode::Standard,
+            rustxng_url: None,
+            imozuru_dir: None,
+            research_dir: None,
         }
     }
 }

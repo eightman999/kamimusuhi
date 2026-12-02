@@ -436,6 +436,8 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     "agenthub",
     "agora",
     "browser",
+    "rustxng",
+    "imozuru",
     "git",
     "service_control",
     "host_exec",
@@ -465,7 +467,7 @@ pub fn tool_effect(name: &str) -> EffectClass {
         | "library_search" | "library_rag_search" | "json_get" | "json_find" | TOOL_CATALOG
         | "tool_enable" => EffectClass::ReadOnly,
         TASK_DELEGATE | "task_continue" | "http_request" | "curl" | "agenthub" | "agora"
-        | "browser" => EffectClass::ExternalNetwork,
+        | "browser" | "rustxng" => EffectClass::ExternalNetwork,
         _ => EffectClass::Mutating,
     }
 }
@@ -489,7 +491,9 @@ pub fn tool_spec(name: &str) -> ToolSpec {
         "task_update" | "task_status" | "task_continue" => (&["task_id"], &[]),
         TOOL_CATALOG => (&[], &["tool_name"]),
         "tool_enable" => (&["tool_name"], &[]),
-        "http_request" | "curl" | "agenthub" | "agora" | "browser" => (&[], &["research_material"]),
+        "http_request" | "curl" | "agenthub" | "agora" | "browser" | "rustxng" | "imozuru" => {
+            (&[], &["research_material"])
+        }
         "self_inspect" => (&[], &["runtime_state"]),
         "self_note" => (&["self_observation"], &[]),
         "improve" => (&["operative_evidence"], &[]),
