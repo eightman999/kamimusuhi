@@ -757,6 +757,26 @@ fn task_row(ui: &mut egui::Ui, t: &Value, selected: Option<&str>) -> bool {
                 if is_finished(t) {
                     let (rlabel, rcolor) = review_label(&d["review"]);
                     chip(ui, &rlabel, rcolor);
+                    let cascade = &d["self_improvement_validation"]["verification_cascade"];
+                    if cascade.is_object() {
+                        let fitness = cascade["verified_fitness"].as_f64().unwrap_or(0.0);
+                        if let Some(failed) = cascade["failed_stage"].as_str() {
+                            chip(ui, &format!("Cascade 0.00 · 失敗:{failed}"), pal::red());
+                        } else {
+                            let stage = cascade["highest_verified_stage"]
+                                .as_str()
+                                .unwrap_or("verified");
+                            chip(
+                                ui,
+                                &format!("Cascade {fitness:.2} · {stage}"),
+                                if fitness > 0.0 {
+                                    pal::green()
+                                } else {
+                                    pal::amber()
+                                },
+                            );
+                        }
+                    }
                     match t["result"]["feedback"].as_str() {
                         Some("accept") => chip(ui, "✔ 採用", pal::green()),
                         Some("reject") => chip(ui, "✖ 不採用", pal::red()),

@@ -37,6 +37,30 @@ enum Mode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolPolicyFilter {
+    All,
+    Used,
+    Direct,
+    Judge,
+    Approval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolPolicyKind {
+    Direct,
+    Identity,
+    Judge,
+    Approval,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ToolUsageStat {
+    calls: usize,
+    failures: usize,
+    total_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
     Tasks,
@@ -171,6 +195,12 @@ struct RemoteApp {
     tool_filter: String,
     /// Selected tool group: `"all"`, `"builtin"`, or an MCP server id.
     tool_server: String,
+    /// Policy/usage filter in the Tools catalog.
+    tool_policy_filter: ToolPolicyFilter,
+    /// Currently inspected tool name in the Tools detail drawer.
+    selected_tool: Option<String>,
+    /// Whether the Libraries & MCP server cards above the tool list are expanded.
+    tools_show_infra: bool,
     tasks: Vec<Value>,
     task_filter: String,
     task_kind_filter: String,
@@ -249,6 +279,9 @@ impl RemoteApp {
             tools: None,
             tool_filter: String::new(),
             tool_server: "all".to_owned(),
+            tool_policy_filter: ToolPolicyFilter::All,
+            selected_tool: None,
+            tools_show_infra: false,
             tasks: Vec::new(),
             task_filter: String::new(),
             task_kind_filter: "all".to_owned(),
@@ -690,7 +723,10 @@ impl RemoteApp {
                     (Some(_), Some(t)) if self.mode == Mode::Dialogue => {
                         (format!("考え中 {}s", t.elapsed().as_secs()), pal::amber())
                     }
-                    (Some(_), _) => ("オンライン".to_owned(), pal::green()),
+                    (Some(url), _) => {
+                        let (transport, _) = transport_badge(url);
+                        (format!("オンライン · {transport}"), pal::green())
+                    }
                 };
                 status_pill(ui, &label, color).on_hover_text(match &self.url {
                     Some(url) => format!("接続中: {url}\nノード: {}", self.node_label()),
@@ -2523,22 +2559,52 @@ impl RemoteApp {
                                         .join(", ")
                                 })
                                 .unwrap_or_default();
+                            let reached = d["reached_via"]
+                                .as_str()
+                                .map(|u| {
+                                    let (tr, _) = transport_badge(u);
+                                    format!(" · {tr}")
+                                })
+                                .unwrap_or_default();
                             node_row(
                                 ui,
                                 id,
                                 ok,
                                 &if ok {
                                     format!(
-                                        "{} · {}ms · local LLM {} · {}",
+                                        "{} · {}ms{reached} · local LLM {}{}",
                                         d["role"].as_str().unwrap_or(""),
                                         p["latency_ms"],
                                         d["local_llm"],
-                                        gpu
+                                        if gpu.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" · {gpu}")
+                                        }
                                     )
                                 } else {
                                     format!("DOWN: {}", p["error"].as_str().unwrap_or(""))
                                 },
                             );
+                            if let Some(cands) = d["candidates"].as_array().filter(|c| !c.is_empty()) {
+                                let parts: Vec<String> = cands
+                                    .iter()
+                                    .map(|c| {
+                                        let u = c["url"].as_str().unwrap_or("?");
+                                        let (tr, _) = transport_badge(u);
+                                        if c["ok"].as_bool().unwrap_or(false) {
+                                            format!("{tr} {}ms", c["latency_ms"])
+                                        } else {
+                                            format!("{tr} ×")
+                                        }
+                                    })
+                                    .collect();
+                                ui.label(
+                                    RichText::new(format!("   経路候補: {}", parts.join(" · ")))
+                                        .small()
+                                        .color(pal::muted()),
+                                );
+                            }
                         }
                     });
                     ui.add_space(8.0);
@@ -2584,6 +2650,37 @@ impl RemoteApp {
                                     t["error"].as_str().unwrap_or("").to_owned()
                                 },
                             );
+                        }
+                        if let Some(cap) = r["provider_capacity"]
+                            .as_object()
+                            .filter(|m| !m.is_empty())
+                        {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("プロバイダ容量 (L3)")
+                                    .small()
+                                    .strong()
+                                    .color(pal::text()),
+                            );
+                            for (gname, g) in cap {
+                                let in_flight = g["in_flight"].as_u64().unwrap_or(0);
+                                let waiting = g["waiting"].as_u64().unwrap_or(0);
+                                let headroom = g["headroom_ratio"]
+                                    .as_f64()
+                                    .map(|v| format!("{:.0}%", (v * 100.0).clamp(0.0, 100.0)))
+                                    .unwrap_or_else(|| "—".to_owned());
+                                let exhausted = g["window_exhausted"].as_bool().unwrap_or(false);
+                                let cd = g["cooldown_remaining_ms"].as_u64().unwrap_or(0);
+                                let healthy = !exhausted && cd == 0;
+                                let mut desc = format!("実行 {in_flight} · 待機 {waiting} · 余力 {headroom}");
+                                if cd > 0 {
+                                    desc.push_str(&format!(" · 冷却 {}s", cd / 1000));
+                                }
+                                if exhausted {
+                                    desc.push_str(" · 枠上限");
+                                }
+                                node_row(ui, gname, healthy, &desc);
+                            }
                         }
                         if let Some(last) = r.get("last_route").filter(|v| !v.is_null()) {
                             let lane = last["lane"]
@@ -2651,17 +2748,24 @@ impl RemoteApp {
                     // Right column
                     card(ui, "Cognition & K-CORE", |ui| {
                         let cog_st = cog["state"].as_str().unwrap_or("disabled");
+                        let cog_reason = cog["reason"].as_str().unwrap_or("-");
                         node_row(
                             ui,
                             "Cognition",
                             cog_st != "failed",
                             &format!(
-                                "{cog_st} · subject {} · {} · {}",
+                                "{cog_st} · subject {} · {cog_reason} · {}",
                                 cog["subject"].as_str().unwrap_or("-"),
-                                cog["reason"].as_str().unwrap_or("-"),
                                 cog["last_run"].as_str().map(fmt_ts).unwrap_or_else(|| "-".to_owned())
                             ),
                         );
+                        if cog_reason == "COGITATION_IDENTITY_ACCEPT_REQUIRED" {
+                            ui.label(
+                                RichText::new("⚠ 設定・モデル変更の未承認状態です。identity-accept を実行してください。")
+                                    .small()
+                                    .color(pal::amber()),
+                            );
+                        }
                         let kc = &s["kcore"];
                         let kc_st = kc["state"].as_str().unwrap_or("disabled");
                         node_row(
@@ -2678,6 +2782,37 @@ impl RemoteApp {
                             ),
                         );
                     });
+                    ui.add_space(8.0);
+                    if let Some(tp) = s.get("task_plane").filter(|v| v.is_object()) {
+                        card(ui, "Task Plane (L2 Swarm)", |ui| {
+                            if let Some(err) = tp["config_error"].as_str() {
+                                ui.label(
+                                    RichText::new(format!("⚠ 設定エラー: {err}"))
+                                        .small()
+                                        .color(pal::red()),
+                                );
+                            }
+                            let execs = tp["executors"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                            if execs.is_empty() {
+                                ui.label(RichText::new("Executor なし").small().color(pal::muted()));
+                            }
+                            for ex in execs {
+                                let name = ex["name"].as_str().unwrap_or("?");
+                                let adapter = ex["adapter"].as_str().unwrap_or("-");
+                                let cat_err = ex["catalog_error"].as_str();
+                                let ok = cat_err.is_none() && ex["healthy"].as_bool() != Some(false);
+                                let info = match cat_err {
+                                    Some(e) => format!("{adapter} · error: {e}"),
+                                    None => format!(
+                                        "{adapter} · {}",
+                                        ex["default_model"].as_str().unwrap_or("auto")
+                                    ),
+                                };
+                                node_row(ui, name, ok, &info);
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
                     ui.add_space(8.0);
                     if let Some(io) = s.get("interoception").filter(|v| v.is_object()) {
                         card(ui, "恒常性 (Interoception)", |ui| {
@@ -2875,219 +3010,631 @@ impl RemoteApp {
             .as_ref()
             .and_then(|t| t["tools"].as_array())
             .map_or(0, Vec::len);
+        let usage_map = collect_session_tool_usage(&self.entries);
+        let used_unique = usage_map.len();
+        let mut copied_toast: Option<String> = None;
+
         ui.horizontal(|ui| {
             ui.heading(RichText::new("ツール").color(pal::text()));
             if total > 0 {
-                ui.label(
-                    RichText::new(format!("{total} 件"))
-                        .small()
-                        .color(pal::muted()),
+                chip(ui, &format!("{total} 件"), pal::blue());
+            }
+            if used_unique > 0 {
+                chip(
+                    ui,
+                    &format!("この会話で使用 {used_unique} 種"),
+                    pal::violet(),
                 );
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let infra_label = if self.tools_show_infra {
+                    "▾ ライブラリ・MCP詳細を隠す"
+                } else {
+                    "▸ ライブラリ・MCP詳細"
+                };
+                if ui.small_button(infra_label).clicked() {
+                    self.tools_show_infra = !self.tools_show_infra;
+                }
+            });
         });
-        ui.label(
-            RichText::new("個体が使える参照ライブラリと MCP サーバー。サーバー別に絞り込めます。")
-                .small()
-                .color(pal::muted()),
-        );
         ui.separator();
+
         let Some(tools) = self.tools.clone() else {
             ui.spinner();
             return;
         };
         let focus_search = std::mem::take(&mut self.focus_search);
-
         let all_tools = tools["tools"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        // Counts per server, so the filter chips carry their own scale.
+
+        // Count per server and per policy kind in a single pass.
         let mut server_counts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut builtin_count = 0usize;
+        let mut direct_count = 0usize;
+        let mut judge_count = 0usize;
+        let mut approval_count = 0usize;
         for t in all_tools {
-            let name = t["function"]["name"].as_str().unwrap_or("");
+            let f = &t["function"];
+            let name = f["name"].as_str().unwrap_or("");
+            let desc = f["description"].as_str().unwrap_or("");
             match tool_server_of(name) {
                 Some(server) => *server_counts.entry(server.to_owned()).or_insert(0) += 1,
                 None => builtin_count += 1,
             }
+            match tool_policy_kind(name, desc) {
+                ToolPolicyKind::Direct | ToolPolicyKind::Identity => direct_count += 1,
+                ToolPolicyKind::Judge => judge_count += 1,
+                ToolPolicyKind::Approval => approval_count += 1,
+            }
         }
 
-        egui::ScrollArea::vertical()
-            .id_salt("tools")
-            .show(ui, |ui| {
-                card(ui, "ライブラリ", |ui| {
-                    for l in tools["libraries"].as_array().into_iter().flatten() {
+        // Optional collapsible Infrastructure summary (Libraries & MCP servers).
+        if self.tools_show_infra {
+            responsive_two_col(
+                ui,
+                |ui| {
+                    card(ui, "参照ライブラリ", |ui| {
+                        let libs = tools["libraries"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        if libs.is_empty() {
+                            ui.label(RichText::new("ライブラリなし").small().color(pal::muted()));
+                        }
+                        for l in libs {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(l["name"].as_str().unwrap_or("?"))
+                                        .strong()
+                                        .color(pal::text()),
+                                );
+                                chip(
+                                    ui,
+                                    &format!("@{}", l["node"].as_str().unwrap_or("?")),
+                                    pal::muted(),
+                                );
+                            });
+                            let desc = l["description"].as_str().unwrap_or("");
+                            if !desc.is_empty() {
+                                ui.label(RichText::new(desc).small().color(pal::muted()));
+                            }
+                        }
+                    });
+                },
+                |ui| {
+                    card(ui, "MCP サーバー", |ui| {
+                        for m in tools["mcp_servers"].as_array().into_iter().flatten() {
+                            let ok = m["state"] == "running";
+                            let srv_name = m["name"].as_str().unwrap_or("?");
+                            node_row(
+                                ui,
+                                &format!("{srv_name} @{}", m["node"].as_str().unwrap_or("?")),
+                                ok,
+                                &format!(
+                                    "{} tools · {}",
+                                    m["tools"],
+                                    m["description"].as_str().unwrap_or("")
+                                ),
+                            );
+                        }
+                    });
+                },
+            );
+            ui.add_space(8.0);
+        }
+
+        // Sticky top filter toolbar: Search + Policy chips + Server chips.
+        ui.horizontal_wrapped(|ui| {
+            let search_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.tool_filter)
+                    .hint_text("🔍 名前・説明・引数で検索… (⌘K / /)")
+                    .desired_width(280.0),
+            );
+            if focus_search {
+                search_resp.request_focus();
+            }
+            if !self.tool_filter.is_empty() && ui.small_button("✕").clicked() {
+                self.tool_filter.clear();
+            }
+            ui.separator();
+            for (kind, label, count, color) in [
+                (
+                    ToolPolicyFilter::All,
+                    "すべて",
+                    all_tools.len(),
+                    pal::blue(),
+                ),
+                (
+                    ToolPolicyFilter::Used,
+                    "使用済み",
+                    used_unique,
+                    pal::violet(),
+                ),
+                (
+                    ToolPolicyFilter::Direct,
+                    "直接実行",
+                    direct_count,
+                    pal::green(),
+                ),
+                (ToolPolicyFilter::Judge, "要判定", judge_count, pal::blue()),
+                (
+                    ToolPolicyFilter::Approval,
+                    "要承認",
+                    approval_count,
+                    pal::amber(),
+                ),
+            ] {
+                if kind == ToolPolicyFilter::Used && count == 0 {
+                    continue;
+                }
+                if filter_chip(ui, label, count, self.tool_policy_filter == kind, color) {
+                    self.tool_policy_filter = kind;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if filter_chip(
+                ui,
+                "全サーバー",
+                all_tools.len(),
+                self.tool_server == "all",
+                pal::blue(),
+            ) {
+                self.tool_server = "all".to_owned();
+            }
+            if builtin_count > 0
+                && filter_chip(
+                    ui,
+                    "組み込み",
+                    builtin_count,
+                    self.tool_server == "builtin",
+                    pal::sand(),
+                )
+            {
+                self.tool_server = "builtin".to_owned();
+            }
+            for (server, count) in &server_counts {
+                let running = tools["mcp_servers"]
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|m| m["name"].as_str() == Some(server.as_str()))
+                    })
+                    .is_none_or(|m| m["state"] == "running");
+                let chip_color = if running { pal::violet() } else { pal::red() };
+                if filter_chip(ui, server, *count, self.tool_server == *server, chip_color) {
+                    self.tool_server = server.clone();
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        let needle = self.tool_filter.trim().to_lowercase();
+        let selected_srv = if self.tool_server == "builtin" {
+            ""
+        } else if self.tool_server == "all" {
+            "*"
+        } else {
+            self.tool_server.as_str()
+        };
+
+        let mut groups: std::collections::BTreeMap<String, Vec<&Value>> =
+            std::collections::BTreeMap::new();
+        for t in all_tools {
+            let f = &t["function"];
+            let name = f["name"].as_str().unwrap_or("");
+            let desc = f["description"].as_str().unwrap_or("");
+            let policy = tool_policy_kind(name, desc);
+            let policy_ok = match self.tool_policy_filter {
+                ToolPolicyFilter::All => true,
+                ToolPolicyFilter::Used => usage_map.contains_key(name),
+                ToolPolicyFilter::Direct => {
+                    matches!(policy, ToolPolicyKind::Direct | ToolPolicyKind::Identity)
+                }
+                ToolPolicyFilter::Judge => policy == ToolPolicyKind::Judge,
+                ToolPolicyFilter::Approval => policy == ToolPolicyKind::Approval,
+            };
+            if !policy_ok {
+                continue;
+            }
+            let key = tool_server_of(name).unwrap_or("").to_owned();
+            if selected_srv != "*" && key != selected_srv {
+                continue;
+            }
+            if !needle.is_empty() {
+                let name_hit = name.to_lowercase().contains(&needle);
+                let desc_hit = desc.to_lowercase().contains(&needle);
+                let param_hit = f["parameters"]["properties"]
+                    .as_object()
+                    .is_some_and(|props| props.keys().any(|k| k.to_lowercase().contains(&needle)));
+                if !name_hit && !desc_hit && !param_hit {
+                    continue;
+                }
+            }
+            groups.entry(key).or_default().push(t);
+        }
+
+        let filtered_count: usize = groups.values().map(Vec::len).sum();
+        let selected_value = self.selected_tool.as_deref().and_then(|sel| {
+            all_tools
+                .iter()
+                .find(|t| t["function"]["name"].as_str() == Some(sel))
+        });
+
+        let render_list =
+            |ui: &mut egui::Ui,
+             selected_tool: &mut Option<String>,
+             groups: &std::collections::BTreeMap<String, Vec<&Value>>| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{filtered_count} / {total} 件を表示"))
+                            .small()
+                            .color(pal::muted()),
+                    );
+                    if selected_tool.is_some() {
                         ui.label(
-                            RichText::new(format!(
-                                "{}  @{}",
-                                l["name"].as_str().unwrap_or("?"),
-                                l["node"].as_str().unwrap_or("?")
-                            ))
-                            .strong()
-                            .color(pal::text()),
-                        );
-                        ui.label(
-                            RichText::new(l["description"].as_str().unwrap_or(""))
+                            RichText::new("· クリックで詳細を表示 / Esc で閉じる")
                                 .small()
                                 .color(pal::muted()),
                         );
                     }
                 });
-                ui.add_space(8.0);
-                card(ui, "MCP サーバー", |ui| {
-                    for m in tools["mcp_servers"].as_array().into_iter().flatten() {
-                        let ok = m["state"] == "running";
-                        node_row(
-                            ui,
-                            &format!(
-                                "{} @{}",
-                                m["name"].as_str().unwrap_or("?"),
-                                m["node"].as_str().unwrap_or("?")
-                            ),
-                            ok,
-                            &format!(
-                                "{} tools · {}",
-                                m["tools"],
-                                m["description"].as_str().unwrap_or("")
-                            ),
-                        );
-                    }
-                });
-                ui.add_space(12.0);
-
-                // Server chips first: one click narrows 340+ tools to a
-                // handful without scrolling.
-                ui.horizontal_wrapped(|ui| {
-                    if filter_chip(
-                        ui,
-                        "すべて",
-                        all_tools.len(),
-                        self.tool_server == "all",
-                        pal::blue(),
-                    ) {
-                        self.tool_server = "all".to_owned();
-                    }
-                    if builtin_count > 0
-                        && filter_chip(
-                            ui,
-                            "組み込み",
-                            builtin_count,
-                            self.tool_server == "builtin",
-                            pal::sand(),
-                        )
-                    {
-                        self.tool_server = "builtin".to_owned();
-                    }
-                    for (server, count) in &server_counts {
-                        if filter_chip(
-                            ui,
-                            server,
-                            *count,
-                            self.tool_server == *server,
-                            pal::violet(),
-                        ) {
-                            self.tool_server = server.clone();
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let search_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.tool_filter)
-                            .hint_text("🔍 名前・説明で絞り込む… (⌘K / /)")
-                            .desired_width(300.0),
-                    );
-                    if focus_search {
-                        search_resp.request_focus();
-                    }
-                    if !self.tool_filter.is_empty() && ui.small_button("✕").clicked() {
-                        self.tool_filter.clear();
-                    }
-                    ui.label(
-                        RichText::new(format!("全 {total} 件"))
-                            .small()
-                            .color(pal::muted()),
-                    );
-                });
                 ui.add_space(4.0);
-
-                let needle = self.tool_filter.trim().to_lowercase();
-                let selected = if self.tool_server == "builtin" {
-                    ""
-                } else if self.tool_server == "all" {
-                    "*"
-                } else {
-                    self.tool_server.as_str()
-                };
-                let mut groups: std::collections::BTreeMap<String, Vec<&Value>> =
-                    std::collections::BTreeMap::new();
-                for t in all_tools {
-                    let f = &t["function"];
-                    let name = f["name"].as_str().unwrap_or("");
-                    if !needle.is_empty() {
-                        let desc = f["description"].as_str().unwrap_or("").to_lowercase();
-                        if !name.to_lowercase().contains(&needle) && !desc.contains(&needle) {
-                            continue;
-                        }
-                    }
-                    let key = tool_server_of(name).unwrap_or("").to_owned();
-                    if selected != "*" && key != selected {
-                        continue;
-                    }
-                    groups.entry(key).or_default().push(t);
-                }
                 if groups.is_empty() {
-                    ui.add_space(12.0);
+                    ui.add_space(16.0);
                     ui.label(
-                        RichText::new("条件に一致するツールはありません。").color(pal::muted()),
+                        RichText::new(
+                            "条件に一致するツールはありません。フィルターを見直してください。",
+                        )
+                        .color(pal::muted()),
                     );
                     return;
                 }
-                let filtered_count: usize = groups.values().map(Vec::len).sum();
-                ui.label(
-                    RichText::new(format!("{filtered_count} 件を表示"))
-                        .small()
-                        .color(pal::muted()),
-                );
-                for (server, list) in groups {
-                    let (label, color) = if server.is_empty() {
-                        ("組み込み".to_owned(), pal::sand())
-                    } else {
-                        (server.clone(), pal::violet())
-                    };
-                    let open = selected != "*" || server.is_empty();
-                    egui::CollapsingHeader::new(
-                        RichText::new(format!("{label}   ·   {} 件", list.len()))
-                            .small()
-                            .strong()
-                            .color(color),
-                    )
-                    .id_salt(("tool-group", server.clone()))
-                    .default_open(open)
+                egui::ScrollArea::vertical()
+                    .id_salt("tools-list")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for t in list {
-                            let f = &t["function"];
-                            let name = f["name"].as_str().unwrap_or("");
-                            let desc = f["description"].as_str().unwrap_or("");
-                            let gated = desc.contains("要承認");
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(name).monospace().color(if gated {
-                                    pal::amber()
-                                } else {
-                                    pal::violet()
-                                }));
-                                if gated {
-                                    chip(ui, "要承認", pal::amber());
+                        for (server, list) in groups {
+                            let (label, color) = if server.is_empty() {
+                                ("組み込み".to_owned(), pal::sand())
+                            } else {
+                                (server.clone(), pal::violet())
+                            };
+                            let open = selected_srv != "*"
+                                || !needle.is_empty()
+                                || self.tool_policy_filter != ToolPolicyFilter::All
+                                || server.is_empty()
+                                || list.len() <= 20;
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("{label}   ·   {} 件", list.len()))
+                                    .small()
+                                    .strong()
+                                    .color(color),
+                            )
+                            .id_salt(("tool-group", server.clone()))
+                            .default_open(open)
+                            .show(ui, |ui| {
+                                for t in list {
+                                    let f = &t["function"];
+                                    let name = f["name"].as_str().unwrap_or("");
+                                    let short = tool_short_name(name);
+                                    let desc = f["description"].as_str().unwrap_or("");
+                                    let summary = clean_tool_description(desc);
+                                    let policy = tool_policy_kind(name, desc);
+                                    let is_sel = selected_tool.as_deref() == Some(name);
+                                    let stat = usage_map.get(name);
+                                    let fill = if is_sel {
+                                        pal::panel_raised()
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    let stroke = if is_sel {
+                                        Stroke::new(1.2, pal::blue())
+                                    } else {
+                                        Stroke::new(0.5, pal::border().gamma_multiply(0.5))
+                                    };
+                                    let resp = egui::Frame::new()
+                                        .fill(fill)
+                                        .stroke(stroke)
+                                        .corner_radius(egui::CornerRadius::same(7))
+                                        .inner_margin(egui::Margin::symmetric(8, 5))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    RichText::new(short)
+                                                        .monospace()
+                                                        .strong()
+                                                        .color(if is_sel {
+                                                            pal::blue()
+                                                        } else {
+                                                            pal::text()
+                                                        }),
+                                                );
+                                                match policy {
+                                                    ToolPolicyKind::Identity => {
+                                                        chip(ui, "本人限定", pal::violet());
+                                                    }
+                                                    ToolPolicyKind::Judge => {
+                                                        chip(ui, "要判定", pal::blue());
+                                                    }
+                                                    ToolPolicyKind::Approval => {
+                                                        chip(ui, "要承認", pal::amber());
+                                                    }
+                                                    ToolPolicyKind::Direct => {}
+                                                }
+                                                if let Some(st) = stat {
+                                                    let col = if st.failures > 0 {
+                                                        pal::red()
+                                                    } else {
+                                                        pal::green()
+                                                    };
+                                                    chip(ui, &format!("使用 ×{}", st.calls), col);
+                                                }
+                                            });
+                                            if !summary.is_empty() {
+                                                let preview: String =
+                                                    summary.chars().take(110).collect();
+                                                ui.label(
+                                                    RichText::new(preview)
+                                                        .small()
+                                                        .color(pal::muted()),
+                                                );
+                                            }
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click());
+                                    if resp.clicked() {
+                                        *selected_tool = Some(name.to_owned());
+                                    }
+                                    ui.add_space(3.0);
                                 }
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+            };
+
+        let render_inspector = |ui: &mut egui::Ui,
+                                selected: Option<&Value>,
+                                selected_tool: &mut Option<String>,
+                                copied_toast: &mut Option<String>| {
+            egui::ScrollArea::vertical()
+                .id_salt("tools-inspector")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if let Some(t) = selected {
+                        let f = &t["function"];
+                        let name = f["name"].as_str().unwrap_or("");
+                        let desc = f["description"].as_str().unwrap_or("");
+                        let server = tool_server_of(name).unwrap_or("組み込み");
+                        let policy = tool_policy_kind(name, desc);
+                        card(ui, "ツール詳細", |ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(
-                                    RichText::new(desc.chars().take(160).collect::<String>())
+                                    RichText::new(tool_short_name(name))
+                                        .size(15.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(pal::text()),
+                                );
+                                chip(ui, server, pal::violet());
+                                let (plabel, pcol) = match policy {
+                                    ToolPolicyKind::Direct => ("直接実行", pal::green()),
+                                    ToolPolicyKind::Identity => ("本人限定", pal::violet()),
+                                    ToolPolicyKind::Judge => ("要判定", pal::blue()),
+                                    ToolPolicyKind::Approval => ("要承認", pal::amber()),
+                                };
+                                chip(ui, plabel, pcol);
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(name).small().monospace().color(pal::muted()),
+                                );
+                                if ui.small_button("📋 名前コピー").clicked() {
+                                    ui.ctx().copy_text(name.to_owned());
+                                    *copied_toast = Some(format!("`{name}` をコピーしました"));
+                                }
+                                if ui.small_button("📋 スキーマJSON").clicked() {
+                                    let pretty = serde_json::to_string_pretty(&f["parameters"])
+                                        .unwrap_or_else(|_| "{}".to_owned());
+                                    ui.ctx().copy_text(pretty);
+                                    *copied_toast = Some("パラメータスキーマをコピーしました".to_owned());
+                                }
+                            });
+                            if let Some(st) = usage_map.get(name) {
+                                ui.add_space(6.0);
+                                let ok_count = st.calls.saturating_sub(st.failures);
+                                let avg_ms = if st.calls > 0 {
+                                    st.total_ms / st.calls as u64
+                                } else {
+                                    0
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "この会話での実績: {} 回呼出（成功 {} / 失敗 {} · 平均 {}ms）",
+                                        st.calls, ok_count, st.failures, avg_ms
+                                    ))
+                                    .small()
+                                    .color(if st.failures > 0 {
+                                        pal::amber()
+                                    } else {
+                                        pal::green()
+                                    }),
+                                );
+                            }
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(clean_tool_description(desc))
+                                        .small()
+                                        .color(pal::text()),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                            ui.add_space(10.0);
+                            let props = f["parameters"]["properties"].as_object();
+                            let required: HashSet<&str> = f["parameters"]["required"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .collect();
+                            ui.label(
+                                RichText::new(format!(
+                                    "パラメータ ({} 個)",
+                                    props.map_or(0, serde_json::Map::len)
+                                ))
+                                .small()
+                                .strong()
+                                .color(pal::text()),
+                            );
+                            ui.add_space(4.0);
+                            if let Some(props) = props.filter(|p| !p.is_empty()) {
+                                for (pname, spec) in props {
+                                    let req = required.contains(pname.as_str());
+                                    let ptype = spec["type"].as_str().unwrap_or("any");
+                                    let enum_vals = spec["enum"].as_array().map(|arr| {
+                                        arr.iter()
+                                            .filter_map(Value::as_str)
+                                            .collect::<Vec<_>>()
+                                            .join(" | ")
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(pname)
+                                                .small()
+                                                .monospace()
+                                                .strong()
+                                                .color(pal::text()),
+                                        );
+                                        if req {
+                                            chip(ui, "必須", pal::amber());
+                                        }
+                                        chip(ui, ptype, pal::muted());
+                                    });
+                                    if let Some(ev) = enum_vals {
+                                        ui.label(
+                                            RichText::new(format!("   選択肢: {ev}"))
+                                                .small()
+                                                .monospace()
+                                                .color(pal::blue()),
+                                        );
+                                    }
+                                    if let Some(pdesc) = spec["description"].as_str() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("   {pdesc}"))
+                                                    .small()
+                                                    .color(pal::muted()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    ui.add_space(3.0);
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("引数なし")
                                         .small()
                                         .color(pal::muted()),
                                 );
-                            });
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
+                            }
+                        });
+                    } else {
+                        card(ui, "この会話で使用されたツール", |ui| {
+                            if usage_map.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "この会話ではまだツールが呼ばれていません。\n左の一覧から任意のツールをクリックすると、説明・引数スキーマ・ポリシーを確認できます。",
+                                    )
+                                    .small()
+                                    .color(pal::muted()),
+                                );
+                            } else {
+                                let mut ranked: Vec<(&String, &ToolUsageStat)> =
+                                    usage_map.iter().collect();
+                                ranked.sort_by(|a, b| {
+                                    b.1.calls.cmp(&a.1.calls).then_with(|| a.0.cmp(b.0))
+                                });
+                                for (tname, st) in ranked.into_iter().take(12) {
+                                    let avg_ms = if st.calls > 0 {
+                                        st.total_ms / st.calls as u64
+                                    } else {
+                                        0
+                                    };
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                RichText::new(tool_short_name(tname))
+                                                    .monospace()
+                                                    .color(pal::text()),
+                                            )
+                                            .clicked()
+                                        {
+                                            *selected_tool = Some(tname.clone());
+                                        }
+                                        chip(
+                                            ui,
+                                            &format!("×{}", st.calls),
+                                            if st.failures > 0 {
+                                                pal::red()
+                                            } else {
+                                                pal::green()
+                                            },
+                                        );
+                                        if avg_ms > 0 {
+                                            ui.label(
+                                                RichText::new(format!("{avg_ms}ms"))
+                                                    .small()
+                                                    .color(pal::muted()),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                });
+        };
+
+        let mut next_selected = self.selected_tool.clone();
+        if ui.available_width() >= 840.0 {
+            let total_w = ui.available_width();
+            let left_w = (total_w * 0.56).max(360.0);
+            let right_w = (total_w - left_w - 12.0).max(280.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| render_list(ui, &mut next_selected, &groups),
+                );
+                ui.add_space(10.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        render_inspector(ui, selected_value, &mut next_selected, &mut copied_toast)
+                    },
+                );
             });
+        } else {
+            render_list(ui, &mut next_selected, &groups);
+            if selected_value.is_some() {
+                ui.add_space(8.0);
+                render_inspector(ui, selected_value, &mut next_selected, &mut copied_toast);
+            }
+        }
+        self.selected_tool = next_selected;
+        if let Some(msg) = copied_toast {
+            self.toast = Some(Toast::info(msg));
+        }
     }
 }
 
@@ -3161,7 +3708,14 @@ impl App for RemoteApp {
                             self.task_status_filter = TaskStatusFilter::All;
                         }
                         View::Memory => self.memory_filter.clear(),
-                        View::Tools => self.tool_filter.clear(),
+                        View::Tools => {
+                            if self.selected_tool.is_some() {
+                                self.selected_tool = None;
+                            } else {
+                                self.tool_filter.clear();
+                                self.tool_policy_filter = ToolPolicyFilter::All;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -3393,6 +3947,113 @@ fn tool_server_of(name: &str) -> Option<&str> {
         .and_then(|rest| rest.split_once("__"))
         .map(|(server, _)| server)
         .filter(|server| !server.is_empty())
+}
+
+/// Strip the `mcp__<server>__` prefix when displaying a tool inside its group.
+fn tool_short_name(name: &str) -> &str {
+    name.strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .map(|(_, short)| short)
+        .filter(|short| !short.is_empty())
+        .unwrap_or(name)
+}
+
+/// Classify a tool's execution gate from its name and description.
+fn tool_policy_kind(name: &str, desc: &str) -> ToolPolicyKind {
+    if desc.contains("要承認") {
+        ToolPolicyKind::Approval
+    } else if desc.contains("要判定") {
+        ToolPolicyKind::Judge
+    } else if matches!(
+        name,
+        "self_inspect" | "host_exec" | "self_note" | "improve" | "self_improve" | "memory_used"
+    ) {
+        ToolPolicyKind::Identity
+    } else {
+        ToolPolicyKind::Direct
+    }
+}
+
+/// Strip noisy `[MCP ...]` / `[要判定: ...]` / `[Operator note]` boilerplate so
+/// list previews show the actual purpose of the tool.
+fn clean_tool_description(desc: &str) -> String {
+    let mut s = desc.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix("[MCP ")
+            && let Some((_, after)) = rest.split_once(']')
+        {
+            s = after.trim_start();
+            continue;
+        }
+        if (s.starts_with("[要判定") || s.starts_with("[要承認"))
+            && let Some((_, after)) = s.split_once(']')
+        {
+            s = after.trim_start();
+            continue;
+        }
+        break;
+    }
+    if let Some((head, _)) = s.split_once("\n[Operator note]") {
+        s = head.trim();
+    } else if let Some((head, _)) = s.split_once("[Operator note]") {
+        s = head.trim();
+    }
+    s.to_owned()
+}
+
+/// Classify a resident URL into a short transport badge (`CF` / `LAN` / `Tailnet` / `Local`).
+fn transport_badge(url: &str) -> (&'static str, Color32) {
+    let lower = url.to_ascii_lowercase();
+    let host = lower
+        .split_once("://")
+        .map_or(lower.as_str(), |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if host == "127.0.0.1" || host == "localhost" || host == "[::1]" {
+        ("Local", pal::muted())
+    } else if host.starts_with("100.") {
+        ("Tailnet", pal::blue())
+    } else if host.starts_with("192.168.") || host.starts_with("10.") || host.starts_with("172.") {
+        ("LAN", pal::green())
+    } else if lower.starts_with("https://") {
+        ("CF", pal::violet())
+    } else {
+        ("Remote", pal::muted())
+    }
+}
+
+/// Aggregate tool-call statistics across the current chat session's assistant replies.
+fn collect_session_tool_usage(
+    entries: &[Entry],
+) -> std::collections::BTreeMap<String, ToolUsageStat> {
+    let mut map: std::collections::BTreeMap<String, ToolUsageStat> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        let Entry::Assistant {
+            meta: Some(meta), ..
+        } = entry
+        else {
+            continue;
+        };
+        for t in meta["tool_calls"].as_array().into_iter().flatten() {
+            let Some(name) = t["name"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let stat = map.entry(name.to_owned()).or_default();
+            stat.calls += 1;
+            if t["ok"].as_bool() == Some(false) {
+                stat.failures += 1;
+            }
+            stat.total_ms = stat
+                .total_ms
+                .saturating_add(t["latency_ms"].as_u64().unwrap_or(0));
+        }
+    }
+    map
 }
 
 /// A one-line provider-capacity rollup for the status summary.
@@ -3839,54 +4500,216 @@ fn bubble(
                                         }
                                     });
                                     if !tools.is_empty() {
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
+                                        let ok_n = tools
+                                            .iter()
+                                            .filter(|t| t["ok"].as_bool().unwrap_or(true))
+                                            .count();
+                                        let fail_n = tools.len().saturating_sub(ok_n);
+                                        let total_tool_ms: u64 = tools
+                                            .iter()
+                                            .filter_map(|t| t["latency_ms"].as_u64())
+                                            .sum();
+                                        let header = if fail_n > 0 {
+                                            format!(
+                                                "使用ツール詳細 ({}件 · 成功 {ok_n} / 失敗 {fail_n} · {:.1}s)",
+                                                tools.len(),
+                                                total_tool_ms as f64 / 1000.0
+                                            )
+                                        } else {
+                                            format!(
+                                                "使用ツール詳細 ({}件 · {:.1}s)",
+                                                tools.len(),
+                                                total_tool_ms as f64 / 1000.0
+                                            )
+                                        };
                                         egui::CollapsingHeader::new(
-                                            RichText::new(format!(
-                                                "詳細 ({}件のツール呼出)",
-                                                tools.len()
-                                            ))
-                                            .small()
-                                            .color(pal::muted()),
+                                            RichText::new(header)
+                                                .small()
+                                                .strong()
+                                                .color(if fail_n > 0 {
+                                                    pal::red()
+                                                } else {
+                                                    pal::muted()
+                                                }),
                                         )
                                         .id_salt(("tool-details", idx))
                                         .show(ui, |ui| {
-                                            for t in &tools {
-                                                let name = t["name"]
-                                                    .as_str()
-                                                    .unwrap_or("?")
-                                                    .trim_start_matches("mcp__")
-                                                    .replace("__", "/");
-                                                let ok = t["ok"].as_bool().unwrap_or(true);
-                                                let ms = t["latency_ms"]
-                                                    .as_u64()
-                                                    .map(|m| format!(" {m}ms"))
-                                                    .unwrap_or_default();
-                                                let ev = t["evidence_id"]
-                                                    .as_str()
-                                                    .map(|e| format!(" · {e}"))
-                                                    .unwrap_or_default();
-                                                let task_info = t["task"]["id"]
-                                                    .as_str()
-                                                    .map(|tid| format!(" → task {tid}"))
-                                                    .unwrap_or_default();
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} {name}{ms}{task_info}{ev}",
-                                                        if ok { "✔" } else { "✘" }
-                                                    ))
-                                                    .small()
-                                                    .monospace()
-                                                    .color(if ok {
-                                                        pal::text()
-                                                    } else {
-                                                        pal::red()
-                                                    }),
-                                                );
-                                            }
+                                            egui::Frame::new()
+                                                .fill(pal::panel_raised())
+                                                .stroke(Stroke::new(0.8, pal::border()))
+                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    for (ti, t) in tools.iter().enumerate() {
+                                                        if ti > 0 {
+                                                            ui.separator();
+                                                        }
+                                                        let raw_name =
+                                                            t["name"].as_str().unwrap_or("?");
+                                                        let srv = tool_server_of(raw_name)
+                                                            .unwrap_or("組み込み");
+                                                        let short = tool_short_name(raw_name);
+                                                        let ok =
+                                                            t["ok"].as_bool().unwrap_or(true);
+                                                        let ms = t["latency_ms"]
+                                                            .as_u64()
+                                                            .map(|m| format!("{m}ms"))
+                                                            .unwrap_or_default();
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.label(
+                                                                RichText::new(if ok {
+                                                                    "✔"
+                                                                } else {
+                                                                    "✘"
+                                                                })
+                                                                .small()
+                                                                .strong()
+                                                                .color(if ok {
+                                                                    pal::green()
+                                                                } else {
+                                                                    pal::red()
+                                                                }),
+                                                            );
+                                                            chip(ui, srv, pal::muted());
+                                                            ui.label(
+                                                                RichText::new(short)
+                                                                    .small()
+                                                                    .strong()
+                                                                    .monospace()
+                                                                    .color(if ok {
+                                                                        pal::text()
+                                                                    } else {
+                                                                        pal::red()
+                                                                    }),
+                                                            );
+                                                            if !ms.is_empty() {
+                                                                chip(ui, &ms, pal::blue());
+                                                            }
+                                                            if let Some(tid) =
+                                                                t["task"]["id"].as_str()
+                                                            {
+                                                                chip(
+                                                                    ui,
+                                                                    &format!("task:{tid}"),
+                                                                    pal::violet(),
+                                                                );
+                                                            }
+                                                            if let Some(ev) =
+                                                                t["evidence_id"].as_str()
+                                                            {
+                                                                let short_ev: String =
+                                                                    ev.chars().take(12).collect();
+                                                                ui.label(
+                                                                    RichText::new(short_ev)
+                                                                        .small()
+                                                                        .monospace()
+                                                                        .color(pal::muted()),
+                                                                )
+                                                                .on_hover_text(ev);
+                                                            }
+                                                            if ui
+                                                                .small_button(
+                                                                    RichText::new("📋")
+                                                                        .small()
+                                                                        .color(pal::muted()),
+                                                                )
+                                                                .on_hover_text(
+                                                                    "ツール呼出JSONをコピー",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                let pretty =
+                                                                    serde_json::to_string_pretty(t)
+                                                                        .unwrap_or_default();
+                                                                ui.ctx().copy_text(pretty);
+                                                            }
+                                                        });
+                                                        if let Some(err) = t["error"]
+                                                            .as_str()
+                                                            .filter(|s| !s.is_empty())
+                                                        {
+                                                            let preview: String =
+                                                                err.chars().take(180).collect();
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "   ⚠ {preview}"
+                                                                ))
+                                                                .small()
+                                                                .color(pal::red()),
+                                                            );
+                                                        } else if let Some(arg_val) =
+                                                            t.get("arguments").filter(|v| {
+                                                                !v.is_null()
+                                                                    && v.as_object()
+                                                                        .is_none_or(|m| !m.is_empty())
+                                                            })
+                                                        {
+                                                            let compact = arg_val.to_string();
+                                                            let preview: String =
+                                                                compact.chars().take(140).collect();
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "   args: {preview}"
+                                                                ))
+                                                                .small()
+                                                                .monospace()
+                                                                .color(pal::muted()),
+                                                            );
+                                                        }
+                                                    }
+                                                });
                                         });
                                     }
                                 };
                                 if compact_meta {
+                                    // Keep tool usage immediately scannable in 1 compact line
+                                    // even when route/latency trivia stays collapsed.
+                                    if !tools.is_empty() {
+                                        let mut counts: Vec<(String, usize, bool)> = Vec::new();
+                                        for t in &tools {
+                                            let raw = t["name"].as_str().unwrap_or("?");
+                                            let short = match tool_server_of(raw) {
+                                                Some(srv) => {
+                                                    format!("{srv}/{}", tool_short_name(raw))
+                                                }
+                                                None => raw.to_owned(),
+                                            };
+                                            let ok = t["ok"].as_bool().unwrap_or(true);
+                                            if let Some(entry) =
+                                                counts.iter_mut().find(|(n, _, _)| *n == short)
+                                            {
+                                                entry.1 += 1;
+                                                entry.2 &= ok;
+                                            } else {
+                                                counts.push((short, 1, ok));
+                                            }
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            let shown = counts.len().min(4);
+                                            for (name, n, ok) in &counts[..shown] {
+                                                let lbl = if *n > 1 {
+                                                    format!("🔧 {name} ×{n}")
+                                                } else {
+                                                    format!("🔧 {name}")
+                                                };
+                                                chip(
+                                                    ui,
+                                                    &lbl,
+                                                    if *ok { pal::violet() } else { pal::red() },
+                                                );
+                                            }
+                                            if counts.len() > shown {
+                                                chip(
+                                                    ui,
+                                                    &format!("+{} 種", counts.len() - shown),
+                                                    pal::muted(),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(2.0);
+                                    }
                                     let summary = format!(
                                         "メタ情報{}{}",
                                         latency.map_or(String::new(), |ms| {
@@ -3895,7 +4718,7 @@ fn bubble(
                                         if tools.is_empty() {
                                             String::new()
                                         } else {
-                                            format!(" · ツール{}件", tools.len())
+                                            format!(" · ツール{}件の詳細", tools.len())
                                         }
                                     );
                                     egui::CollapsingHeader::new(
@@ -6381,5 +7204,62 @@ mod chrome_tests {
             "salience_threshold": 0.5
         });
         assert_eq!(interoception_summary(Some(&reflex)).0, "反射モード");
+    }
+
+    #[test]
+    fn tool_helpers_extract_short_name_policy_and_clean_description() {
+        assert_eq!(tool_short_name("mcp__rustxng__search"), "search");
+        assert_eq!(tool_short_name("self_inspect"), "self_inspect");
+
+        assert_eq!(
+            tool_policy_kind("self_inspect", "Inspect and edit"),
+            ToolPolicyKind::Identity
+        );
+        assert_eq!(
+            tool_policy_kind(
+                "mcp__fio__shell_operation",
+                "[MCP fio] [要判定: ...] Linux操作"
+            ),
+            ToolPolicyKind::Judge
+        );
+        assert_eq!(
+            tool_policy_kind("mcp__obsidian__write", "[要承認] 書き込み"),
+            ToolPolicyKind::Approval
+        );
+        assert_eq!(
+            tool_policy_kind("mcp__rustxng__search", "[MCP rustxng] Web search"),
+            ToolPolicyKind::Direct
+        );
+
+        assert_eq!(
+            clean_tool_description(
+                "[MCP fio] [要判定: 判定モデル] Linux操作\n[Operator note] memo"
+            ),
+            "Linux操作"
+        );
+    }
+
+    #[test]
+    fn transport_badge_and_session_tool_usage_classify_correctly() {
+        assert_eq!(transport_badge("https://mio.furinlab.com").0, "CF");
+        assert_eq!(transport_badge("http://192.168.40.220:7860").0, "LAN");
+        assert_eq!(transport_badge("http://100.82.214.69:7860").0, "Tailnet");
+        assert_eq!(transport_badge("http://127.0.0.1:7860").0, "Local");
+
+        let entries = vec![Entry::Assistant {
+            text: "ok".to_owned(),
+            meta: Some(json!({
+                "tool_calls": [
+                    {"name": "mcp__rustxng__search", "ok": true, "latency_ms": 200},
+                    {"name": "mcp__rustxng__search", "ok": false, "latency_ms": 400},
+                    {"name": "library_rag_search", "ok": true, "latency_ms": 120}
+                ]
+            })),
+        }];
+        let stats = collect_session_tool_usage(&entries);
+        assert_eq!(stats["mcp__rustxng__search"].calls, 2);
+        assert_eq!(stats["mcp__rustxng__search"].failures, 1);
+        assert_eq!(stats["mcp__rustxng__search"].total_ms, 600);
+        assert_eq!(stats["library_rag_search"].calls, 1);
     }
 }
