@@ -402,11 +402,12 @@ fn run_runtime_identity_cmd(
     runtime_binary: &std::path::Path,
     individual_dir: &std::path::Path,
     identity_context_json: &str,
-    subargs: &[&str],
+    subcommand: &str,
+    extra_args: &[&str],
 ) -> Result<Value, String> {
     let mut cmd = std::process::Command::new(runtime_binary);
-    cmd.arg("--dir").arg(individual_dir);
-    for arg in subargs {
+    cmd.arg(subcommand).arg("--dir").arg(individual_dir);
+    for arg in extra_args {
         cmd.arg(arg);
     }
     cmd.env(CONTEXT_ENV, identity_context_json)
@@ -424,7 +425,7 @@ fn run_runtime_identity_cmd(
         } else {
             format!("exit code {:?}", output.status.code())
         };
-        return Err(format!("kamimusuhi-runtime {:?} failed: {detail}", subargs));
+        return Err(format!("kamimusuhi-runtime {subcommand} failed: {detail}"));
     }
     serde_json::from_str::<Value>(&stdout)
         .or_else(|_| Ok(json!({"raw_output": stdout})))
@@ -441,7 +442,8 @@ pub fn runtime_identity_status(shared: &Shared) -> Result<Value, String> {
         &dialogue.runtime_binary,
         &dialogue.dir,
         &ctx.to_string(),
-        &["identity-status", "--json"],
+        "identity-status",
+        &[],
     )
 }
 
@@ -457,7 +459,8 @@ pub fn runtime_identity_accept_with_paths(
         runtime_binary,
         individual_dir,
         identity_context_json,
-        &["identity-status", "--json"],
+        "identity-status",
+        &[],
     )?;
     if before["state"].as_str() != Some("accept_required") {
         return Ok(json!({
@@ -473,13 +476,15 @@ pub fn runtime_identity_accept_with_paths(
         runtime_binary,
         individual_dir,
         identity_context_json,
-        &["identity-accept", "--review-token", review_token],
+        "identity-accept",
+        &["--review-token", review_token],
     )?;
     let after = run_runtime_identity_cmd(
         runtime_binary,
         individual_dir,
         identity_context_json,
-        &["identity-status", "--json"],
+        "identity-status",
+        &[],
     )?;
     Ok(json!({
         "accepted": true,

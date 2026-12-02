@@ -39,7 +39,7 @@ pub fn definitions() -> Vec<Value> {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 8192,
-                        "description": "Shell command to execute via bash -lc (or /bin/sh -c)"
+                        "description": "Shell command to execute via bash -c (or /bin/sh -c) with enriched PATH"
                     },
                     "cwd": {
                         "type": "string",
@@ -89,7 +89,8 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
     } else {
         "/bin/sh"
     };
-    let shell_flag = if shell.ends_with("bash") { "-lc" } else { "-c" };
+    // Use `-c` (non-login) so `/etc/profile` does not overwrite our enriched PATH.
+    let shell_flag = "-c";
     let shell_args = vec![shell_flag.to_owned(), command.to_owned()];
 
     let mut extra_env = vec![
