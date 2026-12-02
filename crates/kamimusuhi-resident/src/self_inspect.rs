@@ -1,25 +1,30 @@
-//! Read-only self-inspection tool enabled when `tools.access_mode == "full"`.
+//! Self-inspection, bounded self-modification, and durable service restart tool
+//! enabled when `tools.access_mode == "full"`.
 //!
-//! Allows the individual to inspect its own runtime configuration
-//! (`resident.json`, `runtime.json`, `identity-manifest.json`), `current_state/`,
-//! logs (`trace.jsonl`, routing/dialogue journals), and mounted NAS storage —
-//! while strictly refusing credential/secret files and any path outside the
-//! node's own roots.
+//! Allows the individual (and never delegated external agents — `self_inspect`
+//! is `IdentityProtected`) to inspect and edit its own runtime configuration
+//! (`resident.json`, `agent-executors.json`, `runtime.json`), workspace source
+//! files, `current_state/`, logs, and mounted NAS storage, plus trigger durable
+//! service restarts via `service_control` — while strictly refusing secret/
+//! credential files, canonical SQLite overwrites, path traversal, and invalid
+//! `resident.json` configs.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use kamimusuhi_core::digest::content_digest;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
-use crate::config::AccessMode;
+use crate::config::{AccessMode, Config};
 use crate::state::Shared;
 
 const DEFAULT_READ_BYTES: usize = 16 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024;
+const MAX_WRITE_BYTES: usize = 512 * 1024;
 const DEFAULT_TAIL_LINES: usize = 40;
 const MAX_TAIL_LINES: usize = 200;
 const MAX_LIST_ENTRIES: usize = 200;
@@ -35,19 +40,33 @@ pub fn definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "self_inspect",
-            "description": "Read-only audit/inspection of this Kamimusuhi node's own configuration (resident.json, runtime.json, identity-manifest.json), current_state, individual files, logs (trace.jsonl, routing/dialogue logs), mounted NAS, host load/memory/disk/thermal/top processes (host_metrics), and read-only SQLite tables/queries on kamimusuhi.sqlite (c0_proposals, c0_head, state_records, turns, audit_events, schema_meta, etc.). Only available when tools.access_mode is full. Secret/credential files and writes are always refused.",
+            "description": "Inspect, edit, and restart this Kamimusuhi node (only when tools.access_mode is full). Read/audit config (resident.json, agent-executors.json), workspace source code, current_state, individual files, logs, mounted NAS, host_metrics, and read-only kamimusuhi.sqlite queries; write/edit/delete non-secret text files inside allowed roots (with automatic backup, atomic write, and pre-write Config::validate() for resident.json); and trigger durable service restarts (default: resident) via restart / restart_status. Secret/credential files and raw SQLite writes are always refused.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["overview", "host_metrics", "list", "read", "tail", "search", "db_tables", "db_query"],
-                        "description": "overview: show available roots and paths; host_metrics: inspect live CPU load, memory/swap, thermal sensors, disks, top processes, and installed dev tooling (cargo/cargo-kani/rustxng); list: list a directory; read: read text slice; tail: read last N lines; search: substring search; db_tables: list kamimusuhi.sqlite tables and row counts; db_query: run a bounded read-only SELECT/PRAGMA query on kamimusuhi.sqlite"
+                        "enum": [
+                            "overview",
+                            "host_metrics",
+                            "list",
+                            "read",
+                            "tail",
+                            "search",
+                            "db_tables",
+                            "db_query",
+                            "write",
+                            "edit",
+                            "delete",
+                            "restart",
+                            "restart_status"
+                        ],
+                        "description": "overview: show available roots and services; host_metrics: live CPU/RAM/thermal/disk/process/tooling snapshot; list/read/tail/search: inspect files; db_tables/db_query: read-only SQLite audit; write: atomically create or overwrite a text file (validated for JSON/resident.json, auto-backed up); edit: exact target->replacement edit; delete: remove a single non-protected file; restart: trigger durable service restart (default service='resident'); restart_status: check restart ticket by request_id"
                     },
                     "root": {
                         "type": "string",
-                        "enum": ["node_root", "config", "individual", "current_state", "logs", "nas"],
-                        "description": "Named root to inspect (optional when path is an absolute path inside one of these roots)"
+                        "enum": ["node_root", "config", "individual", "current_state", "logs", "nas", "workspace"],
+                        "description": "Named root to inspect or modify (optional when path is an absolute path inside one of these roots)"
                     },
                     "path": {
                         "type": "string",
@@ -73,6 +92,43 @@ pub fn definitions() -> Vec<Value> {
                         "type": "string",
                         "minLength": 6,
                         "description": "Single read-only SELECT/WITH/PRAGMA/EXPLAIN statement for db_query"
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Full UTF-8 file content for action='write' (max 512 KiB)"
+                    },
+                    "target": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Exact substring to replace for action='edit'"
+                    },
+                    "replacement": {
+                        "type": "string",
+                        "description": "Replacement text for action='edit'"
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Replace every occurrence of target for action='edit' (default false: requires unique match)"
+                    },
+                    "create_dirs": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Create missing parent directories for action='write' (default true)"
+                    },
+                    "backup": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Save a timestamped .bak copy before overwriting an existing file (default true)"
+                    },
+                    "service": {
+                        "type": "string",
+                        "description": "Configured service name for action='restart' (defaults to 'resident')"
+                    },
+                    "request_id": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{32}$",
+                        "description": "32-hex restart ticket ID for action='restart_status' (or idempotency key for action='restart')"
                     }
                 },
                 "required": ["action"]
@@ -157,8 +213,22 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
                 Err(e) => fail(&e),
             }
         }
+        "write" => match write_file_action(shared, &roots, args) {
+            Ok(v) => ok(v),
+            Err(e) => fail(&e),
+        },
+        "edit" => match edit_file_action(shared, &roots, args) {
+            Ok(v) => ok(v),
+            Err(e) => fail(&e),
+        },
+        "delete" => match delete_file_action(shared, &roots, args) {
+            Ok(v) => ok(v),
+            Err(e) => fail(&e),
+        },
+        "restart" => restart_service_action(shared, args),
+        "restart_status" => restart_status_action(shared, args),
         _ => fail(
-            "action must be one of: overview, host_metrics, list, read, tail, search, db_tables, db_query",
+            "action must be one of: overview, host_metrics, list, read, tail, search, db_tables, db_query, write, edit, delete, restart, restart_status",
         ),
     }
 }
@@ -197,6 +267,11 @@ fn inspectable_roots(shared: &Shared) -> BTreeMap<&'static str, PathBuf> {
     {
         map.insert("nas", canon);
     }
+    if let Some(repo) = shared.config.tools.git_repositories.first()
+        && let Ok(canon) = fs::canonicalize(&repo.path)
+    {
+        map.insert("workspace", canon);
+    }
     map
 }
 
@@ -205,12 +280,22 @@ fn overview(shared: &Shared, roots: &BTreeMap<&'static str, PathBuf>) -> Value {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), v.display().to_string()))
         .collect();
+    let services: Vec<&str> = shared
+        .config
+        .tools
+        .services
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     json!({
         "access_mode": shared.config.tools.access_mode.as_str(),
         "node_id": shared.config.node.id,
         "role": shared.config.node.role.as_str(),
         "roots": roots_json,
-        "secret_policy": "credential and secret files (secrets.env, *.env, *token*, *secret*, *.key, *.pem, auth.json, etc.) are always refused",
+        "services": services,
+        "write_enabled": true,
+        "restart_enabled": !services.is_empty(),
+        "secret_policy": "credential and secret files (secrets.env, *.env, *token*, *secret*, *.key, *.pem, auth.json, etc.) and canonical SQLite files are always refused",
     })
 }
 
@@ -879,6 +964,311 @@ fn detect_tooling() -> BTreeMap<String, Option<String>> {
     found
 }
 
+fn resolve_writable_target(
+    roots: &BTreeMap<&'static str, PathBuf>,
+    args: &Value,
+    must_exist: bool,
+) -> Result<(String, PathBuf, PathBuf), String> {
+    let raw_path = args["path"].as_str().unwrap_or("").trim();
+    if raw_path.is_empty() {
+        return Err("path is required".to_owned());
+    }
+    if Path::new(raw_path)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("parent directory traversal ('..') is not allowed".to_owned());
+    }
+
+    let root_arg = args["root"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (root_name, root_dir, raw_candidate) = if Path::new(raw_path).is_absolute() {
+        let p = PathBuf::from(raw_path);
+        // Find longest matching allowed root by canonicalizing the nearest existing ancestor.
+        let mut probe = p.as_path();
+        let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
+        while !probe.exists() {
+            let Some(name) = probe.file_name() else {
+                return Err(format!("invalid path: {raw_path}"));
+            };
+            tail_parts.push(name.to_owned());
+            let Some(parent) = probe.parent() else {
+                return Err(format!("invalid path: {raw_path}"));
+            };
+            probe = parent;
+        }
+        let canon_ancestor =
+            fs::canonicalize(probe).map_err(|_| format!("path ancestor unreadable: {raw_path}"))?;
+        let mut resolved = canon_ancestor;
+        for part in tail_parts.into_iter().rev() {
+            resolved.push(part);
+        }
+        let matched = roots
+            .iter()
+            .filter(|(_, r)| resolved.starts_with(r))
+            .max_by_key(|(_, r)| r.components().count())
+            .ok_or_else(|| format!("path is outside allowed self roots: {raw_path}"))?;
+        ((*matched.0).to_owned(), matched.1.clone(), resolved)
+    } else {
+        let rname = root_arg.unwrap_or("node_root");
+        let root_dir = roots
+            .get(rname)
+            .ok_or_else(|| format!("root {rname:?} is not available on this node"))?
+            .clone();
+        let joined = root_dir.join(raw_path);
+        let mut probe = joined.as_path();
+        let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
+        while !probe.exists() {
+            let Some(name) = probe.file_name() else {
+                return Err(format!("invalid path: {raw_path}"));
+            };
+            tail_parts.push(name.to_owned());
+            let Some(parent) = probe.parent() else {
+                return Err(format!("invalid path: {raw_path}"));
+            };
+            probe = parent;
+        }
+        let canon_ancestor =
+            fs::canonicalize(probe).map_err(|_| format!("path ancestor unreadable: {raw_path}"))?;
+        let mut resolved = canon_ancestor;
+        for part in tail_parts.into_iter().rev() {
+            resolved.push(part);
+        }
+        if !resolved.starts_with(&root_dir) {
+            return Err("path escapes allowed root".to_owned());
+        }
+        (rname.to_owned(), root_dir, resolved)
+    };
+
+    if must_exist && !raw_candidate.exists() {
+        return Err(format!("path not found: {}", raw_candidate.display()));
+    }
+    if raw_candidate.is_dir() {
+        return Err(format!(
+            "cannot modify directory as a file: {}",
+            raw_candidate.display()
+        ));
+    }
+    if contains_secret_path(&raw_candidate, &root_dir) {
+        return Err("modifying secret or credential files is refused".to_owned());
+    }
+    if is_binary_extension(&raw_candidate) {
+        return Err("modifying binary or SQLite files directly is refused".to_owned());
+    }
+    Ok((root_name, root_dir, raw_candidate))
+}
+
+fn validate_file_content(path: &Path, content: &str) -> Result<(), String> {
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(format!(
+            "content exceeds maximum write limit ({MAX_WRITE_BYTES} bytes)"
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name == "resident.json" {
+        let parsed: Config = serde_json::from_str(content)
+            .map_err(|e| format!("invalid resident.json syntax/schema: {e}"))?;
+        parsed
+            .validate()
+            .map_err(|e| format!("resident.json validation failed: {e}"))?;
+    } else if file_name.ends_with(".json") {
+        let _: Value =
+            serde_json::from_str(content).map_err(|e| format!("invalid JSON syntax: {e}"))?;
+    }
+    Ok(())
+}
+
+fn maybe_backup(path: &Path, enabled: bool) -> Result<Option<String>, String> {
+    if !enabled || !path.is_file() {
+        return Ok(None);
+    }
+    let ts = crate::util::unix_now();
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let bak_path = path.with_file_name(format!("{file_name}.bak-self-{ts}"));
+    let existing =
+        fs::read(path).map_err(|e| format!("failed to read existing file for backup: {e}"))?;
+    crate::util::atomic_write(&bak_path, &existing)
+        .map_err(|e| format!("failed to write backup file: {e}"))?;
+    Ok(Some(bak_path.display().to_string()))
+}
+
+fn audit_write(shared: &Shared, action: &str, root: &str, path: &Path, bytes: usize, digest: &str) {
+    let _ = shared.spool.append(
+        "logs/self-inspect-writes",
+        json!({
+            "action": action,
+            "root": root,
+            "path": path.display().to_string(),
+            "bytes": bytes,
+            "digest": digest,
+        }),
+    );
+}
+
+fn write_file_action(
+    shared: &Shared,
+    roots: &BTreeMap<&'static str, PathBuf>,
+    args: &Value,
+) -> Result<Value, String> {
+    let Some(content) = args["content"].as_str() else {
+        return Err("write requires string content".to_owned());
+    };
+    let (root_name, _root_dir, target) = resolve_writable_target(roots, args, false)?;
+    validate_file_content(&target, content)?;
+
+    let create_dirs = args["create_dirs"].as_bool().unwrap_or(true);
+    if let Some(parent) = target.parent()
+        && !parent.exists()
+    {
+        if create_dirs {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create parent directory: {e}"))?;
+        } else {
+            return Err(format!(
+                "parent directory does not exist: {}",
+                parent.display()
+            ));
+        }
+    }
+
+    let backup_enabled = args["backup"].as_bool().unwrap_or(true);
+    let backup_path = maybe_backup(&target, backup_enabled)?;
+    crate::util::atomic_write(&target, content.as_bytes())
+        .map_err(|e| format!("failed to write file: {e}"))?;
+    let digest = content_digest(content.as_bytes());
+    audit_write(shared, "write", &root_name, &target, content.len(), &digest);
+
+    Ok(json!({
+        "root": root_name,
+        "path": target.display().to_string(),
+        "bytes_written": content.len(),
+        "digest": digest,
+        "backup": backup_path,
+    }))
+}
+
+fn edit_file_action(
+    shared: &Shared,
+    roots: &BTreeMap<&'static str, PathBuf>,
+    args: &Value,
+) -> Result<Value, String> {
+    let Some(needle) = args["target"].as_str().filter(|s| !s.is_empty()) else {
+        return Err("edit requires non-empty target".to_owned());
+    };
+    let Some(replacement) = args["replacement"].as_str() else {
+        return Err("edit requires string replacement".to_owned());
+    };
+    let replace_all = args["replace_all"].as_bool().unwrap_or(false);
+    let (root_name, _root_dir, target_path) = resolve_writable_target(roots, args, true)?;
+
+    let existing =
+        fs::read_to_string(&target_path).map_err(|e| format!("failed to read UTF-8 file: {e}"))?;
+    let matches = existing.matches(needle).count();
+    if matches == 0 {
+        return Err("target text not found in file".to_owned());
+    }
+    if !replace_all && matches > 1 {
+        return Err(format!(
+            "target matched {matches} times; pass replace_all=true or a more specific target"
+        ));
+    }
+    let updated = if replace_all {
+        existing.replace(needle, replacement)
+    } else {
+        existing.replacen(needle, replacement, 1)
+    };
+    validate_file_content(&target_path, &updated)?;
+
+    let backup_enabled = args["backup"].as_bool().unwrap_or(true);
+    let backup_path = maybe_backup(&target_path, backup_enabled)?;
+    crate::util::atomic_write(&target_path, updated.as_bytes())
+        .map_err(|e| format!("failed to write edited file: {e}"))?;
+    let digest = content_digest(updated.as_bytes());
+    audit_write(
+        shared,
+        "edit",
+        &root_name,
+        &target_path,
+        updated.len(),
+        &digest,
+    );
+
+    Ok(json!({
+        "root": root_name,
+        "path": target_path.display().to_string(),
+        "replacements": if replace_all { matches } else { 1 },
+        "bytes_written": updated.len(),
+        "digest": digest,
+        "backup": backup_path,
+    }))
+}
+
+fn delete_file_action(
+    shared: &Shared,
+    roots: &BTreeMap<&'static str, PathBuf>,
+    args: &Value,
+) -> Result<Value, String> {
+    let (root_name, _root_dir, target_path) = resolve_writable_target(roots, args, true)?;
+    let file_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        file_name.as_str(),
+        "resident.json" | "identity-manifest.json" | "runtime.json"
+    ) {
+        return Err(format!("deleting protected file {file_name:?} is refused"));
+    }
+    let backup_enabled = args["backup"].as_bool().unwrap_or(true);
+    let backup_path = maybe_backup(&target_path, backup_enabled)?;
+    fs::remove_file(&target_path).map_err(|e| format!("failed to delete file: {e}"))?;
+    audit_write(shared, "delete", &root_name, &target_path, 0, "deleted");
+
+    Ok(json!({
+        "root": root_name,
+        "path": target_path.display().to_string(),
+        "deleted": true,
+        "backup": backup_path,
+    }))
+}
+
+fn restart_service_action(shared: &Shared, args: &Value) -> (u16, Value) {
+    let service = args["service"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("resident");
+    let mut payload = json!({
+        "action": "restart",
+        "name": service,
+    });
+    if let Some(req_id) = args["request_id"].as_str().filter(|s| !s.is_empty()) {
+        payload["request_id"] = json!(req_id);
+    }
+    crate::service_control::call(shared, &payload)
+}
+
+fn restart_status_action(shared: &Shared, args: &Value) -> (u16, Value) {
+    let Some(req_id) = args["request_id"].as_str().filter(|s| !s.is_empty()) else {
+        return fail("restart_status requires request_id");
+    };
+    crate::service_control::call(
+        shared,
+        &json!({
+            "action": "request_status",
+            "request_id": req_id,
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,5 +1468,114 @@ mod tests {
         assert!(metrics["result"]["os"].as_str().is_some());
         assert!(metrics["result"]["disks"].is_array());
         assert!(metrics["result"]["tooling"].is_object());
+    }
+
+    #[test]
+    fn full_mode_supports_validated_write_edit_delete_and_restart_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = test_shared(dir.path(), AccessMode::Full);
+
+        // 1. Create a new file under current_state, edit it, then delete it.
+        let (_, wr) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "current_state",
+                "path": "notes/self-test.txt",
+                "content": "hello world\n",
+                "backup": false
+            }),
+        );
+        assert_eq!(wr["ok"], true);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("current_state/notes/self-test.txt")).unwrap(),
+            "hello world\n"
+        );
+
+        let (_, ed) = call(
+            &shared,
+            &json!({
+                "action": "edit",
+                "root": "current_state",
+                "path": "notes/self-test.txt",
+                "target": "world",
+                "replacement": "mio",
+                "backup": true
+            }),
+        );
+        assert_eq!(ed["ok"], true);
+        assert!(ed["result"]["backup"].as_str().is_some());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("current_state/notes/self-test.txt")).unwrap(),
+            "hello mio\n"
+        );
+
+        let (_, del) = call(
+            &shared,
+            &json!({
+                "action": "delete",
+                "root": "current_state",
+                "path": "notes/self-test.txt",
+                "backup": false
+            }),
+        );
+        assert_eq!(del["ok"], true);
+        assert!(
+            !dir.path()
+                .join("current_state/notes/self-test.txt")
+                .exists()
+        );
+
+        // 2. resident.json rejects invalid config BEFORE writing (never bricks node).
+        let (_, bad_cfg) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "config",
+                "path": "resident.json",
+                "content": "{\"not_a_valid_config\": true}"
+            }),
+        );
+        assert_eq!(bad_cfg["ok"], false);
+        assert!(bad_cfg["error"].as_str().unwrap().contains("resident.json"));
+
+        // 3. Refuses secret files, SQLite files, traversal, and protected deletes.
+        let (_, sec_wr) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "config",
+                "path": "secrets.env",
+                "content": "NOPE=1\n"
+            }),
+        );
+        assert_eq!(sec_wr["ok"], false);
+
+        let (_, db_wr) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "individual",
+                "path": "kamimusuhi.sqlite",
+                "content": "corrupt"
+            }),
+        );
+        assert_eq!(db_wr["ok"], false);
+
+        let (_, trav) = call(
+            &shared,
+            &json!({
+                "action": "write",
+                "root": "config",
+                "path": "../escape.txt",
+                "content": "escape"
+            }),
+        );
+        assert_eq!(trav["ok"], false);
+
+        // 4. Restart delegates cleanly to service_control (unconfigured service fails cleanly).
+        let (_, rst) = call(&shared, &json!({"action": "restart"}));
+        assert_eq!(rst["ok"], false);
+        assert!(rst["error"].as_str().unwrap().contains("not configured"));
     }
 }
