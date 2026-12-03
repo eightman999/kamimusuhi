@@ -2,9 +2,15 @@
 use serde_json::{Value, json};
 use serenity::{
     async_trait,
-    builder::CreateMessage,
+    builder::{CreateAllowedMentions, CreateAttachment, CreateMessage},
     http::Http,
-    model::{channel::Message, gateway::GatewayIntents, id::ChannelId, id::MessageId, id::UserId},
+    model::{
+        channel::{Message, MessageFlags},
+        gateway::GatewayIntents,
+        id::ChannelId,
+        id::MessageId,
+        id::UserId,
+    },
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -200,19 +206,19 @@ pub struct Event {
 impl From<Message> for Event {
     fn from(m: Message) -> Self {
         Self {
-            id: m.id.0,
-            guild: m.guild_id.map(|g| g.0),
-            channel: m.channel_id.0,
-            user: m.author.id.0,
+            id: m.id.get(),
+            guild: m.guild_id.map(|g| g.get()),
+            channel: m.channel_id.get(),
+            user: m.author.id.get(),
             bot: m.author.bot,
             webhook: m.webhook_id.is_some(),
             content: m.content,
             reference: m
                 .message_reference
                 .as_ref()
-                .and_then(|r| r.message_id.map(|id| id.0)),
+                .and_then(|r| r.message_id.map(|id| id.get())),
             resolved: m.referenced_message.map(|r| Reference {
-                author: r.author.id.0,
+                author: r.author.id.get(),
                 content: r.content,
             }),
         }
@@ -1775,28 +1781,23 @@ impl Resident {
             .await
     }
 }
-fn apply_reply(builder: &mut CreateMessage<'static>, reply: &Reply, mention: Option<u64>) {
-    builder
-        .allowed_mentions(|m| {
-            let m = m.empty_parse().replied_user(false);
-            match mention {
-                Some(user) => m.users([UserId(user)]),
-                None => m,
-            }
-        })
-        .flags(serenity::model::channel::MessageFlags::SUPPRESS_EMBEDS);
+/// The attachment payload for `Reply::File`; split out for direct testing.
+fn response_attachment(body: &str) -> CreateAttachment {
+    CreateAttachment::bytes(body.as_bytes(), "mio-response.txt")
+}
+fn apply_reply(builder: CreateMessage, reply: &Reply, mention: Option<u64>) -> CreateMessage {
+    let mut mentions = CreateAllowedMentions::new().replied_user(false);
+    if let Some(user) = mention {
+        mentions = mentions.users([UserId::new(user)]);
+    }
+    let builder = builder
+        .allowed_mentions(mentions)
+        .flags(MessageFlags::SUPPRESS_EMBEDS);
     match reply {
-        Reply::Text(text) => {
-            builder.content(text);
-        }
-        Reply::File { body, note } => {
-            builder
-                .content(format!("長い応答をファイルにまとめました。{note}"))
-                .add_file(serenity::model::channel::AttachmentType::Bytes {
-                    data: std::borrow::Cow::Owned(body.as_bytes().to_vec()),
-                    filename: "mio-response.txt".into(),
-                });
-        }
+        Reply::Text(text) => builder.content(text),
+        Reply::File { body, note } => builder
+            .content(format!("長い応答をファイルにまとめました。{note}"))
+            .add_file(response_attachment(body)),
     }
 }
 /// Explicit empty mention parsing applies to acknowledgments, errors and files alike.
@@ -1804,14 +1805,12 @@ pub fn message_builder(
     reply: &Reply,
     event: &Event,
     mention: Option<u64>,
-) -> CreateMessage<'static> {
-    let mut builder = CreateMessage::default();
-    builder.reference_message((
-        ChannelId(event.channel),
-        serenity::model::id::MessageId(event.id),
+) -> CreateMessage {
+    let builder = CreateMessage::default().reference_message((
+        ChannelId::new(event.channel),
+        MessageId::new(event.id),
     ));
-    apply_reply(&mut builder, reply, mention);
-    builder
+    apply_reply(builder, reply, mention)
 }
 pub struct LiveBackend {
     pub http: Arc<Http>,
@@ -1822,50 +1821,47 @@ pub struct LiveBackend {
 #[async_trait]
 impl Backend for LiveBackend {
     async fn reply(&self, event: &Event, reply: Reply, mention: Option<u64>) -> Option<u64> {
-        let result = ChannelId(event.channel)
-            .send_message(&self.http, |m| {
-                *m = message_builder(&reply, event, mention);
-                m
-            })
+        let result = ChannelId::new(event.channel)
+            .send_message(&self.http, message_builder(&reply, event, mention))
             .await;
         if result.is_err() {
             eprintln!("Discord reply failed");
         }
-        result.ok().map(|m| m.id.0)
+        result.ok().map(|m| m.id.get())
     }
     async fn notice(&self, text: &str) -> Option<u64> {
         let (channel, user) = self.notify?;
         let content: String = text.chars().take(MESSAGE_LIMIT).collect();
-        let result = ChannelId(channel)
-            .send_message(&self.http, |m| {
-                apply_reply(m, &Reply::Text(content), Some(user));
-                m
-            })
-            .await;
+        let result = ChannelId::new(channel).send_message(
+            &self.http,
+            apply_reply(
+                CreateMessage::default(),
+                &Reply::Text(content),
+                Some(user),
+            ),
+        ).await;
         if result.is_err() {
             eprintln!("Discord notice failed");
         }
-        result.ok().map(|m| m.id.0)
+        result.ok().map(|m| m.id.get())
     }
     async fn social_post(&self, channel: u64, reply: Reply, mention: Option<u64>) -> Option<u64> {
-        let result = ChannelId(channel)
-            .send_message(&self.http, |m| {
-                apply_reply(m, &reply, mention);
-                m
-            })
-            .await;
+        let result = ChannelId::new(channel).send_message(
+            &self.http,
+            apply_reply(CreateMessage::default(), &reply, mention),
+        ).await;
         if result.is_err() {
             eprintln!("Discord initiative post failed");
         }
-        result.ok().map(|m| m.id.0)
+        result.ok().map(|m| m.id.get())
     }
     async fn resolve(&self, event: &Event, message_id: u64) -> Option<Reference> {
-        match ChannelId(event.channel)
-            .message(&self.http, MessageId(message_id))
+        match ChannelId::new(event.channel)
+            .message(&self.http, message_id)
             .await
         {
             Ok(m) => Some(Reference {
-                author: m.author.id.0,
+                author: m.author.id.get(),
                 content: m.content,
             }),
             Err(_) => {
@@ -2283,25 +2279,27 @@ mod tests {
         let reply = response_reply("😀".repeat(1800) + "\n日本語", "");
         assert!(matches!(reply, Reply::File { .. }));
         let b = message_builder(&reply, &m, None);
+        let body = serde_json::to_value(&b).unwrap();
         assert_eq!(
-            b.0["allowed_mentions"],
-            json!({"parse":[],"replied_user":false})
+            body["allowed_mentions"],
+            json!({"parse":[],"replied_user":false,"roles":[],"users":[]})
         );
-        assert_eq!(b.0["flags"], json!(4));
-        match &b.2[0] {
-            serenity::model::channel::AttachmentType::Bytes { data, filename } => {
-                assert_eq!(filename, "mio-response.txt");
-                assert_eq!(
-                    std::str::from_utf8(data).unwrap(),
-                    "😀".repeat(1800) + "\n日本語"
-                );
-            }
-            _ => panic!("expected bytes"),
-        }
-        let b = message_builder(&Reply::Text("x".into()), &m, Some(20));
+        assert_eq!(body["flags"], json!(4));
         assert_eq!(
-            b.0["allowed_mentions"],
-            json!({"parse":[],"replied_user":false,"users":["20"]})
+            body["attachments"][0]["filename"],
+            json!("mio-response.txt")
+        );
+        let file = response_attachment(&("😀".repeat(1800) + "\n日本語"));
+        assert_eq!(file.filename, "mio-response.txt");
+        assert_eq!(
+            std::str::from_utf8(&file.data).unwrap(),
+            "😀".repeat(1800) + "\n日本語"
+        );
+        let b = message_builder(&Reply::Text("x".into()), &m, Some(20));
+        let body = serde_json::to_value(&b).unwrap();
+        assert_eq!(
+            body["allowed_mentions"],
+            json!({"parse":[],"replied_user":false,"roles":[],"users":["20"]})
         );
     }
     #[tokio::test]

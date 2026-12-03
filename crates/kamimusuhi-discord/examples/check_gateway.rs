@@ -22,7 +22,7 @@ struct Probe {
 impl EventHandler for Probe {
     async fn ready(&self, _: Context, event: Ready) {
         self.ready.store(
-            event.guilds.iter().any(|guild| guild.id.0 == self.guild),
+            event.guilds.iter().any(|guild| guild.id.get() == self.guild),
             Ordering::SeqCst,
         );
         self.received.notify_one();
@@ -54,7 +54,7 @@ async fn main() {
         _ = received.notified() => {},
         _ = tokio::time::sleep(Duration::from_secs(30)) => {},
     }
-    shards.lock().await.shutdown_all().await;
+    shards.shutdown_all().await;
     if !ready.load(Ordering::SeqCst) {
         eprintln!("gateway probe failed: READY for the configured guild was not confirmed");
         std::process::exit(1);

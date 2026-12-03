@@ -23,7 +23,7 @@ struct Handler {
 #[async_trait]
 impl EventHandler for Handler {
     async fn ready(&self, _: Context, ready: Ready) {
-        self.bot.store(ready.user.id.0, Ordering::Relaxed);
+        self.bot.store(ready.user.id.get(), Ordering::Relaxed);
         eprintln!("Discord reply gateway ready");
     }
     async fn message(&self, _: Context, message: Message) {
@@ -40,7 +40,11 @@ impl EventHandler for Handler {
         guild_id: Option<GuildId>,
     ) {
         self.bridge
-            .handle_message_delete(guild_id.map(|g| g.0), channel_id.0, deleted_message_id.0)
+            .handle_message_delete(
+                guild_id.map(|g| g.get()),
+                channel_id.get(),
+                deleted_message_id.get(),
+            )
             .await;
     }
     async fn message_delete_bulk(
@@ -50,10 +54,10 @@ impl EventHandler for Handler {
         multiple_deleted_messages_ids: Vec<MessageId>,
         guild_id: Option<GuildId>,
     ) {
-        let guild = guild_id.map(|g| g.0);
+        let guild = guild_id.map(|g| g.get());
         for message_id in multiple_deleted_messages_ids {
             self.bridge
-                .handle_message_delete(guild, channel_id.0, message_id.0)
+                .handle_message_delete(guild, channel_id.get(), message_id.get())
                 .await;
         }
     }
@@ -116,7 +120,7 @@ async fn main() {
     let notifier = tokio::spawn(bridge.notice_loop());
     tokio::select! {
         result = client.start() => { if result.is_err() { eprintln!("Discord client stopped"); worker.abort(); notifier.abort(); std::process::exit(1); } },
-        _ = tokio::signal::ctrl_c() => { client.shard_manager.lock().await.shutdown_all().await; }
+        _ = tokio::signal::ctrl_c() => { client.shard_manager.shutdown_all().await; }
     }
     worker.abort();
     notifier.abort();
