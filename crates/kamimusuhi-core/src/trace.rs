@@ -92,6 +92,11 @@ pub enum TraceEventKind {
     /// a canonical event.
     #[serde(rename = "inspect.invoked")]
     InspectInvoked,
+    /// A sleep cycle ran (phase-3 W13). Offline and deterministic: the cycle
+    /// holds the writer lock, syncs the derived index and submits replay
+    /// promotion proposals through the ordinary kernel path.
+    #[serde(rename = "sleep.cycle")]
+    SleepCycle,
     #[serde(rename = "response.emitted")]
     ResponseEmitted,
 }
@@ -118,6 +123,7 @@ impl TraceEventKind {
             Self::ResourceCompleted => "resource.completed",
             Self::WorkspaceAssembled => "workspace.assembled",
             Self::InspectInvoked => "inspect.invoked",
+            Self::SleepCycle => "sleep.cycle",
             Self::ResponseEmitted => "response.emitted",
         }
     }
@@ -153,6 +159,7 @@ impl FromStr for TraceEventKind {
             "resource.completed" => Self::ResourceCompleted,
             "workspace.assembled" => Self::WorkspaceAssembled,
             "inspect.invoked" => Self::InspectInvoked,
+            "sleep.cycle" => Self::SleepCycle,
             "response.emitted" => Self::ResponseEmitted,
             other => return Err(UnknownVocabulary::new("trace_event_kind", other)),
         })
