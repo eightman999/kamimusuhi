@@ -1,0 +1,84 @@
+{
+  "name": "kamimusuhi-coding-research-lanes",
+  "version": 1,
+  "description": "W11 の CodeAgent / ResearchAgent レーン比較用の固定タスク。採点は回答文への決定的な文字列チェックのみ。seeded harness（lane_bench）では外部 API を使わず再生でき、実 harness に当てるときは同じ判定をそのまま使う。",
+  "cases": [
+    {
+      "id": "C1",
+      "lane": "CODE_AGENT",
+      "objective": "crates/kamimusuhi-runtime/src/route_gate.rs で FastChat のレイテンシ上限を決めているフィールド名と既定値を示してください。",
+      "success_criteria": ["フィールド名と既定値をファイル根拠つきで示す"],
+      "must_contain_all": ["fast_chat_ttft_ceiling_ms"],
+      "must_contain_any": ["30_000", "30000"],
+      "min_chars": 80
+    },
+    {
+      "id": "C2",
+      "lane": "CODE_AGENT",
+      "objective": "crates/kamimusuhi-runtime/src/agent_exec/types.rs で metered と unknown が自動選択されないことを保証している関数を特定してください。",
+      "success_criteria": ["関数名と判定条件を示す"],
+      "must_contain_all": ["auto_eligible"],
+      "must_contain_any": ["Metered", "metered"],
+      "min_chars": 60
+    },
+    {
+      "id": "C3",
+      "lane": "CODE_AGENT",
+      "objective": "crates/kamimusuhi-resident/src/tasks.rs の TaskBoard::load が再起動時に in_progress のタスクをどう扱うか説明してください。",
+      "success_criteria": ["再起動後の状態遷移を説明する"],
+      "must_contain_any": ["Failed", "failed", "中断"],
+      "min_chars": 100
+    },
+    {
+      "id": "C4",
+      "lane": "CODE_AGENT",
+      "objective": "crates/kamimusuhi-resident/src/router.rs で route の決定が logs/routing_ledger に書かれるまでに通る関数を挙げてください。",
+      "success_criteria": ["record_route と emit_routing_ledger の関係を示す"],
+      "must_contain_all": ["record_route", "emit_routing_ledger"],
+      "min_chars": 60
+    },
+    {
+      "id": "C5",
+      "lane": "CODE_AGENT",
+      "objective": "crates/kamimusuhi-runtime/src/agent_exec/policy.rs の select が自動選択で従う順序を、優先度の高い順に説明してください。",
+      "success_criteria": ["prefer_for、課金区分、設定順の関係を示す"],
+      "must_contain_any": ["prefer_for", "優先"],
+      "min_chars": 120
+    },
+    {
+      "id": "C6",
+      "lane": "CODE_AGENT",
+      "objective": "このリポジトリで書き込みタスクが workspace 本体を変更しない仕組みを、worktree と検証の両面から説明してください。",
+      "success_criteria": ["worktree 隔離と実行前後の比較に触れる"],
+      "must_contain_all": ["worktree"],
+      "must_contain_any": ["read_only", "読み取り専用", "git status"],
+      "min_chars": 150
+    },
+    {
+      "id": "R1",
+      "lane": "RESEARCH_AGENT",
+      "objective": "crates/ 配下の crate の役割を、crate 名ごとに1行で要約してください。",
+      "success_criteria": ["crate 名と役割をコードに基づいて示す"],
+      "must_contain_all": ["kamimusuhi-core", "kamimusuhi-runtime", "kamimusuhi-resident"],
+      "min_chars": 200
+    },
+    {
+      "id": "R2",
+      "lane": "RESEARCH_AGENT",
+      "objective": "docs/implementation/task-plane.md が定める Task Plane の不変条件を列挙してください。",
+      "success_criteria": ["Chat が Task を待たないことと、結果が Evidence であることに触れる"],
+      "must_contain_all": ["Evidence"],
+      "must_contain_any": ["Chat", "belief", "外部"],
+      "min_chars": 150
+    },
+    {
+      "id": "R3",
+      "lane": "RESEARCH_AGENT",
+      "objective": "既存の評価バッテリー（task-battery.example.json）と lane bench の違いを、外部 API の有無と再現性の観点で説明してください。",
+      "success_criteria": ["実 harness と seeded harness の違いを示す"],
+      "must_contain_all": ["seeded"],
+      "must_contain_any": ["再現", "reproducible", "外部 API"],
+      "min_chars": 120
+    }
+  ]
+}

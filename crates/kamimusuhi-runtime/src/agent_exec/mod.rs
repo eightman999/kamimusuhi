@@ -25,8 +25,10 @@ pub mod catalog;
 pub mod commandcode;
 pub mod config;
 pub mod devin;
+pub mod evidence;
 pub mod executor;
 pub mod history;
+pub mod lane_bench;
 pub mod opencode;
 pub mod output;
 pub mod policy;
@@ -35,7 +37,9 @@ pub mod types;
 
 pub use catalog::{CatalogEntry, ModelCatalog};
 pub use config::{AdapterKind, ExecutorConfig, ExecutorSpec, Protocol, resolve_all};
+pub use evidence::{IngestedEvidence, TaskArtifact, TaskEvidenceStore};
 pub use executor::{ExecutorRegistry, SupervisorStatus, TaskExecutor};
+pub use lane_bench::{LaneBenchCase, LaneBenchRun, LaneBenchSuite, SeededHarness};
 pub use policy::{Candidate, Selection, select};
 pub use types::{
     AgentBilling, ExecutorHealth, ModelCapabilities, ModelDescriptor, ModelRef, Quota, RunEnd,

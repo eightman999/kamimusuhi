@@ -137,6 +137,10 @@ struct Plan {
     /// Zero means no separate round cap: `max_attempts` bounds each step.
     #[serde(default)]
     max_rounds: usize,
+    /// Where this workflow sits when it was spawned by another task.
+    /// Steps are one level below it.
+    #[serde(default)]
+    lineage: super::TaskLineage,
     steps: Vec<Step>,
 }
 
@@ -515,6 +519,7 @@ fn parse_plan(args: &Value) -> Result<Plan, Reply> {
         )?,
         lease_secs,
         max_rounds,
+        lineage: super::TaskLineage::default(),
         steps,
     })
 }
@@ -563,7 +568,8 @@ fn enqueue(
                 "workflow idempotency_key must be 1..80 letters, digits, hyphens or underscores",
             )
         })?;
-    let plan = parse_plan(args)?;
+    let mut plan = parse_plan(args)?;
+    plan.lineage = super::parent_lineage(shared, args)?;
     let mut db = plane.workflows.connection().map_err(store_error)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1240,6 +1246,18 @@ fn dispatch(
         };
         let workflow_id = workflow.public_id(id);
         let (request, depends_on) = request_for(workflow, index, &workflow_id, &selection);
+        let lineage = super::TaskLineage {
+            root_id: Some(
+                workflow
+                    .plan
+                    .lineage
+                    .root_id
+                    .clone()
+                    .unwrap_or_else(|| workflow_id.clone()),
+            ),
+            parent_id: Some(workflow_id.clone()),
+            depth: workflow.plan.lineage.depth.saturating_add(1),
+        };
         let check = RunCheck {
             workflow_id,
             step_id: step.id.clone(),
@@ -1256,6 +1274,7 @@ fn dispatch(
             eval: None,
             shadow_choice,
             reuse_worktree: None,
+            lineage,
         };
         let lease_secs = workflow.lease_secs();
         let state = &mut workflow.states[index];
@@ -1423,6 +1442,7 @@ mod task_workflow_tests {
             admission_timeout_secs: DEFAULT_ADMISSION_SECS,
             lease_secs: 0,
             max_rounds: 0,
+            lineage: crate::task_orchestrator::TaskLineage::default(),
             steps: Vec::new(),
         }
     }

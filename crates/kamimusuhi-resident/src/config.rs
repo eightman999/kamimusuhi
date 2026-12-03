@@ -839,6 +839,48 @@ pub struct TaskPlaneConfig {
     /// built-in Q1–Q7 battery otherwise.
     #[serde(default)]
     pub battery_file: Option<PathBuf>,
+    /// Caps for tasks that spawn sub-tasks (`parent_id`, workflow steps,
+    /// continuations). Enforced at admission and audited in
+    /// `logs/task-budget`.
+    #[serde(default)]
+    pub sub_agent_budget: SubAgentBudget,
+}
+
+/// Depth, fan-out and cost caps for sub-task spawning.
+///
+/// A root delegation is depth 0; `task_delegate` with `parent_id` and each
+/// workflow step are depth 1. `max_depth` is the deepest allowed task, so
+/// the default 3 permits a root, a sub-task and two continuations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubAgentBudget {
+    #[serde(default = "default_sub_agent_depth")]
+    pub max_depth: u32,
+    /// Sub-tasks (excluding the root itself) allowed under one root.
+    #[serde(default = "default_sub_agent_children")]
+    pub max_children_per_root: u32,
+    /// Subtree spend allowed under one root, in USD. `None` = no extra cap
+    /// (the normal quota and ledger limits still apply).
+    #[serde(default)]
+    pub max_usd_per_root: Option<f64>,
+}
+
+impl Default for SubAgentBudget {
+    fn default() -> Self {
+        Self {
+            max_depth: default_sub_agent_depth(),
+            max_children_per_root: default_sub_agent_children(),
+            max_usd_per_root: None,
+        }
+    }
+}
+
+const fn default_sub_agent_depth() -> u32 {
+    3
+}
+
+const fn default_sub_agent_children() -> u32 {
+    16
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1722,6 +1764,16 @@ impl Config {
             }
             if let Some(q) = &plane.quota {
                 q.validate().map_err(|e| format!("task_plane.quota: {e}"))?;
+            }
+            if plane
+                .sub_agent_budget
+                .max_usd_per_root
+                .is_some_and(|usd| !usd.is_finite() || usd < 0.0)
+            {
+                return Err(
+                    "task_plane.sub_agent_budget.max_usd_per_root must be finite and non-negative"
+                        .to_owned(),
+                );
             }
             if plane.workspaces.is_empty()
                 || plane.max_concurrent == 0

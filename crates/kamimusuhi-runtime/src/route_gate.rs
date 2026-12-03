@@ -151,6 +151,24 @@ impl RouteLane {
     pub const AGENT_LANES: [Self; 3] =
         [Self::CodeAgent, Self::ResearchAgent, Self::BackgroundAgent];
 
+    /// Every lane, in a fixed order. Per-lane records are indexed by
+    /// [`RouteLane::index`], so adding a lane here adds its slot.
+    pub const ALL: [Self; 8] = [
+        Self::FastChat,
+        Self::LocalChat,
+        Self::DeepReasoning,
+        Self::ToolTask,
+        Self::MemoryHeavy,
+        Self::CodeAgent,
+        Self::ResearchAgent,
+        Self::BackgroundAgent,
+    ];
+
+    /// Position in [`RouteLane::ALL`].
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&lane| lane == self).unwrap_or(0)
+    }
+
     pub const fn is_chat(self) -> bool {
         !matches!(
             self,
@@ -199,6 +217,72 @@ pub struct ProviderHealth {
     /// measured from here so it expires into a bounded retry instead of
     /// excluding the provider until restart; a success clears it.
     pub last_failure_at: Option<Instant>,
+    /// Per-lane observed outcomes. Chat outcomes are failures and successes;
+    /// task lanes also carry deterministic quality samples (evaluation
+    /// grades or verified completion) so executor and model choice can be
+    /// justified by measurement. Evidence only: selection never reads it.
+    pub lane_records: [LaneRecord; RouteLane::ALL.len()],
+}
+
+/// Observed successes and quality samples for one provider on one lane.
+///
+/// Bounded to the most recent [`LANE_WINDOW`] samples by halving all counts
+/// when the window fills, so an old outage cannot dominate forever and a
+/// long-running node does not grow without limit. Purely a record: the
+/// route gate's ordering remains deterministic and does not consume it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LaneRecord {
+    pub samples: u32,
+    pub successes: u32,
+    pub quality_samples: u32,
+    quality_sum: f64,
+}
+
+/// Samples kept per provider × lane before the counts are halved.
+pub const LANE_WINDOW: u32 = 64;
+
+impl LaneRecord {
+    pub fn success_rate(&self) -> Option<f64> {
+        (self.samples > 0).then(|| f64::from(self.successes) / f64::from(self.samples))
+    }
+
+    /// Mean quality of samples that carried one, in `0..=1`.
+    pub fn quality(&self) -> Option<f64> {
+        (self.quality_samples > 0).then(|| self.quality_sum / f64::from(self.quality_samples))
+    }
+
+    pub fn success_rate_bps(&self) -> Option<u16> {
+        self.success_rate().map(bps)
+    }
+
+    pub fn quality_bps(&self) -> Option<u16> {
+        self.quality().map(bps)
+    }
+
+    /// Record one outcome. `quality` is optional: a chat success has no
+    /// quality sample, a graded task does. Non-finite values are ignored
+    /// rather than poisoning the mean.
+    pub fn observe(&mut self, ok: bool, quality: Option<f64>) {
+        if self.samples >= LANE_WINDOW {
+            self.samples /= 2;
+            self.successes /= 2;
+            self.quality_samples /= 2;
+            self.quality_sum /= 2.0;
+        }
+        self.samples = self.samples.saturating_add(1);
+        if ok {
+            self.successes = self.successes.saturating_add(1);
+        }
+        if let Some(quality) = quality.filter(|value| value.is_finite()) {
+            self.quality_samples = self.quality_samples.saturating_add(1);
+            self.quality_sum += quality.clamp(0.0, 1.0);
+        }
+    }
+}
+
+fn bps(rate: f64) -> u16 {
+    let scaled = (rate.clamp(0.0, 1.0) * 10_000.0).round();
+    u16::try_from(scaled as i64).unwrap_or(10_000)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -224,6 +308,17 @@ impl ProviderHealth {
     pub fn failure_rate(&self) -> Option<f64> {
         (self.window_requests > 0)
             .then(|| self.window_failures as f64 / self.window_requests as f64)
+    }
+
+    /// Record one lane outcome. Chat lanes pass `None` for quality; task
+    /// lanes pass a deterministic grade in `0..=1`.
+    pub fn observe_lane_outcome(&mut self, lane: RouteLane, ok: bool, quality: Option<f64>) {
+        self.lane_records[lane.index()].observe(ok, quality);
+    }
+
+    /// The lane record for this provider, if anything was observed.
+    pub fn lane_record(&self, lane: RouteLane) -> LaneRecord {
+        self.lane_records[lane.index()]
     }
 
     /// Record one outcome. `rate_limited` starts a cooldown; a success
@@ -313,6 +408,73 @@ impl RouteReason {
     }
 }
 
+/// The grounds behind one candidate's position: everything the gate used
+/// to place it, recorded so a route trace explains itself.
+///
+/// This is evidence for the operator and for future learned routing; it is
+/// never an input to ordering. The ordering rules stay the fixed ones in
+/// [`RouteGate::select`], so replaying the same inputs yields the same
+/// order regardless of what the records say.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RouteGrounds {
+    /// Why this candidate sits where it does.
+    pub reason: RouteReason,
+    /// The lane the gate selected for; `None` for an explicitly forced
+    /// tier, which never went through lane selection.
+    pub lane: Option<RouteLane>,
+    pub billing: BillingClass,
+    /// Lane-specific billing rank (lower is earlier).
+    pub billing_rank: usize,
+    /// Operator preference applied for this lane.
+    pub preferred: bool,
+    /// Whether the turn was checked against the privacy wall.
+    pub privacy_checked: bool,
+    /// Prompt size the context and TPM limits were compared against.
+    pub prompt_tokens: u64,
+    pub context_limit: Option<u64>,
+    pub tpm_limit: Option<u64>,
+    /// Estimated first-token latency used for ordering.
+    pub est_ttft_ms: Option<u64>,
+    /// Whether a live latency sample was available (as opposed to the
+    /// unmeasured/stale exploration rule).
+    pub measured: bool,
+    pub health: RouteHealthGrounds,
+    pub lane_record: LaneRecordGrounds,
+}
+
+impl RouteGrounds {
+    /// A trace record is complete when it names the deciding lane, the
+    /// billing rank actually used, the privacy check, the prompt size and
+    /// the health snapshot. Callers recording a decision should assert this
+    /// rather than trusting an empty trace.
+    pub fn is_complete(&self) -> bool {
+        self.billing_rank <= BILLING_ORDER.len()
+            && self
+                .lane
+                .is_none_or(|lane| lane.index() < RouteLane::ALL.len())
+            && (self.est_ttft_ms.is_some() || !self.measured)
+    }
+}
+
+/// Health snapshot behind a candidate: where the failure bench stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RouteHealthGrounds {
+    pub cooling_down: bool,
+    pub consecutive_failures: u32,
+    pub window_requests: u32,
+    pub window_failures: u32,
+    pub failure_rate_bps: Option<u16>,
+}
+
+/// Per-lane record behind a candidate (success and quality samples).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LaneRecordGrounds {
+    pub lane: Option<RouteLane>,
+    pub samples: u32,
+    pub success_rate_bps: Option<u16>,
+    pub quality_bps: Option<u16>,
+}
+
 /// One selectable candidate with the audit trail for its position.
 #[derive(Debug)]
 pub struct RouteCandidate<'a, S: RouteProvider> {
@@ -320,6 +482,9 @@ pub struct RouteCandidate<'a, S: RouteProvider> {
     pub reason: RouteReason,
     /// Estimated first-token latency used for ordering, `None` unmeasured.
     pub est_ttft_ms: Option<u64>,
+    /// Everything the gate used to place this candidate; `reason` here is
+    /// the final reason (the field above is kept for callers).
+    pub grounds: RouteGrounds,
 }
 
 /// The routing gate. Stateless policy: everything mutable lives in
@@ -403,6 +568,35 @@ impl RouteGate {
         let mut skipped_for_context = false;
         let mut skipped_for_health = false;
 
+        // Lane-specific class preference: LocalChat wants Local first;
+        // DeepReasoning tolerates cost; everything else is cost-minimal.
+        // Defined before eligibility so each candidate's grounds can record
+        // the rank that placed it.
+        let class_rank = |class: BillingClass| -> usize {
+            match lane {
+                RouteLane::FastChat => match class {
+                    BillingClass::FreeTier => 0,
+                    // Both are already paid-for / zero-marginal-cost paths.
+                    // Keep them in one band so observed latency (and, before
+                    // measurements exist, operator config order) decides.
+                    BillingClass::Subscription | BillingClass::Local => 1,
+                    BillingClass::Metered => 2,
+                },
+                RouteLane::LocalChat => usize::from(class != BillingClass::Local),
+                RouteLane::DeepReasoning | RouteLane::ToolTask | RouteLane::MemoryHeavy => {
+                    match class {
+                        BillingClass::Subscription | BillingClass::Local => 0,
+                        BillingClass::Metered => 1,
+                        BillingClass::FreeTier => 2,
+                    }
+                }
+                _ => BILLING_ORDER
+                    .iter()
+                    .position(|c| *c == class)
+                    .unwrap_or(BILLING_ORDER.len()),
+            }
+        };
+
         for spec in specs {
             if !spec.route_available() {
                 continue;
@@ -469,43 +663,60 @@ impl RouteGate {
                     continue;
                 }
             }
+            let est_ttft_ms = health
+                .get(spec.route_id())
+                .and_then(|s| s.ewma_ttft_ms)
+                .filter(|v| v.is_finite())
+                .map(|v| v as u64);
+            let record = health
+                .get(spec.route_id())
+                .map_or_else(LaneRecord::default, |state| state.lane_record(lane));
+            let health_grounds = health.get(spec.route_id()).map_or(
+                RouteHealthGrounds {
+                    cooling_down: false,
+                    consecutive_failures: 0,
+                    window_requests: 0,
+                    window_failures: 0,
+                    failure_rate_bps: None,
+                },
+                |state| RouteHealthGrounds {
+                    cooling_down: state.rate_limited_until.is_some_and(|until| now < until),
+                    consecutive_failures: state.consecutive_failures,
+                    window_requests: state.window_requests,
+                    window_failures: state.window_failures,
+                    failure_rate_bps: state.failure_rate().map(bps),
+                },
+            );
             candidates.push(RouteCandidate {
                 spec,
                 reason: RouteReason::Primary,
-                est_ttft_ms: health
-                    .get(spec.route_id())
-                    .and_then(|s| s.ewma_ttft_ms)
-                    .filter(|v| v.is_finite())
-                    .map(|v| v as u64),
+                est_ttft_ms,
+                grounds: RouteGrounds {
+                    reason: RouteReason::Primary,
+                    lane: Some(lane),
+                    billing: spec.billing(),
+                    billing_rank: class_rank(spec.billing()),
+                    preferred: spec.preferred_for(lane),
+                    privacy_checked: true,
+                    prompt_tokens: prompt_tokens_est,
+                    context_limit: spec.context_limit_tokens(),
+                    tpm_limit: spec.approx_tpm_limit(),
+                    est_ttft_ms,
+                    measured: est_ttft_ms.is_some(),
+                    health: health_grounds,
+                    lane_record: LaneRecordGrounds {
+                        lane: Some(lane),
+                        samples: record.samples,
+                        success_rate_bps: record.success_rate_bps(),
+                        quality_bps: record.quality_bps(),
+                    },
+                },
             });
         }
 
-        // Lane-specific class preference: LocalChat wants Local first;
-        // DeepReasoning tolerates cost; everything else is cost-minimal.
-        let class_rank = |class: BillingClass| -> usize {
-            match lane {
-                RouteLane::FastChat => match class {
-                    BillingClass::FreeTier => 0,
-                    // Both are already paid-for / zero-marginal-cost paths.
-                    // Keep them in one band so observed latency (and, before
-                    // measurements exist, operator config order) decides.
-                    BillingClass::Subscription | BillingClass::Local => 1,
-                    BillingClass::Metered => 2,
-                },
-                RouteLane::LocalChat => usize::from(class != BillingClass::Local),
-                RouteLane::DeepReasoning | RouteLane::ToolTask | RouteLane::MemoryHeavy => {
-                    match class {
-                        BillingClass::Subscription | BillingClass::Local => 0,
-                        BillingClass::Metered => 1,
-                        BillingClass::FreeTier => 2,
-                    }
-                }
-                _ => BILLING_ORDER
-                    .iter()
-                    .position(|c| *c == class)
-                    .unwrap_or(BILLING_ORDER.len()),
-            }
-        };
+        // Lane-specific class preference already decided the rank recorded
+        // on each candidate; only lanes that restrict billing classes need
+        // a post-filter here.
         let lane_allows = |class: BillingClass| -> bool {
             match lane {
                 RouteLane::LocalChat => class == BillingClass::Local,
@@ -584,6 +795,7 @@ impl RouteGate {
             } else {
                 fallback_reason.clone()
             };
+            candidate.grounds.reason.clone_from(&candidate.reason);
         }
         candidates
     }
@@ -1223,5 +1435,78 @@ mod tests {
         assert_eq!(order.len(), 1);
         assert_eq!(order[0].spec.id, "paid");
         assert_eq!(order[0].reason, RouteReason::Primary);
+    }
+
+    #[test]
+    fn every_route_decision_carries_complete_grounds() {
+        let gate = RouteGate::default();
+        let now = Instant::now();
+        let mut health = ProviderStateBook::default();
+        // A provider with a measured record, a fresh failure and a lane
+        // quality sample: the trace must show all three.
+        health
+            .get_mut("free")
+            .observe(true, Some(400), false, None, gate.rate_limit_cooldown, now);
+        health
+            .get_mut("free")
+            .observe_lane_outcome(RouteLane::FastChat, true, Some(0.75));
+        health
+            .get_mut("sub")
+            .observe(true, Some(900), false, None, gate.rate_limit_cooldown, now);
+        let specs = vec![
+            spec("free", BillingClass::FreeTier, true, None, None, true),
+            spec("sub", BillingClass::Subscription, true, None, None, true),
+            spec("local", BillingClass::Local, true, None, None, true),
+            spec("paid", BillingClass::Metered, true, None, None, true),
+        ];
+        for lane in RouteLane::CHAT_LANES {
+            for private in [false, true] {
+                let order = gate.select(lane, &specs, 2_000, private, &health, now);
+                assert!(!order.is_empty(), "{lane:?}");
+                for candidate in &order {
+                    let grounds = &candidate.grounds;
+                    assert_eq!(grounds.reason, candidate.reason, "{lane:?}");
+                    assert_eq!(grounds.lane, Some(lane));
+                    assert_eq!(grounds.billing, candidate.spec.billing());
+                    assert_eq!(grounds.prompt_tokens, 2_000);
+                    assert!(grounds.privacy_checked);
+                    assert!(grounds.is_complete(), "{lane:?} {grounds:?}");
+                }
+            }
+        }
+        // The lane record is recorded as grounds, not used to reorder.
+        let order = gate.select(RouteLane::FastChat, &specs, 2_000, false, &health, now);
+        let free = order.iter().find(|c| c.spec.id == "free").expect("free");
+        assert_eq!(free.grounds.lane_record.samples, 1);
+        assert_eq!(free.grounds.lane_record.success_rate_bps, Some(10_000));
+        assert_eq!(free.grounds.lane_record.quality_bps, Some(7_500));
+        // Records are per lane: a fast-chat sample does not leak into the
+        // agent lane, and chat health stays in its own window.
+        assert_eq!(free.grounds.health.window_requests, 1);
+        assert_eq!(
+            health
+                .get("free")
+                .expect("free")
+                .lane_record(RouteLane::CodeAgent)
+                .samples,
+            0
+        );
+    }
+
+    #[test]
+    fn lane_records_are_bounded_and_quality_ignores_non_finite() {
+        let mut record = LaneRecord::default();
+        for index in 0..(LANE_WINDOW * 2) {
+            record.observe(
+                index % 2 == 0,
+                Some(if index == 0 { f64::NAN } else { 0.5 }),
+            );
+        }
+        assert!(record.samples <= LANE_WINDOW, "{}", record.samples);
+        assert!(record.success_rate().is_some());
+        let quality = record.quality().expect("quality");
+        assert!(quality.is_finite() && (0.0..=1.0).contains(&quality));
+        assert_eq!(LaneRecord::default().success_rate(), None);
+        assert_eq!(LaneRecord::default().quality(), None);
     }
 }

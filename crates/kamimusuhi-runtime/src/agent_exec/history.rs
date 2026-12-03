@@ -42,6 +42,15 @@ pub struct HistoryRecord {
     /// ran in shadow (`executor:model`).
     #[serde(default)]
     pub shadow_choice: Option<String>,
+    /// Root task of a spawned tree (`None` for a root itself). Together
+    /// with `depth` this bounds sub-agent budgets and lets a run be audited
+    /// as one tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub depth: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +387,9 @@ mod tests {
             files_touched: 0,
             eval: None,
             shadow_choice: None,
+            root_id: None,
+            parent_id: None,
+            depth: 0,
         }
     }
 

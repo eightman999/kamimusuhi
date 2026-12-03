@@ -433,6 +433,9 @@ mod tests {
             files_touched: 0,
             eval: None,
             shadow_choice: None,
+            root_id: None,
+            parent_id: None,
+            depth: 0,
         }
     }
 

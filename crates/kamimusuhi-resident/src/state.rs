@@ -142,6 +142,11 @@ pub struct RouteEvent {
     pub skipped: Vec<RouteSkip>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_reason: Option<&'static str>,
+    /// Why the selected candidate stood where it did: lane, billing rank,
+    /// privacy check, prompt size, health snapshot and the provider's
+    /// per-lane record. Recorded at decision time; never used to reorder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grounds: Option<kamimusuhi_runtime::route_gate::RouteGrounds>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity: Option<ProviderAdmission>,
     pub latency_ms: u64,
@@ -192,8 +197,9 @@ pub struct Shared {
     pub last_route: RwLock<Option<RouteEvent>>,
     /// Bounded local usage history, independent of the NAS delivery spool.
     pub usage: crate::usage::UsageStore,
-    /// Live request observations consumed by the shared RouteGate.
-    pub route_health: Mutex<ProviderStateBook>,
+    /// Live request observations consumed by the shared RouteGate. Shared
+    /// with the task plane so agent-lane outcomes land in the same book.
+    pub route_health: std::sync::Arc<Mutex<ProviderStateBook>>,
     pub(crate) provider_capacity: crate::provider_capacity::ProviderCapacity,
     /// Persistent production spend guard. Metered calls hold this lock for
     /// the duration of the call so concurrent fallbacks cannot overbook a cap.
@@ -280,6 +286,10 @@ impl Shared {
         let approvals = crate::approvals::ApprovalQueue::load(
             config.paths.current_state().join("approvals.json"),
         );
+        // Chat lanes and agent lanes share one health book: the router
+        // records chat outcomes, the task plane records per-lane task
+        // outcomes, and both are read (never reordered by) the route gate.
+        let route_health = std::sync::Arc::new(Mutex::new(ProviderStateBook::default()));
         Self {
             workspace_mutation: Mutex::new(()),
             usage: crate::usage::UsageStore::open(
@@ -300,10 +310,10 @@ impl Shared {
                 &config.paths.current_state().join("delegations.sqlite"),
             ),
             task_plane: config.task_plane.as_ref().map(|plane| {
-                std::sync::Arc::new(crate::task_orchestrator::TaskPlane::new(
-                    plane.clone(),
-                    &config.paths,
-                ))
+                std::sync::Arc::new(
+                    crate::task_orchestrator::TaskPlane::new(plane.clone(), &config.paths)
+                        .with_route_health(std::sync::Arc::clone(&route_health)),
+                )
             }),
             commitments: crate::commitments::Commitments::load(
                 config.paths.current_state().join("commitments.json"),
@@ -347,7 +357,7 @@ impl Shared {
             memory_stall: RwLock::new(json!({"state": "disabled"})),
             snapshot: RwLock::new(Value::Null),
             last_route: RwLock::new(None),
-            route_health: Mutex::new(ProviderStateBook::default()),
+            route_health,
             cost_guard: Mutex::new(cost_guard),
             requests: AtomicU64::new(0),
         }

@@ -28,12 +28,14 @@ use kamimusuhi_runtime::agent_exec::history::{
 };
 use kamimusuhi_runtime::agent_exec::{
     self as ax, AgentBilling, ExecutorConfig, ExecutorRegistry, ExecutorSpec, ModelCatalog, RunEnd,
-    TaskEvent, TaskExecutor, TaskKind, TaskOutcome, TaskPermissions, TaskRequest,
+    TaskEvent, TaskEvidenceStore, TaskExecutor, TaskKind, TaskOutcome, TaskPermissions,
+    TaskRequest,
 };
-use serde::Deserialize;
+use kamimusuhi_runtime::route_gate::{ProviderStateBook, RouteLane};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{PathsConfig, RoutingMode, TaskPlaneConfig};
+use crate::config::{PathsConfig, RoutingMode, SubAgentBudget, TaskPlaneConfig};
 use crate::spool::Spool;
 use crate::state::Shared;
 use crate::task_ledger::{CostLedger, HistoryStore, Reservation, TOTAL};
@@ -147,6 +149,8 @@ pub struct TaskPlane {
     auth_failures: Mutex<HashMap<String, u64>>,
     auth_failures_path: PathBuf,
     results_dir: PathBuf,
+    /// Attributed external evidence ingested from finished results.
+    evidence: TaskEvidenceStore,
     /// Cancel flags of queued and running tasks.
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
     slots: Mutex<Slots>,
@@ -154,6 +158,8 @@ pub struct TaskPlane {
     /// Verified completion statistics and live load, used for workflow
     /// executor ranking. Updated under the same slots → stats lock order.
     executor_stats: Mutex<HashMap<String, ExecutorStat>>,
+    /// Shared with the chat router: per-lane success/quality records.
+    route_health: Option<Arc<Mutex<ProviderStateBook>>>,
     force_refresh: AtomicBool,
     ledger: CostLedger,
     history: HistoryStore,
@@ -315,16 +321,57 @@ impl TaskPlane {
             catalog: Mutex::new(catalog),
             catalog_path,
             results_dir: paths.current_state().join("task-results"),
+            evidence: TaskEvidenceStore::new(paths.current_state().join("task-evidence")),
             running: Mutex::new(HashMap::new()),
             slots: Mutex::new(Slots::default()),
             slot_freed: Condvar::new(),
             executor_stats: Mutex::new(HashMap::new()),
+            route_health: None,
             force_refresh: AtomicBool::new(true),
             ledger: CostLedger::load(paths.current_state().join("task-cost-ledger.json")),
             history: HistoryStore::new(paths.current_state()),
             workflows: workflow::Store::new(&paths.current_state().join("task-workflows.sqlite")),
             worktrees_dir: paths.root.join("worktrees"),
             config,
+        }
+    }
+
+    /// Share the router's provider health book so agent-lane outcomes land
+    /// where the route gate reads them. Optional: a bare task plane (tests,
+    /// embedders) simply does not publish lane records.
+    pub fn with_route_health(mut self, health: Arc<Mutex<ProviderStateBook>>) -> Self {
+        self.route_health = Some(health);
+        self
+    }
+
+    fn budget(&self) -> SubAgentBudget {
+        self.config.sub_agent_budget.clone()
+    }
+
+    /// Record one verified task outcome on its lane. `provider` is the
+    /// `executor:model` label when known; the executor name is recorded too
+    /// so per-harness and per-model views both exist. Quality is a
+    /// deterministic grade (evaluation pass/fail), never the harness's own
+    /// success claim.
+    fn observe_lane_outcome(
+        &self,
+        lane: RouteLane,
+        executor: &str,
+        model: Option<&str>,
+        ok: bool,
+        quality: Option<f64>,
+    ) {
+        let Some(health) = &self.route_health else {
+            return;
+        };
+        let mut health = health.lock().unwrap_or_else(|p| p.into_inner());
+        health
+            .get_mut(executor)
+            .observe_lane_outcome(lane, ok, quality);
+        if let Some(model) = model {
+            health
+                .get_mut(&format!("{executor}:{model}"))
+                .observe_lane_outcome(lane, ok, quality);
         }
     }
 
@@ -772,6 +819,40 @@ impl Drop for RunningTask<'_> {
     }
 }
 
+/// Where a task sits in a spawned tree. A root delegation is depth 0 and
+/// is its own root; a sub-task names its parent and carries the root's id so
+/// depth, fan-out and spend can be bounded and audited together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLineage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub depth: u32,
+}
+
+impl TaskLineage {
+    fn from_detail(detail: &Value) -> Self {
+        Self {
+            root_id: detail["root_id"].as_str().map(str::to_owned),
+            parent_id: detail["parent_id"].as_str().map(str::to_owned),
+            depth: u32::try_from(detail["depth"].as_u64().unwrap_or(0)).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn is_sub_task(&self) -> bool {
+        self.depth > 0 || self.parent_id.is_some()
+    }
+}
+
+/// Result of the pre-admission budget check, kept for the audit record.
+struct BudgetPass {
+    lineage: TaskLineage,
+    children: u32,
+    spent_usd: Option<f64>,
+}
+
 /// Everything a worker needs, detached from `Shared`.
 struct Job {
     plane: Arc<TaskPlane>,
@@ -791,6 +872,7 @@ struct Job {
     slot: Option<RunSlot>,
     /// For write tasks: the worktree to continue in (else a new one).
     reuse_worktree: Option<Worktree>,
+    lineage: TaskLineage,
 }
 
 /// A task about to be admitted: what to run, where, on what, and why.
@@ -805,6 +887,7 @@ struct Start {
     eval: Option<(String, EvalCase)>,
     shadow_choice: Option<String>,
     reuse_worktree: Option<Worktree>,
+    lineage: TaskLineage,
 }
 
 fn parse_kind(value: &Value) -> Result<TaskKind, (u16, Value)> {
@@ -879,6 +962,167 @@ fn select_task(
     }
 }
 
+/// A sub-task's lineage from the optional `parent_id` argument. A root
+/// delegation has no lineage yet; its own id becomes the root at creation.
+fn parent_lineage(shared: &Shared, args: &Value) -> Result<TaskLineage, (u16, Value)> {
+    let Some(parent_id) = args["parent_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(TaskLineage::default());
+    };
+    let Some(parent) = shared.tasks.get(parent_id) else {
+        return Err((404, json!({"error": format!("no parent task {parent_id}")})));
+    };
+    if parent.kind != "delegated" {
+        return Err((
+            400,
+            json!({"error": format!("{parent_id} は委譲タスクではない")}),
+        ));
+    }
+    let base = TaskLineage::from_detail(&parent.detail);
+    // A root task created before lineage existed is its own root.
+    let root = base.root_id.clone().unwrap_or_else(|| parent.id.clone());
+    Ok(TaskLineage {
+        root_id: Some(root),
+        parent_id: Some(parent.id),
+        depth: base.depth.saturating_add(1),
+    })
+}
+
+fn audit_budget(
+    spool: &Spool,
+    decision: &str,
+    task_id: Option<&str>,
+    pass: &BudgetPass,
+    caps: &SubAgentBudget,
+    reason: Option<&str>,
+) {
+    let _ = spool.append_sync(
+        "logs/task-budget",
+        json!({
+            "at": iso8601(unix_now()),
+            "event": decision,
+            "task_id": task_id,
+            "root_id": pass.lineage.root_id,
+            "parent_id": pass.lineage.parent_id,
+            "depth": pass.lineage.depth,
+            "caps": {
+                "max_depth": caps.max_depth,
+                "max_children_per_root": caps.max_children_per_root,
+                "max_usd_per_root": caps.max_usd_per_root,
+            },
+            "children": pass.children,
+            "spent_usd": pass.spent_usd,
+            "reason": reason,
+        }),
+    );
+}
+
+/// Depth, fan-out and subtree-spend caps for a task that spawns sub-tasks.
+///
+/// Called before admission, so a denied sub-task never takes a slot or a
+/// quota reservation. The decision is audited either way. Cost is measured
+/// from completed history for the root; a task's own eventual cost is added
+/// when it finishes, so the cap stops further spawning rather than
+/// predicting every future charge (the ledger's quota remains the hard
+/// spend limit).
+fn check_sub_agent_budget(
+    shared: &Shared,
+    plane: &TaskPlane,
+    lineage: &TaskLineage,
+) -> Result<BudgetPass, (u16, Value)> {
+    let caps = plane.budget();
+    let mut pass = BudgetPass {
+        lineage: lineage.clone(),
+        children: 0,
+        spent_usd: None,
+    };
+    if !lineage.is_sub_task() {
+        return Ok(pass);
+    }
+    let Some(root) = lineage.root_id.clone().filter(|root| !root.is_empty()) else {
+        let error = json!({"error": "sub-task lineage has no root"});
+        let _ = shared.spool.append_sync(
+            "logs/task-budget",
+            json!({"at": iso8601(unix_now()), "event": "denied", "task_id": null,
+                   "root_id": null, "parent_id": pass.lineage.parent_id,
+                   "depth": pass.lineage.depth, "reason": "missing_root",
+                   "caps": {"max_depth": caps.max_depth,
+                            "max_children_per_root": caps.max_children_per_root,
+                            "max_usd_per_root": caps.max_usd_per_root}}),
+        );
+        return Err((400, error));
+    };
+    pass.children = shared
+        .tasks
+        .list(true)
+        .iter()
+        .filter(|task| {
+            task["kind"] == "delegated"
+                && task["detail"]["root_id"].as_str() == Some(root.as_str())
+                && task["id"].as_str() != Some(root.as_str())
+        })
+        .count()
+        .try_into()
+        .unwrap_or(u32::MAX);
+    if lineage.depth > caps.max_depth {
+        audit_budget(
+            &shared.spool,
+            "denied",
+            None,
+            &pass,
+            &caps,
+            Some("max_depth"),
+        );
+        let error = format!(
+            "sub-agent budget: depth {} > max_depth {}",
+            lineage.depth, caps.max_depth
+        );
+        return Err((429, json!({"error": error})));
+    }
+    if pass.children >= caps.max_children_per_root {
+        audit_budget(
+            &shared.spool,
+            "denied",
+            None,
+            &pass,
+            &caps,
+            Some("max_children_per_root"),
+        );
+        let error = format!(
+            "sub-agent budget: {} sub-tasks in root {root} (max {})",
+            pass.children, caps.max_children_per_root
+        );
+        return Err((429, json!({"error": error})));
+    }
+    if let Some(cap) = caps.max_usd_per_root {
+        let spent: f64 = plane
+            .history
+            .snapshot()
+            .records
+            .iter()
+            .filter(|record| record.root_id.as_deref() == Some(root.as_str()))
+            .filter_map(|record| record.usd)
+            .sum();
+        pass.spent_usd = Some(spent);
+        if spent >= cap {
+            audit_budget(
+                &shared.spool,
+                "denied",
+                None,
+                &pass,
+                &caps,
+                Some("max_usd_per_root"),
+            );
+            let error = format!("sub-agent budget: root {root} spent ${spent:.4} (max ${cap:.4})");
+            return Err((429, json!({"error": error})));
+        }
+    }
+    Ok(pass)
+}
+
 /// The single admission path for delegation, continuation and
 /// evaluation: budget and quota checks, the board task, the worker.
 fn start_task(
@@ -949,6 +1193,15 @@ fn start_admitted_task(
         executor,
         reservation,
     } = admission;
+    // A sub-task is admitted only inside the depth, fan-out and spend caps;
+    // a denial refunds the reservation and is audited.
+    let mut budget = match check_sub_agent_budget(shared, plane, &start.lineage) {
+        Ok(pass) => pass,
+        Err(error) => {
+            plane.ledger.settle(&reservation, None, None, true);
+            return Err(error);
+        }
+    };
     let spec = executor.spec();
     let selection = start.selection;
     let model_ref = selection
@@ -975,6 +1228,8 @@ fn start_admitted_task(
         "worktree": start.reuse_worktree.as_ref().map(|w| w.path.display().to_string()),
         "branch": start.reuse_worktree.as_ref().map(|w| w.branch.clone()),
         "base_commit": start.reuse_worktree.as_ref().map(|w| w.base.clone()),
+        "parent_id": start.lineage.parent_id,
+        "depth": start.lineage.depth,
     });
     if let Some((check, _)) = &workflow {
         detail["workflow_id"] = json!(check.workflow_id);
@@ -999,6 +1254,43 @@ fn start_admitted_task(
     } else {
         (None, None, shared.tasks.create(&shared.spool, new))
     };
+    // A root is its own root; a sub-task keeps the root it was given.
+    let lineage = TaskLineage {
+        root_id: Some(
+            start
+                .lineage
+                .root_id
+                .clone()
+                .unwrap_or_else(|| task_id.clone()),
+        ),
+        parent_id: start.lineage.parent_id.clone(),
+        depth: start.lineage.depth,
+    };
+    budget.lineage = lineage.clone();
+    audit_budget(
+        &shared.spool,
+        "admitted",
+        Some(&task_id),
+        &budget,
+        &plane.budget(),
+        None,
+    );
+    shared.tasks.update(
+        &shared.spool,
+        &task_id,
+        None,
+        None,
+        Some(json!({
+            "root_id": lineage.root_id,
+            "parent_id": lineage.parent_id,
+            "depth": lineage.depth,
+            "budget": {
+                "max_depth": plane.budget().max_depth,
+                "max_children_per_root": plane.budget().max_children_per_root,
+                "max_usd_per_root": plane.budget().max_usd_per_root,
+            },
+        })),
+    );
     let mut request = start.request;
     request.task_id.clone_from(&task_id);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1015,6 +1307,8 @@ fn start_admitted_task(
         "billing": selection.billing.as_str(),
         "routing": selection.reason,
         "warnings": selection.warnings,
+        "root_id": lineage.root_id,
+        "depth": lineage.depth,
         "message": "タスクに回した。結果は task_status で確認できる（完了を待たずに会話を続けてよい）",
     });
     let job = Job {
@@ -1034,6 +1328,7 @@ fn start_admitted_task(
         workflow: check,
         slot,
         reuse_worktree: start.reuse_worktree,
+        lineage,
     };
     let spawned = std::thread::Builder::new()
         .name(format!("task-{task_id}"))
@@ -1160,6 +1455,10 @@ fn delegate_in_turn(shared: &Shared, args: &Value, by: &str, turn: Option<&str>)
         model: selection.model.clone(),
         resume_session: None,
     };
+    let lineage = match parent_lineage(shared, args) {
+        Ok(lineage) => lineage,
+        Err(error) => return error,
+    };
     let start = Start {
         title: format!("委譲: {objective}"),
         request,
@@ -1171,6 +1470,7 @@ fn delegate_in_turn(shared: &Shared, args: &Value, by: &str, turn: Option<&str>)
         eval: None,
         shadow_choice,
         reuse_worktree: None,
+        lineage,
     };
     match start_task(shared, &plane, start) {
         Ok(reply) => (200, reply),
@@ -1306,6 +1606,15 @@ pub fn continue_task(shared: &Shared, args: &Value, by: &str) -> (u16, Value) {
         eval: None,
         shadow_choice: None,
         reuse_worktree,
+        lineage: TaskLineage {
+            root_id: Some(
+                TaskLineage::from_detail(detail)
+                    .root_id
+                    .unwrap_or_else(|| original.id.clone()),
+            ),
+            parent_id: Some(original.id.clone()),
+            depth: TaskLineage::from_detail(detail).depth.saturating_add(1),
+        },
     };
     match start_task(shared, &plane, start) {
         Ok(reply) => (200, reply),
@@ -1331,6 +1640,7 @@ fn run_job(job: Job) {
         workflow,
         slot,
         reuse_worktree,
+        lineage,
     } = job;
     let mut request = request;
     let task_id = request.task_id.clone();
@@ -1541,6 +1851,25 @@ fn run_job(job: Job) {
             files_changed.len(),
         )
     });
+    let lineage_value = json!({
+        "root_id": lineage.root_id.clone(),
+        "parent_id": lineage.parent_id.clone(),
+        "depth": lineage.depth,
+    });
+    let provenance_value = json!({
+        "node": node,
+        "requested_by": by,
+        "workspace": workspace_name,
+        "permissions": request.permissions.as_str(),
+        "routing": selection.reason,
+        "shadow_routing": shadow_choice,
+        "root_id": lineage.root_id.clone(),
+        "parent_id": lineage.parent_id.clone(),
+        "depth": lineage.depth,
+        "harness_version": entry.and_then(|c| c.harness_version.clone()),
+        "started_at": iso8601(started_at),
+        "finished_at": iso8601(finished_at),
+    });
     let mut record = json!({
         "evidence_id": evidence_id,
         "kind": "external_task_result",
@@ -1575,17 +1904,8 @@ fn run_job(job: Job) {
         "duration_ms": outcome.duration_ms,
         "exit_code": outcome.exit_code,
         "eval": grade,
-        "provenance": {
-            "node": node,
-            "requested_by": by,
-            "workspace": workspace_name,
-            "permissions": request.permissions.as_str(),
-            "routing": selection.reason,
-            "shadow_routing": shadow_choice,
-            "harness_version": entry.and_then(|c| c.harness_version.clone()),
-            "started_at": iso8601(started_at),
-            "finished_at": iso8601(finished_at),
-        },
+        "lineage": lineage_value,
+        "provenance": provenance_value,
     });
     // Write tasks: where the work is.
     record["worktree"] = json!(worktree.as_ref().map(|w| w.path.display().to_string()));
@@ -1598,6 +1918,22 @@ fn run_job(job: Job) {
         record["workflow"] = json!({"id": check.workflow_id, "step": check.step_id,
             "artifact_check_passed": verification});
     }
+    // Ingest as attributed external evidence (report, diff, log) into the
+    // evidence library. This is evidence, never belief: the manifest states
+    // that it does not count as validation, and a failure to ingest is
+    // recorded rather than turning the harness's own claim into proof.
+    match plane.evidence.ingest(&record, finished_at) {
+        Ok(outcome) => {
+            record["evidence_ingest"] = outcome.summary();
+            let _ = spool.append_sync("logs/task-evidence", outcome.manifest.workspace_item());
+        }
+        Err(error) => {
+            record["evidence_ingest"] = json!({
+                "error": error.to_string(),
+                "counts_as_validation": false,
+            });
+        }
+    }
     let stored = plane.store_result(&spool, &record);
     if workflow.is_some() && !stored {
         status = TaskStatus::Failed;
@@ -1609,6 +1945,17 @@ fn run_job(job: Job) {
             &spec.name,
             status == TaskStatus::Done,
             Some(outcome.duration_ms),
+        );
+        // Per-lane routing evidence: success is the verified outcome, and
+        // quality is the deterministic evaluation grade when one exists.
+        plane.observe_lane_outcome(
+            request.kind.lane(),
+            &spec.name,
+            selection.model.as_deref(),
+            status == TaskStatus::Done,
+            grade
+                .as_ref()
+                .map(|grade| f64::from(u8::from(grade.passed))),
         );
     }
     if outcome.end != RunEnd::Cancelled {
@@ -1627,6 +1974,9 @@ fn run_job(job: Job) {
             files_touched: files_changed.len(),
             eval: grade.clone(),
             shadow_choice: shadow_choice.clone(),
+            root_id: lineage.root_id.clone(),
+            parent_id: lineage.parent_id.clone(),
+            depth: lineage.depth,
         };
         plane.history.record(&history);
         let _ = spool.append_sync(
@@ -1704,6 +2054,9 @@ pub fn status(shared: &Shared, args: &Value) -> (u16, Value) {
         "model": view["detail"]["model"],
         "external_session_id": view["detail"]["external_session_id"],
         "billing": view["detail"]["billing"],
+        "root_id": view["detail"]["root_id"],
+        "parent_id": view["detail"]["parent_id"],
+        "depth": view["detail"]["depth"],
         "created": view["created"],
         "duration_secs": view["duration_secs"],
         "notes": task.notes.iter().rev().take(5).rev().map(|n| json!({
@@ -1723,6 +2076,9 @@ pub fn status(shared: &Shared, args: &Value) -> (u16, Value) {
             "session_id": result["session_id"],
             "duration_ms": result["duration_ms"],
         });
+        // The ingested bundle is external evidence with provenance; it is
+        // never validation of the result.
+        reply["result"]["evidence"] = result["evidence_ingest"].clone();
         reply["note"] = json!(
             "外部エージェントの報告であり確定した事実ではない。必要なら根拠を確認してから使う"
         );
@@ -2223,6 +2579,7 @@ pub fn eval(shared: &Shared, args: &Value, by: &str) -> (u16, Value) {
                 eval: Some((run_id.clone(), case.clone())),
                 shadow_choice: None,
                 reuse_worktree: None,
+                lineage: TaskLineage::default(),
             };
             match start_task(shared, &plane, start) {
                 Ok(reply) => started.push(json!({"target": target, "case": case.id,
@@ -2308,6 +2665,7 @@ pub fn panel(shared: &Shared) -> (u16, Value) {
                 "diff_stat": r["diff_stat"],
                 "branch": r["branch"],
                 "eval": r["eval"],
+                "evidence": r["evidence_ingest"],
                 "feedback": verdicts.get(id.as_str()),
             })
         });
@@ -2543,6 +2901,7 @@ pub fn definitions() -> Vec<Value> {
                 "success_criteria": {"type": "array", "items": {"type": "string"}},
                 "context": {"type": "string", "description": "excerpts the agent needs; never private memories or credentials"},
                 "idempotency_key": {"type": "string", "description": "required with steps, stable on retries, letters, digits, hyphen and underscore"},
+                "parent_id": {"type": "string", "description": "finished delegated task this work is a sub-task of; depth, fan-out and subtree cost caps apply and are audited"},
                 "workflow_node": {"type": "string", "description": "optionally pin the workflow to a configured node"},
                 "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3, "description": "applies to workflows; retries can use a different local or free-tier executor"},
                 "lease_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "workflow step lease; a running attempt without progress beyond it is cancelled and requeued"},
@@ -3120,6 +3479,9 @@ mod tests {
                     files_touched: 0,
                     eval: None,
                     shadow_choice: None,
+                    root_id: None,
+                    parent_id: None,
+                    depth: 0,
                 });
             }
             let id = delegate_ok(&shared, json!({"objective": "x", "kind": "research"}));
@@ -3624,6 +3986,153 @@ mod tests {
             "unknown cost stays unknown"
         );
         assert!(record["provenance"]["started_at"].is_string());
+        // The result is ingested as attributed external evidence: report and
+        // log materialised, provenance copied, and never counted as
+        // validation.
+        let evidence = &result["evidence"];
+        assert_eq!(evidence["domain"], "EXTERNAL_RESOURCE_RESULT");
+        assert_eq!(evidence["counts_as_validation"], false);
+        assert_eq!(evidence["deduplicated"], false);
+        let manifest_path = evidence["manifest"].as_str().expect("manifest path");
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(manifest_path).expect("manifest")).expect("json");
+        assert_eq!(manifest["schema"], "kamimusuhi.task-evidence.v1");
+        assert_eq!(manifest["domain"], "EXTERNAL_RESOURCE_RESULT");
+        assert_eq!(manifest["trust"], "external_content");
+        assert_eq!(manifest["authority"], "external_material");
+        assert_eq!(manifest["counts_as_validation"], false);
+        assert_eq!(manifest["validation_status"], "unvalidated");
+        assert_eq!(manifest["provenance"]["node"], "test");
+        assert_eq!(manifest["provenance"]["workspace"], "ws");
+        assert_eq!(manifest["provenance"]["executor"], "fake");
+        assert_eq!(manifest["provenance"]["root_id"], id);
+        let kinds: Vec<&str> = manifest["artifacts"]
+            .as_array()
+            .expect("artifacts")
+            .iter()
+            .filter_map(|artifact| artifact["kind"].as_str())
+            .collect();
+        assert_eq!(kinds, ["report", "log"]);
+        // The same task's result is also recorded on its lane: a completed
+        // ResearchAgent task with no evaluation grade has success but no
+        // quality sample.
+        let lane = shared
+            .route_health
+            .lock()
+            .unwrap()
+            .get("fake")
+            .expect("lane record")
+            .lane_record(kamimusuhi_runtime::route_gate::RouteLane::ResearchAgent);
+        assert_eq!(lane.samples, 1);
+        assert_eq!(lane.success_rate_bps(), Some(10_000));
+        assert_eq!(lane.quality_bps(), None);
+    }
+
+    fn budget_events(shared: &Shared) -> Vec<Value> {
+        let dir = shared.spool.root().join("logs/task-budget").join("test");
+        let mut events = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            events.extend(
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok()),
+            );
+        }
+        events
+    }
+
+    #[test]
+    fn sub_agent_budget_caps_depth_and_fanout_with_an_audit_trail() {
+        let (shared, _dir) = fixture_with(
+            false,
+            &json!({"sub_agent_budget": {"max_depth": 1, "max_children_per_root": 2}}),
+            &json!({}),
+        );
+        let root = delegate_ok(&shared, json!({"objective": "root"}));
+        let child = delegate_ok(&shared, json!({"objective": "child", "parent_id": root}));
+        let task = shared.tasks.get(&child).expect("child");
+        assert_eq!(task.detail["root_id"], root);
+        assert_eq!(task.detail["parent_id"], root);
+        assert_eq!(task.detail["depth"], 1);
+
+        // A grandchild is one level too deep.
+        let (_, denied) = tool(
+            &shared,
+            "task_delegate",
+            &json!({"objective": "grand", "parent_id": child}),
+            None,
+        );
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(
+            denied["error"].as_str().unwrap().contains("max_depth"),
+            "{denied}"
+        );
+
+        // The root may spawn two children, not three.
+        let _second = delegate_ok(&shared, json!({"objective": "child 2", "parent_id": root}));
+        let (_, denied) = tool(
+            &shared,
+            "task_delegate",
+            &json!({"objective": "child 3", "parent_id": root}),
+            None,
+        );
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(
+            denied["error"].as_str().unwrap().contains("sub-tasks"),
+            "{denied}"
+        );
+
+        for id in [&root, &child] {
+            let _ = wait_finished(&shared, id.as_str());
+        }
+        let events = budget_events(&shared);
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event"] == "admitted" && event["root_id"] == root.as_str()),
+            "admission is audited: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event"] == "denied" && event["reason"] == "max_depth"),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event"] == "denied"
+                    && event["reason"] == "max_children_per_root"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_root_spend_cap_stops_further_sub_tasks() {
+        let (shared, _dir) = fixture_with(
+            false,
+            &json!({"sub_agent_budget": {"max_usd_per_root": 0.0}}),
+            &json!({}),
+        );
+        let root = delegate_ok(&shared, json!({"objective": "root"}));
+        let (_, denied) = tool(
+            &shared,
+            "task_delegate",
+            &json!({"objective": "child", "parent_id": root}),
+            None,
+        );
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(
+            denied["error"].as_str().unwrap().contains("spent"),
+            "{denied}"
+        );
+        let _ = wait_finished(&shared, &root);
+        assert!(
+            budget_events(&shared)
+                .iter()
+                .any(|event| event["event"] == "denied" && event["reason"] == "max_usd_per_root"),
+            "a spend denial is audited"
+        );
     }
 
     #[test]
