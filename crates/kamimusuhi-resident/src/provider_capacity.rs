@@ -945,11 +945,8 @@ mod tests {
         let peek = capacity.peek("p", Some(&limits));
         assert!(peek.window_exhausted, "token ceiling reached");
         assert_eq!(peek.min_headroom_ratio, 0.0);
-        let denied = capacity
-            .acquire("p", Some(&limits), None)
-            .unwrap()
-            .admit()
-            .err();
+        // The TOCTOU guard denies window-exhausted groups at acquire time.
+        let denied = capacity.acquire("p", Some(&limits), None).err();
         assert_eq!(denied, Some(Denied::WindowExhausted));
     }
 
