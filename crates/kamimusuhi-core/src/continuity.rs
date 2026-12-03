@@ -264,6 +264,17 @@ pub trait ContinuityStore: Send + Sync {
 
     fn audit_events(&self, individual_id: IndividualId)
     -> Result<Vec<AuditEvent>, ContinuityError>;
+
+    /// The durable history the self and dream lanes need. Stores that cannot
+    /// answer return `Ok(None)`, and the self policy fails closed on absent
+    /// history — absence is never treated as an empty ledger.
+    fn policy_history(
+        &self,
+        individual_id: IndividualId,
+    ) -> Result<Option<crate::self_model::PolicyHistory>, ContinuityError> {
+        let _ = individual_id;
+        Ok(None)
+    }
 }
 
 /// The canonical store as the kernel needs it: lineage plus the two
@@ -341,6 +352,7 @@ impl<S: CanonicalStore, P: MutationPolicy, C: Clock> ContinuityKernel<S, P, C> {
             evidence,
             supersedes_target,
             upstream_targets,
+            history: self.store.policy_history(proposal.individual_id)?,
         };
         let decision = self.policy.decide(proposal, &context)?;
         if decision.disposition == Disposition::Accept {

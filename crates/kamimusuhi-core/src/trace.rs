@@ -97,6 +97,10 @@ pub enum TraceEventKind {
     /// promotion proposals through the ordinary kernel path.
     #[serde(rename = "sleep.cycle")]
     SleepCycle,
+    /// A dream cycle ran (phase-3 W14). Deterministic recombination of
+    /// selected episodes; output only ever leaves as typed proposals.
+    #[serde(rename = "dream.cycle")]
+    DreamCycle,
     #[serde(rename = "response.emitted")]
     ResponseEmitted,
 }
@@ -124,6 +128,7 @@ impl TraceEventKind {
             Self::WorkspaceAssembled => "workspace.assembled",
             Self::InspectInvoked => "inspect.invoked",
             Self::SleepCycle => "sleep.cycle",
+            Self::DreamCycle => "dream.cycle",
             Self::ResponseEmitted => "response.emitted",
         }
     }
@@ -160,6 +165,7 @@ impl FromStr for TraceEventKind {
             "workspace.assembled" => Self::WorkspaceAssembled,
             "inspect.invoked" => Self::InspectInvoked,
             "sleep.cycle" => Self::SleepCycle,
+            "dream.cycle" => Self::DreamCycle,
             "response.emitted" => Self::ResponseEmitted,
             other => return Err(UnknownVocabulary::new("trace_event_kind", other)),
         })

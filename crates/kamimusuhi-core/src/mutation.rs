@@ -19,6 +19,7 @@ use crate::ids::{EvidenceId, IndividualId, MemoryId, PolicyVersion, ProposalId};
 use crate::memory::StateRecordFacts;
 use crate::persona::ProposalDraft;
 use crate::retention::{RetentionDecision, RetentionPolicyV0, RetentionReason};
+use crate::self_model::PolicyHistory;
 use crate::time::UtcTimestamp;
 
 /// Durable state domain a proposal targets.
@@ -434,6 +435,23 @@ pub enum ReasonCode {
     /// A belief cites upstream state in a different domain (or subject) than
     /// the belief itself.
     BeliefDomainMismatch,
+    /// Dream-labelled content was offered to the baseline policy. Dream output
+    /// is permanently internally generated and may only travel through the
+    /// dream/self policy lane (phase-3 W14).
+    DreamRequiresPolicyV1,
+    /// A self-domain change arrived while the policy window's application
+    /// budget was exhausted.
+    SelfRateLimited,
+    /// A self-domain change (or the window's cumulative change) exceeded the
+    /// bounded change magnitude.
+    SelfMagnitudeExceeded,
+    /// A self-domain change violated a structural invariant: not internally
+    /// generated, missing or dishonest magnitude, protected field rewritten,
+    /// no content change, ...
+    SelfInvariantViolation,
+    /// The store could not supply the self-domain ledger the policy needs to
+    /// decide. Absent history is not treated as an empty history.
+    SelfLedgerUnavailable,
     MalformedProposal,
 }
 
@@ -463,6 +481,11 @@ impl ReasonCode {
             Self::BeliefCycle => "BELIEF_CYCLE",
             Self::BeliefOrphan => "BELIEF_ORPHAN",
             Self::BeliefDomainMismatch => "BELIEF_DOMAIN_MISMATCH",
+            Self::DreamRequiresPolicyV1 => "DREAM_REQUIRES_POLICY_V1",
+            Self::SelfRateLimited => "SELF_RATE_LIMITED",
+            Self::SelfMagnitudeExceeded => "SELF_MAGNITUDE_EXCEEDED",
+            Self::SelfInvariantViolation => "SELF_INVARIANT_VIOLATION",
+            Self::SelfLedgerUnavailable => "SELF_LEDGER_UNAVAILABLE",
             Self::MalformedProposal => "MALFORMED_PROPOSAL",
         }
     }
@@ -502,6 +525,11 @@ impl FromStr for ReasonCode {
             "BELIEF_CYCLE" => Self::BeliefCycle,
             "BELIEF_ORPHAN" => Self::BeliefOrphan,
             "BELIEF_DOMAIN_MISMATCH" => Self::BeliefDomainMismatch,
+            "DREAM_REQUIRES_POLICY_V1" => Self::DreamRequiresPolicyV1,
+            "SELF_RATE_LIMITED" => Self::SelfRateLimited,
+            "SELF_MAGNITUDE_EXCEEDED" => Self::SelfMagnitudeExceeded,
+            "SELF_INVARIANT_VIOLATION" => Self::SelfInvariantViolation,
+            "SELF_LEDGER_UNAVAILABLE" => Self::SelfLedgerUnavailable,
             "MALFORMED_PROPOSAL" => Self::MalformedProposal,
             other => return Err(UnknownVocabulary::new("reason_code", other)),
         })
@@ -570,6 +598,10 @@ pub struct PolicyContext {
     /// Resolved facts for `proposal.derivation.upstream_state_record_ids`, in
     /// citation order. Absent records are simply missing from this list.
     pub upstream_targets: Vec<StateRecordFacts>,
+    /// Durable history the self and dream lanes need: current self entries,
+    /// recent self applications, and the recent dream-memory count. `None`
+    /// when the store could not answer; the self policy fails closed on it.
+    pub history: Option<PolicyHistory>,
 }
 
 impl PolicyContext {
@@ -582,10 +614,11 @@ impl PolicyContext {
             evidence: EvidenceSnapshot::default(),
             supersedes_target: None,
             upstream_targets: Vec::new(),
+            history: None,
         }
     }
 
-    fn separation(&self) -> SeparationContext {
+    pub(crate) fn separation(&self) -> SeparationContext {
         SeparationContext {
             evidence: self.evidence.clone(),
             supersedes_target: self.supersedes_target.clone(),
@@ -773,6 +806,17 @@ impl MutationPolicy for MutationPolicyV0 {
                 ),
             );
         }
+        // Dream-labelled content never passes the baseline policy, whatever
+        // the operation: it is permanent internal generation that must travel
+        // through the dream/self lane and be judged there (W14).
+        if proposal.origin_class == OriginClass::Dream {
+            return reject(
+                ReasonCode::DreamRequiresPolicyV1,
+                "dream content is internally generated and cannot be committed by the \
+                 baseline policy"
+                    .to_owned(),
+            );
+        }
         // Domain separation runs before the supported-operation check for the
         // self domain. "this evidence cannot support self state" stays the
         // accurate reason once self mutation is implemented, whereas
@@ -946,6 +990,7 @@ mod tests {
             evidence: EvidenceSnapshot::new(vec![utterance_facts()]),
             supersedes_target: None,
             upstream_targets: Vec::new(),
+            history: None,
         }
     }
 
@@ -1032,7 +1077,7 @@ mod tests {
             (
                 "dream origin",
                 Box::new(|p| p.origin_class = OriginClass::Dream),
-                ReasonCode::OriginNotExternal,
+                ReasonCode::DreamRequiresPolicyV1,
             ),
             (
                 "simulated origin",
@@ -1181,6 +1226,11 @@ mod tests {
             ReasonCode::BeliefCycle,
             ReasonCode::BeliefOrphan,
             ReasonCode::BeliefDomainMismatch,
+            ReasonCode::DreamRequiresPolicyV1,
+            ReasonCode::SelfRateLimited,
+            ReasonCode::SelfMagnitudeExceeded,
+            ReasonCode::SelfInvariantViolation,
+            ReasonCode::SelfLedgerUnavailable,
             ReasonCode::MalformedProposal,
         ] {
             assert_eq!(code.as_str().parse::<ReasonCode>().unwrap(), code);
@@ -1300,6 +1350,22 @@ mod tests {
             let d = decide_with(&p, &ctx);
             assert_eq!(d.disposition, Disposition::Reject);
             assert_eq!(d.reason_code, ReasonCode::BeliefOrphan);
+        }
+
+        #[test]
+        fn a_dream_belief_is_routed_away_from_the_baseline_policy() {
+            // A derive proposal is the one operation the baseline policy would
+            // otherwise accept with a non-external origin. Dream content is
+            // still refused: only the dream/self lane may judge it (W14).
+            let mut p = derive_proposal();
+            p.origin_class = OriginClass::Dream;
+            let ctx = context_with(vec![upstream_facts(
+                MutationDomain::Relationship,
+                LifecycleState::Active,
+            )]);
+            let d = decide_with(&p, &ctx);
+            assert_eq!(d.disposition, Disposition::Reject);
+            assert_eq!(d.reason_code, ReasonCode::DreamRequiresPolicyV1);
         }
 
         #[test]

@@ -63,10 +63,15 @@ const MIGRATIONS: &[Migration] = &[
         name: "belief_layer",
         sql: include_str!("../migrations/0009_belief_layer.sql"),
     },
+    Migration {
+        version: SchemaVersion(10),
+        name: "dream_lane",
+        sql: include_str!("../migrations/0010_dream_lane.sql"),
+    },
 ];
 
 /// Newest schema this build can read and write.
-pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(9);
+pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(10);
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
