@@ -30,11 +30,19 @@ const MAILBOX_KEEP = 512;
 const MAILBOX_TTL_MS = 7 * 24 * 3600 * 1000;
 const INBOX_LIMIT = 100;
 
+// Brute-force resistance: the bearer token is the only identity check, so
+// unbounded retries could walk the keyspace forever. A per-IP sliding
+// window counts requests and — much tighter — failed authentications.
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQUESTS = 120;
+const RATE_MAX_FAILURES = 10;
+
 const ID_RE = /^[A-Za-z0-9\-_.@]{1,128}$/;
 const NODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export interface Env {
   MAILBOX: DurableObjectNamespace;
+  GATE: DurableObjectNamespace;
   RELAY_TOKEN: string;
 }
 
@@ -50,6 +58,9 @@ interface Envelope {
   sent_at?: number;
   auto_left?: number;
   auto?: boolean;
+  /** Peer-envelope MAC (`Envelope::auth` on the resident side). The relay
+   * is a dumb mailbox and never verifies it; it just passes it through. */
+  auth?: string;
 }
 
 interface Stored {
@@ -58,19 +69,25 @@ interface Stored {
   stored_at: number;
 }
 
-function json(body: unknown, status = 200): Response {
+function json(
+  body: unknown,
+  status = 200,
+  extra?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...extra },
   });
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
   const x = new TextEncoder().encode(a);
   const y = new TextEncoder().encode(b);
-  if (x.length !== y.length) return false;
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  // Length difference folds into the accumulator instead of returning
+  // early, so the timing does not reveal how long the secret is.
+  let diff = x.length === y.length ? 0 : 1;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
   return diff === 0;
 }
 
@@ -98,7 +115,8 @@ function validEnvelope(e: unknown): e is Envelope {
     env.body.length > 0 &&
     env.body.length <= MAX_ENVELOPE_BODY &&
     (env.conversation === undefined || validId(env.conversation)) &&
-    (env.in_reply_to === undefined || validId(env.in_reply_to))
+    (env.in_reply_to === undefined || validId(env.in_reply_to)) &&
+    (env.auth === undefined || (typeof env.auth === "string" && env.auth.length <= 160))
   );
 }
 
@@ -120,13 +138,44 @@ function mailbox(env: Env, node: string): DurableObjectStub {
   return env.MAILBOX.get(env.MAILBOX.idFromName(node));
 }
 
+function gate(env: Env, ip: string): DurableObjectStub {
+  return env.GATE.get(env.GATE.idFromName(ip));
+}
+
+/** One sliding-window hit against the Gate DO. Returns retry-after seconds
+ * when the caller should back off, `null` when allowed. */
+async function rateHit(
+  env: Env,
+  ip: string,
+  failure: boolean,
+): Promise<number | null> {
+  const res = await gate(env, ip).fetch("https://gate/hit", {
+    method: "POST",
+    body: JSON.stringify({ key: ip, failure }),
+  });
+  const body = (await res.json()) as { allowed: boolean; retry_after?: number };
+  return body.allowed ? null : (body.retry_after ?? 60);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ ok: true, service: "kamimusuhi-intercom-relay" });
     }
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    if (await rateHit(env, ip, false)) {
+      return json({ error: "rate limited" }, 429);
+    }
     if (!authorized(request, env)) {
+      const retry = await rateHit(env, ip, true);
+      if (retry !== null) {
+        return json(
+          { error: "too many auth failures" },
+          429,
+          { "retry-after": String(retry) },
+        );
+      }
       return json({ error: "bearer token required" }, 401);
     }
     if (request.method !== "POST") {
@@ -258,5 +307,39 @@ export class Mailbox implements DurableObject {
       default:
         return json({ error: "not found" }, 404);
     }
+  }
+}
+
+/**
+ * Per-IP sliding-window rate limiter for the worker above.
+ *
+ * Each hit is one storage key under `r/<ip>/` (requests) or `f/<ip>/`
+ * (failed authentications); expired keys are pruned on every check. One
+ * instance per IP (idFromName), so no cross-IP contention.
+ */
+export class Gate implements DurableObject {
+  constructor(private state: DurableObjectState) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const body = (await request.json()) as { key: string; failure: boolean };
+    const now = Date.now();
+    const prefix = `${body.failure ? "f" : "r"}/${body.key}/`;
+    const stored = await this.state.storage.list<number>({ prefix });
+    const live = [...stored.entries()].filter(([, t]) => now - t <= RATE_WINDOW_MS);
+    const stale = [...stored.keys()].filter(
+      (k) => !live.some(([lk]) => lk === k),
+    );
+    if (stale.length > 0) await this.state.storage.delete(stale);
+
+    const max = body.failure ? RATE_MAX_FAILURES : RATE_MAX_REQUESTS;
+    if (live.length >= max) {
+      const oldest = Math.min(...live.map(([, t]) => t));
+      const retry_after = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - oldest)) / 1000));
+      return json({ allowed: false, retry_after });
+    }
+    // Timestamp + unique suffix keeps concurrent hits from colliding.
+    const key = `${prefix}${now}-${crypto.randomUUID()}`;
+    await this.state.storage.put(key, now);
+    return json({ allowed: true });
   }
 }
