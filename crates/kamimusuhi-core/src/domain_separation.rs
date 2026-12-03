@@ -76,10 +76,19 @@ pub fn check_domain_separation(
                 ),
             ));
         }
+        // A tombstoned record keeps its ID and lineage but no content. It can
+        // never support a new canonical fact, and re-deleting it is a no-op
+        // path that must not look like a fresh decision (audit A04).
+        if facts.deleted {
+            return Err(SeparationViolation::new(
+                ReasonCode::EvidenceDeleted,
+                format!("evidence {evidence_id} was deleted by retention enforcement"),
+            ));
+        }
         // Invalidating the derived state at correction time is not enough on
         // its own: the same corrected source must not be able to re-establish
         // a current fact through a later proposal.
-        if facts.is_corrected {
+        if facts.is_corrected && proposal.operation != MutationOperation::Expire {
             return Err(SeparationViolation::new(
                 ReasonCode::EvidenceCorrected,
                 format!(
@@ -126,7 +135,12 @@ pub fn check_domain_separation(
             }
         }
         MutationDomain::Episodic => {
-            if !cited_facts.iter().any(|f| f.kind.is_raw_capture()) {
+            // Expiry targets whatever is due, including derived material such
+            // as a summary whose raw source is already gone; it is not a new
+            // capture and must not be forced to cite a raw record.
+            if proposal.operation != MutationOperation::Expire
+                && !cited_facts.iter().any(|f| f.kind.is_raw_capture())
+            {
                 return Err(SeparationViolation::new(
                     ReasonCode::EvidenceDomainMismatch,
                     "an episodic capture needs a raw record of the interaction it captures"

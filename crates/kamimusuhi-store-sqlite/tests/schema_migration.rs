@@ -33,6 +33,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "c0_proposals",
     "canonical_commits",
     "continuity_heads",
+    // Schema v8: retention tombstone ledger.
+    "evidence_deletions",
     "evidence_links",
     "evidence_records",
     "individuals",

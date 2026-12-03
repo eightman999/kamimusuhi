@@ -53,10 +53,15 @@ const MIGRATIONS: &[Migration] = &[
         name: "utterance_index",
         sql: include_str!("../migrations/0007_utterance_index.sql"),
     },
+    Migration {
+        version: SchemaVersion(8),
+        name: "retention",
+        sql: include_str!("../migrations/0008_retention.sql"),
+    },
 ];
 
 /// Newest schema this build can read and write.
-pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(7);
+pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(8);
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 

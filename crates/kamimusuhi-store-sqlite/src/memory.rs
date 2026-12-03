@@ -541,10 +541,15 @@ fn attribute(record: StateRecord, snapshot: &EvidenceSnapshot) -> AttributedMemo
 }
 
 /// Minimal W2 `state_records.kind` vocabulary, derived from the operation.
+///
+/// `Expire` never creates a state record (it tombstones evidence), so its
+/// value is unreachable; it is named rather than panicking to keep the mapping
+/// total.
 pub(crate) const fn state_kind(operation: MutationOperation) -> &'static str {
     match operation {
         MutationOperation::Capture => "episode",
         MutationOperation::Fact | MutationOperation::Correction => "fact",
+        MutationOperation::Expire => "retention",
     }
 }
 

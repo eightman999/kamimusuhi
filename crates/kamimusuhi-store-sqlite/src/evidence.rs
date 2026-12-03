@@ -223,6 +223,9 @@ struct EvidenceMeta {
     individual_id: IndividualId,
     kind: EvidenceKind,
     origin_class: OriginClass,
+    retention_class: RetentionClass,
+    created_at: UtcTimestamp,
+    deleted: bool,
 }
 
 fn load_evidence_meta(
@@ -232,7 +235,8 @@ fn load_evidence_meta(
     let mut out = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(FACTS_BATCH) {
         let sql = format!(
-            "SELECT evidence_id, individual_id, kind, origin_class
+            "SELECT evidence_id, individual_id, kind, origin_class, retention_class, created_at,
+                    deleted_at
              FROM evidence_records
              WHERE evidence_id IN ({})",
             placeholders(chunk.len())
@@ -248,12 +252,16 @@ fn load_evidence_meta(
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
                 ))
             })
             .map_err(map_sqlite)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sqlite)?;
-        for (raw_eid, raw_ind, raw_kind, raw_origin) in rows {
+        for (raw_eid, raw_ind, raw_kind, raw_origin, raw_retention, created_at, deleted_at) in rows
+        {
             let eid: EvidenceId = parse("evidence_records.evidence_id", &raw_eid)?;
             out.insert(
                 eid,
@@ -264,6 +272,12 @@ fn load_evidence_meta(
                         "evidence_records.origin_class",
                         &raw_origin,
                     )?,
+                    retention_class: parse::<RetentionClass>(
+                        "evidence_records.retention_class",
+                        &raw_retention,
+                    )?,
+                    created_at: UtcTimestamp::from_unix_millis(created_at),
+                    deleted: deleted_at.is_some(),
                 },
             );
         }
@@ -452,6 +466,9 @@ pub(crate) fn facts_in(
             individual_id: record.individual_id,
             kind: record.kind,
             origin_class: record.origin_class,
+            retention_class: record.retention_class,
+            created_at: record.created_at,
+            deleted: record.deleted,
             root_evidence,
             corrects,
             is_corrected,
