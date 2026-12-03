@@ -17,7 +17,7 @@ use kamimusuhi_core::ids::{
     ReceiptId,
 };
 use kamimusuhi_core::mutation::{
-    Disposition, MutationDecision, MutationOperation, MutationProposal, ReasonCode,
+    Disposition, MutationDecision, MutationDomain, MutationOperation, MutationProposal, ReasonCode,
 };
 use kamimusuhi_core::time::UtcTimestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -835,6 +835,48 @@ impl ContinuityStore for SqliteStore {
                 &proposal.evidence_refs,
                 now,
             )?;
+            // An autonomous self change is audited for every application,
+            // rollback or not: this audit ledger is what the policy later
+            // reads back as its rate/magnitude window (W14).
+            if proposal.domain == MutationDomain::SelfModel {
+                let typed =
+                    serde_json::from_value::<kamimusuhi_core::self_model::SelfModelCandidate>(
+                        proposal.candidate.clone(),
+                    )
+                    .ok();
+                let rollback = typed.as_ref().is_some_and(|t| t.rollback);
+                insert_audit(
+                    &tx,
+                    self,
+                    proposal.individual_id,
+                    AuditKind::SelfMutationApplied,
+                    (Some(commit_id), Some(proposal.proposal_id)),
+                    serde_json::json!({
+                        "state_record_id": state_record_id,
+                        "field": typed.as_ref().map(|t| t.field.clone()).unwrap_or_default(),
+                        "key": typed.as_ref().and_then(|t| t.key.clone()),
+                        "magnitude": typed.as_ref().map(|t| t.magnitude).unwrap_or(0),
+                        "rollback": rollback,
+                    }),
+                    now,
+                )?;
+                if rollback {
+                    insert_audit(
+                        &tx,
+                        self,
+                        proposal.individual_id,
+                        AuditKind::SelfMutationRolledBack,
+                        (Some(commit_id), Some(proposal.proposal_id)),
+                        serde_json::json!({
+                            "superseded_state_record_id": proposal.supersedes,
+                            "replacement_state_record_id": state_record_id,
+                            "restored_state_record_id":
+                                typed.as_ref().and_then(|t| t.restored_state_record_id),
+                        }),
+                        now,
+                    )?;
+                }
+            }
             // A belief's derivation provenance is durable: the edges are
             // written in the same transaction as the record, so a belief is
             // never committed without its upstream links.
@@ -871,8 +913,7 @@ impl ContinuityStore for SqliteStore {
                 )?;
                 // Belief propagation: superseding an upstream must not leave a
                 // belief that derived from it silently standing (W12).
-                let downstream =
-                    invalidate_belief_closure(&tx, proposal.individual_id, &[target])?;
+                let downstream = invalidate_belief_closure(&tx, proposal.individual_id, &[target])?;
                 if !downstream.is_empty() {
                     insert_audit(
                         &tx,
@@ -1178,5 +1219,108 @@ impl ContinuityStore for SqliteStore {
                 })
             })
             .collect()
+    }
+
+    fn policy_history(
+        &self,
+        individual_id: IndividualId,
+    ) -> Result<Option<kamimusuhi_core::self_model::PolicyHistory>, ContinuityError> {
+        use kamimusuhi_core::self_model::{SelfModelCandidate, SelfModelEntry};
+
+        let conn = self.conn()?;
+        let individual = individual_id.to_string();
+
+        // Current self entries: every active self-domain record carries a
+        // typed SelfModelCandidate payload (the policy enforced that on the
+        // way in), so a row that no longer parses is corrupt state and the
+        // ledger refuses to answer.
+        let mut stmt = conn
+            .prepare(
+                "SELECT state_record_id, payload_json FROM state_records
+                 WHERE individual_id = ?1 AND domain = 'self' AND lifecycle_state = 'active'
+                 ORDER BY created_at, state_record_id",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(params![individual], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        let mut self_entries = Vec::new();
+        for (id, payload) in rows {
+            let state_record_id = parse("state_records.state_record_id", &id)?;
+            let candidate: SelfModelCandidate = serde_json::from_str(&payload).map_err(|e| {
+                corrupt(format!(
+                    "self record {state_record_id} payload is not a typed self change: {e}"
+                ))
+            })?;
+            self_entries.push(SelfModelEntry {
+                state_record_id,
+                field: candidate.field,
+                key: candidate.key,
+                value: candidate.value,
+                rollback: candidate.rollback,
+            });
+        }
+
+        // Prior applications come from the audit ledger, newest last. The
+        // magnitude is what the audited application declared.
+        let mut stmt = conn
+            .prepare(
+                "SELECT proposal_id, payload_json, created_at FROM audit_events
+                 WHERE individual_id = ?1 AND kind = 'self.mutation_applied'
+                 ORDER BY audit_seq",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(params![individual], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        let mut self_applications = Vec::new();
+        for (proposal, payload, created_at) in rows {
+            let proposal_id = parse("audit_events.proposal_id", &proposal)?;
+            let payload: serde_json::Value = serde_json::from_str(&payload)
+                .map_err(|e| corrupt(format!("self ledger payload is not JSON: {e}")))?;
+            let state_record_id = parse(
+                "self.mutation_applied.state_record_id",
+                payload["state_record_id"].as_str().unwrap_or_default(),
+            )?;
+            let magnitude = payload["magnitude"].as_u64().unwrap_or(0) as u32;
+            self_applications.push(kamimusuhi_core::self_model::SelfMutationApplication {
+                proposal_id,
+                state_record_id,
+                field: payload["field"].as_str().unwrap_or_default().to_owned(),
+                key: payload["key"].as_str().map(str::to_owned),
+                magnitude,
+                applied_at: ts(created_at),
+            });
+        }
+
+        // Dream-labelled memory beliefs that are still current.
+        let dream_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM state_records
+                 WHERE individual_id = ?1 AND domain IN ('episodic', 'relationship')
+                   AND lifecycle_state = 'active'
+                   AND json_extract(payload_json, '$.origin_class') = 'dream'",
+                params![individual],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)?;
+
+        Ok(Some(kamimusuhi_core::self_model::history_from_parts(
+            self_entries,
+            self_applications,
+            dream_count.try_into().unwrap_or(usize::MAX),
+        )))
     }
 }

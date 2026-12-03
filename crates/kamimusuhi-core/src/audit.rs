@@ -25,6 +25,12 @@ pub enum AuditKind {
     /// invalidated, and the closure recorded under one lineage receipt.
     RetentionEnforced,
     BeliefDerived,
+    /// An autonomous self-domain change was applied. Every application is
+    /// audited, rollback or not (phase-3 W14).
+    SelfMutationApplied,
+    /// A self change was undone by a rollback correction after a
+    /// continuity-regression signal (phase-3 W14).
+    SelfMutationRolledBack,
 }
 
 impl AuditKind {
@@ -38,6 +44,8 @@ impl AuditKind {
             Self::StateSuperseded => "state.superseded",
             Self::RetentionEnforced => "retention.enforced",
             Self::BeliefDerived => "belief.derived",
+            Self::SelfMutationApplied => "self.mutation_applied",
+            Self::SelfMutationRolledBack => "self.mutation_rolled_back",
         }
     }
 }
@@ -65,6 +73,8 @@ impl FromStr for AuditKind {
             "state.superseded" => Self::StateSuperseded,
             "retention.enforced" => Self::RetentionEnforced,
             "belief.derived" => Self::BeliefDerived,
+            "self.mutation_applied" => Self::SelfMutationApplied,
+            "self.mutation_rolled_back" => Self::SelfMutationRolledBack,
             other => return Err(UnknownAuditKind(other.to_owned())),
         })
     }

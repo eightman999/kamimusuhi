@@ -26,7 +26,7 @@ use kamimusuhi_core::genome::{Genome, Phenotype};
 use kamimusuhi_core::ids::{
     BootId, CommitId, IdGenerator, IndividualId, NodeId, RandomIdGenerator, SchemaVersion,
 };
-use kamimusuhi_core::mutation::MutationPolicyV0;
+use kamimusuhi_core::self_model::SelfMutationPolicyV1;
 use kamimusuhi_core::time::{Clock, Clocks, MonotonicClock};
 use kamimusuhi_core::trace::{TraceCorrelation, TraceEventKind};
 use kamimusuhi_store_sqlite::{SqliteStore, StoreConfig};
@@ -38,7 +38,7 @@ use crate::trace::{JsonlTraceSink, TraceRecorder};
 
 /// The kernel the runtime drives. Owns the store; everything else reaches
 /// storage through [`Runtime::store`].
-pub type RuntimeKernel = ContinuityKernel<SqliteStore, MutationPolicyV0, Arc<dyn Clock>>;
+pub type RuntimeKernel = ContinuityKernel<SqliteStore, SelfMutationPolicyV1, Arc<dyn Clock>>;
 
 /// Which clock the runtime runs on.
 ///
@@ -379,7 +379,11 @@ impl Runtime {
                 ..TraceCorrelation::default()
             },
         );
-        let kernel = ContinuityKernel::new(store, MutationPolicyV0, Arc::clone(&clocks.wall));
+        let kernel = ContinuityKernel::new(
+            store,
+            SelfMutationPolicyV1::default(),
+            Arc::clone(&clocks.wall),
+        );
 
         let identity_context = match std::env::var("KAMIMUSUHI_IDENTITY_DECLARATIONS") {
             Ok(value) if value.len() > 64 * 1024 => {

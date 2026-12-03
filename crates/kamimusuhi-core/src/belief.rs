@@ -38,6 +38,9 @@ pub enum DerivationRule {
     Consolidation,
     /// Reinterpreting upstream state without rewriting it (architecture 7.3).
     Reinterpretation,
+    /// Recombining upstream episodes into a hypothesis that none of them
+    /// states alone (phase-3 W14 dream lane).
+    Recombination,
 }
 
 impl DerivationRule {
@@ -47,6 +50,7 @@ impl DerivationRule {
             Self::Inference => "inference",
             Self::Consolidation => "consolidation",
             Self::Reinterpretation => "reinterpretation",
+            Self::Recombination => "recombination",
         }
     }
 }
@@ -66,6 +70,7 @@ impl FromStr for DerivationRule {
             "inference" => Self::Inference,
             "consolidation" => Self::Consolidation,
             "reinterpretation" => Self::Reinterpretation,
+            "recombination" => Self::Recombination,
             other => return Err(UnknownVocabulary::new("derivation_rule", other)),
         })
     }
@@ -508,6 +513,7 @@ mod tests {
             DerivationRule::Inference,
             DerivationRule::Consolidation,
             DerivationRule::Reinterpretation,
+            DerivationRule::Recombination,
         ] {
             assert_eq!(rule.as_str().parse::<DerivationRule>().unwrap(), rule);
         }
