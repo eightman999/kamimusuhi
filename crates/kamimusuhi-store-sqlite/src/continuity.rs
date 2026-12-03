@@ -9,12 +9,16 @@ use kamimusuhi_core::continuity::{
     ContinuityStore, ExpectedHead, Generation, Individual, IndividualBootstrap, NewIndividual,
     WriterEpoch, WriterIdentity,
 };
-use kamimusuhi_core::domain_separation::{SeparationContext, check_domain_separation};
+use kamimusuhi_core::domain_separation::{
+    SeparationContext, check_belief_derivation, check_domain_separation,
+};
 use kamimusuhi_core::ids::{
     AuditEventId, BootId, CommitId, IndividualId, MemoryId, NodeId, PolicyVersion, ProposalId,
     ReceiptId,
 };
-use kamimusuhi_core::mutation::{Disposition, MutationDecision, MutationProposal, ReasonCode};
+use kamimusuhi_core::mutation::{
+    Disposition, MutationDecision, MutationOperation, MutationProposal, ReasonCode,
+};
 use kamimusuhi_core::time::UtcTimestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -22,7 +26,8 @@ use crate::error::map_sqlite;
 use crate::evidence::{corrected_by, facts_in};
 use crate::failpoints::Failpoint;
 use crate::memory::{
-    insert_state_record, invalidate_records_rooted_in, mark_superseded, state_facts_in, state_kind,
+    insert_derivations, insert_state_record, invalidate_belief_closure,
+    invalidate_records_rooted_in, mark_superseded, state_facts_in, state_kind,
 };
 use crate::store::SqliteStore;
 
@@ -693,28 +698,58 @@ impl ContinuityStore for SqliteStore {
             return Ok(ActivationOutcome::Rejected(rejection));
         }
 
-        // Domain separation is re-checked under the write lock: the policy
-        // read evidence outside this transaction, and a decision must not be
-        // applied against state that moved since.
-        let separation = SeparationContext {
-            evidence: facts_in(&tx, &proposal.evidence_refs)?,
-            supersedes_target: proposal
-                .supersedes
-                .map(|id| state_facts_in(&tx, id))
+        // Domain separation (and belief derivation) are re-checked under the
+        // write lock: the policy read upstream facts outside this transaction,
+        // and a decision must not be applied against state that moved since.
+        if proposal.operation == MutationOperation::Derive {
+            let upstream_targets = proposal
+                .derivation
+                .as_ref()
+                .map(|derivation| {
+                    derivation
+                        .upstream_state_record_ids
+                        .iter()
+                        .map(|id| state_facts_in(&tx, *id))
+                        .collect::<Result<Vec<_>, _>>()
+                })
                 .transpose()?
-                .flatten(),
-        };
-        if let Err(violation) = check_domain_separation(proposal, &separation) {
-            let rejection = MutationDecision::reject(
-                proposal,
-                violation.reason_code,
-                violation.detail,
-                decision.policy_version,
-                now,
-            );
-            record_rejection_in(&tx, self, proposal, &rejection, now)?;
-            tx.commit().map_err(map_sqlite)?;
-            return Ok(ActivationOutcome::Rejected(rejection));
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            if let Err(violation) = check_belief_derivation(proposal, &upstream_targets) {
+                let rejection = MutationDecision::reject(
+                    proposal,
+                    violation.reason_code,
+                    violation.detail,
+                    decision.policy_version,
+                    now,
+                );
+                record_rejection_in(&tx, self, proposal, &rejection, now)?;
+                tx.commit().map_err(map_sqlite)?;
+                return Ok(ActivationOutcome::Rejected(rejection));
+            }
+        } else {
+            let separation = SeparationContext {
+                evidence: facts_in(&tx, &proposal.evidence_refs)?,
+                supersedes_target: proposal
+                    .supersedes
+                    .map(|id| state_facts_in(&tx, id))
+                    .transpose()?
+                    .flatten(),
+            };
+            if let Err(violation) = check_domain_separation(proposal, &separation) {
+                let rejection = MutationDecision::reject(
+                    proposal,
+                    violation.reason_code,
+                    violation.detail,
+                    decision.policy_version,
+                    now,
+                );
+                record_rejection_in(&tx, self, proposal, &rejection, now)?;
+                tx.commit().map_err(map_sqlite)?;
+                return Ok(ActivationOutcome::Rejected(rejection));
+            }
         }
 
         insert_proposal(&tx, proposal, now)?;
@@ -740,6 +775,25 @@ impl ContinuityStore for SqliteStore {
             &proposal.evidence_refs,
             now,
         )?;
+        // A belief's derivation provenance is durable: the edges are written in
+        // the same transaction as the record, so a belief is never committed
+        // without its upstream links.
+        if let Some(derivation) = &proposal.derivation {
+            insert_derivations(&tx, state_record_id, derivation, now)?;
+            insert_audit(
+                &tx,
+                self,
+                proposal.individual_id,
+                AuditKind::BeliefDerived,
+                (Some(commit_id), Some(proposal.proposal_id)),
+                serde_json::json!({
+                    "belief_state_record_id": state_record_id,
+                    "rule": derivation.rule,
+                    "upstream_state_record_ids": derivation.upstream_state_record_ids,
+                }),
+                now,
+            )?;
+        }
         if let Some(target) = proposal.supersedes {
             mark_superseded(&tx, target, state_record_id)?;
             insert_audit(
@@ -755,6 +809,24 @@ impl ContinuityStore for SqliteStore {
                 }),
                 now,
             )?;
+            // Belief propagation: superseding an upstream must not leave a
+            // belief that derived from it silently standing (W12).
+            let downstream = invalidate_belief_closure(&tx, proposal.individual_id, &[target])?;
+            if !downstream.is_empty() {
+                insert_audit(
+                    &tx,
+                    self,
+                    proposal.individual_id,
+                    AuditKind::StateSuperseded,
+                    (Some(commit_id), Some(proposal.proposal_id)),
+                    serde_json::json!({
+                        "reason": "upstream_state_superseded",
+                        "superseded_state_record_id": target,
+                        "invalidated_belief_state_record_ids": downstream,
+                    }),
+                    now,
+                )?;
+            }
         }
         // Correcting a source takes what rested on it out of the current view
         // instead of leaving it standing as an independent fact (audit A03).
@@ -767,6 +839,10 @@ impl ContinuityStore for SqliteStore {
                 Some(state_record_id),
             )?;
             if !invalidated.is_empty() {
+                // Belief propagation: beliefs that derive from the invalidated
+                // records are invalidated in the same commit (W12).
+                let downstream =
+                    invalidate_belief_closure(&tx, proposal.individual_id, &invalidated)?;
                 insert_audit(
                     &tx,
                     self,
@@ -777,6 +853,7 @@ impl ContinuityStore for SqliteStore {
                         "reason": "supporting_evidence_corrected",
                         "corrected_evidence": corrected,
                         "invalidated_state_record_ids": invalidated,
+                        "invalidated_belief_state_record_ids": downstream,
                     }),
                     now,
                 )?;

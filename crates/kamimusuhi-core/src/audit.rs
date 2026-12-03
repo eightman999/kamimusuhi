@@ -21,6 +21,7 @@ pub enum AuditKind {
     MutationRejected,
     ContinuityActivated,
     StateSuperseded,
+    BeliefDerived,
 }
 
 impl AuditKind {
@@ -32,6 +33,7 @@ impl AuditKind {
             Self::MutationRejected => "mutation.rejected",
             Self::ContinuityActivated => "continuity.activated",
             Self::StateSuperseded => "state.superseded",
+            Self::BeliefDerived => "belief.derived",
         }
     }
 }
@@ -57,6 +59,7 @@ impl FromStr for AuditKind {
             "mutation.rejected" => Self::MutationRejected,
             "continuity.activated" => Self::ContinuityActivated,
             "state.superseded" => Self::StateSuperseded,
+            "belief.derived" => Self::BeliefDerived,
             other => return Err(UnknownAuditKind(other.to_owned())),
         })
     }

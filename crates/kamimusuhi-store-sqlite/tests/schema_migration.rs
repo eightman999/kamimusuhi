@@ -43,6 +43,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "resource_calls",
     "schema_meta",
     "sessions",
+    // Schema v8: the belief layer's durable Claim -> Belief derivation graph.
+    "state_derivations",
     "state_record_evidence",
     "state_record_usage",
     "state_records",

@@ -4,6 +4,7 @@
 //! Each harness verifies an invariant over symbolic inputs without relying on
 //! random sampling.
 
+use crate::belief::{BeliefGraph, BeliefGraphError, DerivationRule};
 use crate::bitemporal::ValidInterval;
 use crate::c0::{
     GateDecision, ImprovementKind, ImprovementProposal, MetricDelta, ProposalStatus, ReplayReport,
@@ -12,7 +13,7 @@ use crate::c0::{
 use crate::cognitive_budget::{BudgetSignals, DeliberationTier, select_budget_core};
 use crate::genome::Phenotype;
 use crate::heat_policy::{HEAT_MAX, live_heat, stability_seconds};
-use crate::ids::{C0ProposalId, EvidenceId, IndividualId};
+use crate::ids::{C0ProposalId, EvidenceId, IndividualId, MemoryId};
 use crate::interoception::{InteroceptionSnapshot, ViabilityRegulator};
 use crate::time::UtcTimestamp;
 use crate::verification_cascade::VerificationStage;
@@ -181,4 +182,82 @@ fn proof_verification_cascade_stage_ordering_is_strict() {
         assert!(all[i] < all[j]);
         assert!(all[i].weight() < all[j].weight());
     }
+}
+
+#[kani::proof]
+fn proof_belief_graph_rejects_self_reference() {
+    let id: u64 = kani::any();
+    kani::assume(id != 0);
+    let mut graph = BeliefGraph::new();
+    let out = graph.insert_belief(
+        MemoryId::from_u128(u128::from(id)),
+        DerivationRule::Inference,
+        vec![MemoryId::from_u128(u128::from(id))],
+    );
+    assert!(matches!(out, Err(BeliefGraphError::SelfReference(_))));
+}
+
+#[kani::proof]
+fn proof_belief_graph_rejects_empty_upstream() {
+    let id: u64 = kani::any();
+    kani::assume(id != 0);
+    let mut graph = BeliefGraph::new();
+    let out = graph.insert_belief(
+        MemoryId::from_u128(u128::from(id)),
+        DerivationRule::Inference,
+        Vec::new(),
+    );
+    assert!(matches!(out, Err(BeliefGraphError::EmptyUpstream)));
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn proof_belief_graph_chain_is_acyclic_and_closure_excludes_self() {
+    let mut graph = BeliefGraph::new();
+    graph.insert_claim(MemoryId::from_u128(1)).unwrap();
+    graph
+        .insert_belief(
+            MemoryId::from_u128(2),
+            DerivationRule::Inference,
+            vec![MemoryId::from_u128(1)],
+        )
+        .unwrap();
+    graph
+        .insert_belief(
+            MemoryId::from_u128(3),
+            DerivationRule::Consolidation,
+            vec![MemoryId::from_u128(2)],
+        )
+        .unwrap();
+    assert!(graph.is_acyclic());
+    assert_eq!(
+        graph.downstream_closure(MemoryId::from_u128(1)),
+        vec![MemoryId::from_u128(2), MemoryId::from_u128(3)]
+    );
+    for node in graph.node_ids() {
+        let closure = graph.downstream_closure(node);
+        assert!(!closure.contains(&node));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn proof_belief_graph_remove_returns_downstream_closure_and_stays_acyclic() {
+    let mut graph = BeliefGraph::new();
+    graph.insert_claim(MemoryId::from_u128(1)).unwrap();
+    graph.insert_claim(MemoryId::from_u128(2)).unwrap();
+    graph
+        .insert_belief(
+            MemoryId::from_u128(3),
+            DerivationRule::Inference,
+            vec![MemoryId::from_u128(1), MemoryId::from_u128(2)],
+        )
+        .unwrap();
+    let removed = graph.remove(MemoryId::from_u128(1)).unwrap();
+    assert_eq!(
+        removed,
+        vec![MemoryId::from_u128(1), MemoryId::from_u128(3)]
+    );
+    assert!(graph.is_acyclic());
+    assert!(graph.get(MemoryId::from_u128(2)).is_some());
 }

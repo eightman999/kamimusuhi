@@ -165,6 +165,7 @@ fn activate(runtime: &Runtime, text: &str) -> MemoryId {
         evidence_refs: vec![evidence],
         supersedes: None,
         origin_class: OriginClass::Reported,
+        derivation: None,
         requested_by: writer,
         policy_version: MutationPolicyV0::VERSION,
         idempotency_key: format!("wave7-fixture-{}", runtime.now().unix_millis()),

@@ -324,11 +324,23 @@ impl<S: CanonicalStore, P: MutationPolicy, C: Clock> ContinuityKernel<S, P, C> {
             Some(id) => self.store.state_facts(id)?,
             None => None,
         };
+        let upstream_targets = match &proposal.derivation {
+            Some(derivation) => derivation
+                .upstream_state_record_ids
+                .iter()
+                .map(|id| self.store.state_facts(*id))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect(),
+            None => Vec::new(),
+        };
         let context = PolicyContext {
             current_head,
             now: self.clock.now_utc(),
             evidence,
             supersedes_target,
+            upstream_targets,
         };
         let decision = self.policy.decide(proposal, &context)?;
         if decision.disposition == Disposition::Accept {
@@ -534,6 +546,7 @@ mod tests {
             evidence_refs: vec![UTTERANCE],
             supersedes: None,
             origin_class: OriginClass::Reported,
+            derivation: None,
             requested_by: WriterIdentity {
                 node_id: NodeId::from_u128(7),
                 boot_id: BootId::from_u128(8),

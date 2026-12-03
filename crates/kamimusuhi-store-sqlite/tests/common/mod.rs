@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kamimusuhi_core::belief::{DerivationProvenance, DerivationRule};
 use kamimusuhi_core::continuity::{
     ContinuityError, ContinuityKernel, ContinuityStore, ExpectedHead, IndividualBootstrap,
     NewIndividual, WriterIdentity,
@@ -14,7 +15,7 @@ use kamimusuhi_core::evidence::{
     RetentionClass,
 };
 use kamimusuhi_core::ids::{
-    BootId, CommitId, EvidenceId, IndividualId, NodeId, ProposalId, SessionId, TurnId,
+    BootId, CommitId, EvidenceId, IndividualId, MemoryId, NodeId, ProposalId, SessionId, TurnId,
 };
 use kamimusuhi_core::mutation::{
     MutationDomain, MutationOperation, MutationPolicyV0, MutationProposal, OriginClass,
@@ -145,6 +146,38 @@ pub fn relationship_fact(
         evidence_refs: vec![EVIDENCE],
         supersedes: None,
         origin_class: OriginClass::Reported,
+        derivation: None,
+        requested_by: writer,
+        policy_version: MutationPolicyV0::VERSION,
+        idempotency_key: format!("idem-{proposal_id}"),
+        created_at: UtcTimestamp::from_unix_millis(FixedClock::BASELINE_UNIX_MILLIS),
+    }
+}
+
+/// A belief derivation over the fixture subject. Cites upstream state records
+/// and no evidence: a belief is state-derived, not evidence-derived.
+pub fn derive_belief(
+    proposal_id: u128,
+    expected_head: ExpectedHead,
+    writer: WriterIdentity,
+    rule: DerivationRule,
+    upstream: Vec<MemoryId>,
+) -> MutationProposal {
+    MutationProposal {
+        proposal_id: ProposalId::from_u128(proposal_id),
+        individual_id: INDIVIDUAL,
+        domain: MutationDomain::Relationship,
+        operation: MutationOperation::Derive,
+        subject_key: Some("user-fixture".to_owned()),
+        candidate: serde_json::json!({ "summary": "derived from upstream state" }),
+        expected_head,
+        evidence_refs: Vec::new(),
+        supersedes: None,
+        origin_class: OriginClass::Inferred,
+        derivation: Some(DerivationProvenance {
+            rule,
+            upstream_state_record_ids: upstream,
+        }),
         requested_by: writer,
         policy_version: MutationPolicyV0::VERSION,
         idempotency_key: format!("idem-{proposal_id}"),
