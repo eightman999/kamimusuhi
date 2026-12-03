@@ -15,6 +15,7 @@ use crate::evidence::EvidenceSnapshot;
 use crate::ids::{EvidenceId, IndividualId, MemoryId, PolicyVersion, ProposalId};
 use crate::memory::StateRecordFacts;
 use crate::persona::ProposalDraft;
+use crate::retention::{RetentionDecision, RetentionPolicyV0, RetentionReason};
 use crate::time::UtcTimestamp;
 
 /// Durable state domain a proposal targets.
@@ -69,6 +70,10 @@ pub enum MutationOperation {
     Fact,
     /// Explicitly supersede a prior fact.
     Correction,
+    /// Enforce a retention decision: tombstone evidence that has expired and
+    /// invalidate everything derived from it (phase-3 W10). Accepted only in
+    /// the episodic domain, and only through the commit path.
+    Expire,
 }
 
 impl MutationOperation {
@@ -77,6 +82,7 @@ impl MutationOperation {
             Self::Capture => "capture",
             Self::Fact => "fact",
             Self::Correction => "correction",
+            Self::Expire => "expire",
         }
     }
 }
@@ -95,6 +101,7 @@ impl FromStr for MutationOperation {
             "capture" => Self::Capture,
             "fact" => Self::Fact,
             "correction" => Self::Correction,
+            "expire" => Self::Expire,
             other => return Err(UnknownVocabulary::new("operation", other)),
         })
     }
@@ -225,6 +232,35 @@ impl MutationProposal {
         }
     }
 
+    /// Build the typed `episodic.expire` proposal for a retention decision.
+    ///
+    /// The candidate carries only IDs, the class, the cutoff and the count-free
+    /// reason — never record content. `evidence_refs` is the deletion closure,
+    /// so the policy can verify it against resolved lineage.
+    pub fn for_retention(
+        decision: &RetentionDecision,
+        attribution: ProposalAttribution,
+    ) -> Result<Self, String> {
+        let candidate = serde_json::to_value(decision)
+            .map_err(|e| format!("serialize retention decision: {e}"))?;
+        Ok(Self {
+            proposal_id: attribution.proposal_id,
+            individual_id: attribution.individual_id,
+            domain: MutationDomain::Episodic,
+            operation: MutationOperation::Expire,
+            subject_key: None,
+            candidate,
+            expected_head: attribution.expected_head,
+            evidence_refs: decision.closure.clone(),
+            supersedes: None,
+            origin_class: OriginClass::Observed,
+            requested_by: attribution.requested_by,
+            policy_version: attribution.policy_version,
+            idempotency_key: attribution.idempotency_key,
+            created_at: attribution.created_at,
+        })
+    }
+
     /// Checks that do not need any store access. Failing these means the
     /// proposal cannot even be recorded, so they are errors, not decisions.
     pub fn validate_structure(&self) -> Result<(), String> {
@@ -337,6 +373,20 @@ pub enum ReasonCode {
     DuplicateProposalPayloadMismatch,
     /// Dream/simulated/inferred/replayed content offered as an external fact.
     OriginNotExternal,
+    /// A cited record was deleted by retention enforcement and cannot support
+    /// or be targeted by a new canonical fact.
+    EvidenceDeleted,
+    /// A retention proposal named a record that is not due under the policy,
+    /// or a cutoff later than the policy permits.
+    RetentionNotDue,
+    /// A retention target's stored class differs from the decision's class.
+    RetentionClassMismatch,
+    /// The decision's closure does not match the closure computed from the
+    /// store's current lineage.
+    RetentionClosureMismatch,
+    /// A retention target is missing, already deleted, or owned by another
+    /// individual.
+    RetentionTargetInvalid,
     MalformedProposal,
 }
 
@@ -358,6 +408,11 @@ impl ReasonCode {
             Self::IndividualMismatch => "INDIVIDUAL_MISMATCH",
             Self::DuplicateProposalPayloadMismatch => "DUPLICATE_PROPOSAL_PAYLOAD_MISMATCH",
             Self::OriginNotExternal => "ORIGIN_NOT_EXTERNAL",
+            Self::EvidenceDeleted => "EVIDENCE_DELETED",
+            Self::RetentionNotDue => "RETENTION_NOT_DUE",
+            Self::RetentionClassMismatch => "RETENTION_CLASS_MISMATCH",
+            Self::RetentionClosureMismatch => "RETENTION_CLOSURE_MISMATCH",
+            Self::RetentionTargetInvalid => "RETENTION_TARGET_INVALID",
             Self::MalformedProposal => "MALFORMED_PROPOSAL",
         }
     }
@@ -389,6 +444,11 @@ impl FromStr for ReasonCode {
             "INDIVIDUAL_MISMATCH" => Self::IndividualMismatch,
             "DUPLICATE_PROPOSAL_PAYLOAD_MISMATCH" => Self::DuplicateProposalPayloadMismatch,
             "ORIGIN_NOT_EXTERNAL" => Self::OriginNotExternal,
+            "EVIDENCE_DELETED" => Self::EvidenceDeleted,
+            "RETENTION_NOT_DUE" => Self::RetentionNotDue,
+            "RETENTION_CLASS_MISMATCH" => Self::RetentionClassMismatch,
+            "RETENTION_CLOSURE_MISMATCH" => Self::RetentionClosureMismatch,
+            "RETENTION_TARGET_INVALID" => Self::RetentionTargetInvalid,
             "MALFORMED_PROPOSAL" => Self::MalformedProposal,
             other => return Err(UnknownVocabulary::new("reason_code", other)),
         })
@@ -510,9 +570,105 @@ impl MutationPolicyV0 {
         matches!(
             (domain, operation),
             (MutationDomain::Episodic, MutationOperation::Capture)
+                | (MutationDomain::Episodic, MutationOperation::Expire)
                 | (MutationDomain::Relationship, MutationOperation::Fact)
                 | (MutationDomain::Relationship, MutationOperation::Correction)
         )
+    }
+
+    /// Check a retention proposal against the policy-owned windows and the
+    /// resolved evidence. The proposal may be *more* conservative than the
+    /// policy (an earlier cutoff), never less.
+    fn check_retention(
+        proposal: &MutationProposal,
+        evidence: &EvidenceSnapshot,
+        now: UtcTimestamp,
+    ) -> Result<(), (ReasonCode, String)> {
+        let decision: RetentionDecision = serde_json::from_value(proposal.candidate.clone())
+            .map_err(|e| {
+                (
+                    ReasonCode::MalformedProposal,
+                    format!("retention candidate is not a retention decision: {e}"),
+                )
+            })?;
+        if !decision.is_well_formed() {
+            return Err((
+                ReasonCode::MalformedProposal,
+                "retention decision has nil, duplicate, or non-subset ids".to_owned(),
+            ));
+        }
+        if decision.reason != RetentionReason::TtlExpired {
+            return Err((
+                ReasonCode::MalformedProposal,
+                "retention policy v0 only accepts ttl_expired".to_owned(),
+            ));
+        }
+        let cited: std::collections::BTreeSet<EvidenceId> =
+            proposal.evidence_refs.iter().copied().collect();
+        if cited != decision.closure_set() || proposal.evidence_refs.len() != decision.closure.len()
+        {
+            return Err((
+                ReasonCode::RetentionClosureMismatch,
+                "proposal evidence_refs must be exactly the retention closure".to_owned(),
+            ));
+        }
+        let Some(policy_cutoff) = RetentionPolicyV0::DEFAULT.cutoff(decision.retention_class, now)
+        else {
+            return Err((
+                ReasonCode::RetentionNotDue,
+                format!("retention class {} is disabled", decision.retention_class),
+            ));
+        };
+        if decision.cutoff.unix_millis() > policy_cutoff.unix_millis() {
+            return Err((
+                ReasonCode::RetentionNotDue,
+                format!(
+                    "proposal cutoff {} is later than the policy cutoff {}",
+                    decision.cutoff.unix_millis(),
+                    policy_cutoff.unix_millis()
+                ),
+            ));
+        }
+        for target in &decision.targets {
+            let Some(facts) = evidence.get(*target) else {
+                return Err((
+                    ReasonCode::EvidenceNotFound,
+                    format!("retention target {target} does not exist"),
+                ));
+            };
+            if facts.individual_id != proposal.individual_id {
+                return Err((
+                    ReasonCode::EvidenceOwnerMismatch,
+                    format!("retention target {target} belongs to another individual"),
+                ));
+            }
+            if facts.deleted {
+                return Err((
+                    ReasonCode::RetentionTargetInvalid,
+                    format!("retention target {target} was already deleted"),
+                ));
+            }
+            if facts.retention_class != decision.retention_class {
+                return Err((
+                    ReasonCode::RetentionClassMismatch,
+                    format!(
+                        "retention target {target} is {} but the decision is {}",
+                        facts.retention_class, decision.retention_class
+                    ),
+                ));
+            }
+            if facts.created_at.unix_millis() > decision.cutoff.unix_millis() {
+                return Err((
+                    ReasonCode::RetentionNotDue,
+                    format!(
+                        "retention target {target} was created at {} after cutoff {}",
+                        facts.created_at.unix_millis(),
+                        decision.cutoff.unix_millis()
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -584,7 +740,14 @@ impl MutationPolicy for MutationPolicyV0 {
                 "proposal cites no valid evidence".to_owned(),
             );
         }
-        if !proposal.origin_class.is_external_event() {
+        if proposal.operation == MutationOperation::Expire {
+            if proposal.subject_key.is_some() || proposal.supersedes.is_some() {
+                return reject(
+                    ReasonCode::MalformedProposal,
+                    "an expiry proposal names no subject and no supersession target".to_owned(),
+                );
+            }
+        } else if !proposal.origin_class.is_external_event() {
             return reject(
                 ReasonCode::OriginNotExternal,
                 format!(
@@ -606,6 +769,12 @@ impl MutationPolicy for MutationPolicyV0 {
         }
         if let Err(violation) = check_domain_separation(proposal, &context.separation()) {
             return reject(violation.reason_code, violation.detail);
+        }
+        if proposal.operation == MutationOperation::Expire
+            && let Err((code, detail)) =
+                Self::check_retention(proposal, &context.evidence, context.now)
+        {
+            return reject(code, detail);
         }
         if proposal.requested_by.writer_epoch != context.current_head.writer_epoch {
             return reject(
@@ -927,9 +1096,25 @@ mod tests {
             ReasonCode::IndividualMismatch,
             ReasonCode::DuplicateProposalPayloadMismatch,
             ReasonCode::OriginNotExternal,
+            ReasonCode::EvidenceDeleted,
+            ReasonCode::RetentionNotDue,
+            ReasonCode::RetentionClassMismatch,
+            ReasonCode::RetentionClosureMismatch,
+            ReasonCode::RetentionTargetInvalid,
             ReasonCode::MalformedProposal,
         ] {
             assert_eq!(code.as_str().parse::<ReasonCode>().unwrap(), code);
+        }
+        for operation in [
+            MutationOperation::Capture,
+            MutationOperation::Fact,
+            MutationOperation::Correction,
+            MutationOperation::Expire,
+        ] {
+            assert_eq!(
+                operation.as_str().parse::<MutationOperation>().unwrap(),
+                operation
+            );
         }
         assert_eq!(
             "self".parse::<MutationDomain>().unwrap(),

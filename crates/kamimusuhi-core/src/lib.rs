@@ -35,6 +35,7 @@ pub mod organs;
 pub mod persona;
 pub mod persona_seed;
 pub mod resources;
+pub mod retention;
 pub mod routing;
 pub mod self_diagnose;
 pub mod self_note;

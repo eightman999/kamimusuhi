@@ -19,6 +19,7 @@ mod library;
 mod memory;
 pub mod migrations;
 mod resources;
+mod retention;
 mod store;
 pub mod utterance_index;
 

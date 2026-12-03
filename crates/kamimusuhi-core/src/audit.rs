@@ -21,6 +21,9 @@ pub enum AuditKind {
     MutationRejected,
     ContinuityActivated,
     StateSuperseded,
+    /// A retention decision was applied: evidence tombstoned, derived views
+    /// invalidated, and the closure recorded under one lineage receipt.
+    RetentionEnforced,
 }
 
 impl AuditKind {
@@ -32,6 +35,7 @@ impl AuditKind {
             Self::MutationRejected => "mutation.rejected",
             Self::ContinuityActivated => "continuity.activated",
             Self::StateSuperseded => "state.superseded",
+            Self::RetentionEnforced => "retention.enforced",
         }
     }
 }
@@ -57,6 +61,7 @@ impl FromStr for AuditKind {
             "mutation.rejected" => Self::MutationRejected,
             "continuity.activated" => Self::ContinuityActivated,
             "state.superseded" => Self::StateSuperseded,
+            "retention.enforced" => Self::RetentionEnforced,
             other => return Err(UnknownAuditKind(other.to_owned())),
         })
     }

@@ -167,6 +167,37 @@ impl SqliteStore {
         .map_err(backend)
     }
 
+    /// Drop the derived index entirely and rebuild it from live canonical
+    /// evidence. This is what makes the index a projection rather than a
+    /// second record: retention can purge rows, and a rebuild proves the
+    /// surviving evidence alone reproduces the view.
+    pub fn utterance_index_rebuild(&self) -> Result<UtteranceIndexSync, C0Error> {
+        {
+            let mut conn = self.conn().map_err(|e| C0Error::Backend {
+                message: e.to_string(),
+            })?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            tx.execute("DELETE FROM utterance_index", [])
+                .map_err(backend)?;
+            tx.execute("DELETE FROM utterance_index_map", [])
+                .map_err(backend)?;
+            tx.commit().map_err(backend)?;
+        }
+        let mut total = 0;
+        loop {
+            let sync = self.utterance_index_sync(1024)?;
+            total += sync.indexed;
+            if !sync.pending {
+                return Ok(UtteranceIndexSync {
+                    indexed: total,
+                    pending: false,
+                });
+            }
+        }
+    }
+
     /// The best-matching indexed utterances of one individual inside one
     /// source, best BM25 first, at most `limit`. Read-only.
     ///

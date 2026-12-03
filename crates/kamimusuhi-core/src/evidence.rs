@@ -115,8 +115,12 @@ impl FromStr for EvidenceKind {
     }
 }
 
-/// How long a record is meant to be kept. W2 stores the declaration; the
-/// forgetting pipeline that acts on it is a later wave (audit A04).
+/// How long a record is meant to be kept.
+///
+/// The window each class enforces lives in
+/// [`crate::retention::RetentionPolicyV0`]; deletion itself is applied by an
+/// activated `episodic.expire` proposal, never by a direct store delete
+/// (phase-3 W10, audit A04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetentionClass {
@@ -311,6 +315,14 @@ pub struct EvidenceFacts {
     pub individual_id: IndividualId,
     pub kind: EvidenceKind,
     pub origin_class: OriginClass,
+    /// The class the record was stored under. Retention enforcement reads this
+    /// instead of trusting a proposal's claim about the target.
+    pub retention_class: RetentionClass,
+    /// When the store accepted the record. Retention is measured from here.
+    pub created_at: UtcTimestamp,
+    /// A deleted record keeps its row and lineage but no content. It can never
+    /// support a new canonical fact again (audit A04).
+    pub deleted: bool,
     /// Non-derived records this one ultimately rests on. A raw record is its
     /// own root; a summary of a summary resolves to the original.
     pub root_evidence: Vec<EvidenceId>,
@@ -336,6 +348,9 @@ impl EvidenceFacts {
             individual_id,
             kind,
             origin_class,
+            retention_class: RetentionClass::Standard,
+            created_at: UtcTimestamp::from_unix_millis(0),
+            deleted: false,
             root_evidence: vec![evidence_id],
             corrects: Vec::new(),
             is_corrected: false,
@@ -556,6 +571,9 @@ mod tests {
             individual_id: IndividualId::from_u128(9),
             kind: EvidenceKind::Summary,
             origin_class: OriginClass::Inferred,
+            retention_class: RetentionClass::Standard,
+            created_at: UtcTimestamp::from_unix_millis(0),
+            deleted: false,
             root_evidence: vec![root],
             corrects: Vec::new(),
             is_corrected: false,

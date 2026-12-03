@@ -14,7 +14,9 @@ use kamimusuhi_core::ids::{
     AuditEventId, BootId, CommitId, IndividualId, MemoryId, NodeId, PolicyVersion, ProposalId,
     ReceiptId,
 };
-use kamimusuhi_core::mutation::{Disposition, MutationDecision, MutationProposal, ReasonCode};
+use kamimusuhi_core::mutation::{
+    Disposition, MutationDecision, MutationOperation, MutationProposal, ReasonCode,
+};
 use kamimusuhi_core::time::UtcTimestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -279,7 +281,7 @@ fn insert_decision(
     Ok(())
 }
 
-fn insert_audit(
+pub(crate) fn insert_audit(
     tx: &Transaction<'_>,
     store: &SqliteStore,
     individual_id: IndividualId,
@@ -717,56 +719,91 @@ impl ContinuityStore for SqliteStore {
             return Ok(ActivationOutcome::Rejected(rejection));
         }
 
+        // A retention decision is re-derived from the live lineage under the
+        // write lock. A closure that changed since the policy read it is
+        // rejected, never partially applied.
+        let verified_retention = if proposal.operation == MutationOperation::Expire {
+            match crate::retention::verify_retention_in(&tx, proposal.individual_id, proposal, now)
+            {
+                Ok(verified) => Some(verified),
+                Err((code, detail)) => {
+                    let rejection = MutationDecision::reject(
+                        proposal,
+                        code,
+                        detail,
+                        decision.policy_version,
+                        now,
+                    );
+                    record_rejection_in(&tx, self, proposal, &rejection, now)?;
+                    tx.commit().map_err(map_sqlite)?;
+                    return Ok(ActivationOutcome::Rejected(rejection));
+                }
+            }
+        } else {
+            None
+        };
+
         insert_proposal(&tx, proposal, now)?;
         self.failpoint(Failpoint::AfterProposalInsert)?;
         insert_decision(&tx, decision)?;
 
         let commit_id = CommitId::generate(self.ids());
         let generation = head.generation.next();
+        let receipt_id = ReceiptId::generate(self.ids());
 
         // Derived state. The FK to the commit row is DEFERRED, so the record
         // can name the commit that is written a few statements below.
-        let state_record_id = MemoryId::generate(self.ids());
-        insert_state_record(
-            &tx,
-            state_record_id,
-            proposal.individual_id,
-            proposal.domain,
-            proposal.subject_key.as_deref(),
-            state_kind(proposal.operation),
-            &proposal.candidate,
-            commit_id,
-            proposal.supersedes,
-            &proposal.evidence_refs,
-            now,
-        )?;
-        if let Some(target) = proposal.supersedes {
-            mark_superseded(&tx, target, state_record_id)?;
+        let state_record_id = if let Some(verified) = &verified_retention {
+            let applied = crate::retention::apply_retention_in(
+                &tx,
+                proposal.individual_id,
+                proposal,
+                verified,
+                commit_id,
+                receipt_id,
+                now,
+            )?;
             insert_audit(
                 &tx,
                 self,
                 proposal.individual_id,
-                AuditKind::StateSuperseded,
+                AuditKind::RetentionEnforced,
                 (Some(commit_id), Some(proposal.proposal_id)),
                 serde_json::json!({
-                    "reason": "explicit_correction",
-                    "superseded_state_record_id": target,
-                    "replacement_state_record_id": state_record_id,
+                    "retention_class": verified.decision.retention_class,
+                    "reason": verified.decision.reason,
+                    "cutoff": verified.decision.cutoff,
+                    "policy_version": proposal.policy_version,
+                    "targets": verified.decision.targets,
+                    "closure": verified.decision.closure,
+                    "deleted_evidence": applied.deleted,
+                    "invalidated_state_records": applied.invalidated_state_records,
+                    "scrubbed_state_records": applied.scrubbed_state_records,
+                    "lineage_receipts": applied.lineage_receipts,
+                    "deletion_receipt_id": receipt_id,
+                    "purged_index_rows": applied.purged_index_rows,
+                    "quarantined_c0_proposals": applied.quarantined_c0_proposals,
                 }),
                 now,
             )?;
-        }
-        // Correcting a source takes what rested on it out of the current view
-        // instead of leaving it standing as an independent fact (audit A03).
-        let corrected = corrected_by(&tx, &proposal.evidence_refs)?;
-        if !corrected.is_empty() {
-            let invalidated = invalidate_records_rooted_in(
+            None
+        } else {
+            let state_record_id = MemoryId::generate(self.ids());
+            insert_state_record(
                 &tx,
+                state_record_id,
                 proposal.individual_id,
-                &corrected,
-                Some(state_record_id),
+                proposal.domain,
+                proposal.subject_key.as_deref(),
+                state_kind(proposal.operation),
+                &proposal.candidate,
+                commit_id,
+                proposal.supersedes,
+                &proposal.evidence_refs,
+                now,
             )?;
-            if !invalidated.is_empty() {
+            if let Some(target) = proposal.supersedes {
+                mark_superseded(&tx, target, state_record_id)?;
                 insert_audit(
                     &tx,
                     self,
@@ -774,14 +811,42 @@ impl ContinuityStore for SqliteStore {
                     AuditKind::StateSuperseded,
                     (Some(commit_id), Some(proposal.proposal_id)),
                     serde_json::json!({
-                        "reason": "supporting_evidence_corrected",
-                        "corrected_evidence": corrected,
-                        "invalidated_state_record_ids": invalidated,
+                        "reason": "explicit_correction",
+                        "superseded_state_record_id": target,
+                        "replacement_state_record_id": state_record_id,
                     }),
                     now,
                 )?;
             }
-        }
+            // Correcting a source takes what rested on it out of the current
+            // view instead of leaving it standing as an independent fact
+            // (audit A03).
+            let corrected = corrected_by(&tx, &proposal.evidence_refs)?;
+            if !corrected.is_empty() {
+                let invalidated = invalidate_records_rooted_in(
+                    &tx,
+                    proposal.individual_id,
+                    &corrected,
+                    Some(state_record_id),
+                )?;
+                if !invalidated.is_empty() {
+                    insert_audit(
+                        &tx,
+                        self,
+                        proposal.individual_id,
+                        AuditKind::StateSuperseded,
+                        (Some(commit_id), Some(proposal.proposal_id)),
+                        serde_json::json!({
+                            "reason": "supporting_evidence_corrected",
+                            "corrected_evidence": corrected,
+                            "invalidated_state_record_ids": invalidated,
+                        }),
+                        now,
+                    )?;
+                }
+            }
+            Some(state_record_id)
+        };
         self.failpoint(Failpoint::AfterStateInsert)?;
 
         tx.execute(
@@ -821,7 +886,7 @@ impl ContinuityStore for SqliteStore {
         self.failpoint(Failpoint::AfterHeadUpdate)?;
 
         let receipt = ActivationReceipt {
-            receipt_id: ReceiptId::generate(self.ids()),
+            receipt_id,
             individual_id: proposal.individual_id,
             proposal_id: proposal.proposal_id,
             commit_id,
