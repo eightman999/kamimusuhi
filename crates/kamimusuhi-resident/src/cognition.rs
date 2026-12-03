@@ -300,6 +300,8 @@ fn classify_process_failure(stdout: &str, stderr: &str) -> &'static str {
         text.contains("accept_required")
             || text.contains("BEHAVIOR_DECLARATION_CHANGED")
             || text.contains("identity-accept")
+            || text.contains("requires explicit acceptance")
+            || text.contains("review token sha256:")
     };
     if mentions_identity(stdout) || mentions_identity(stderr) {
         "COGITATION_IDENTITY_ACCEPT_REQUIRED"
@@ -588,6 +590,14 @@ mod tests {
             classify_process_failure(
                 "",
                 "error: state=accept_required (BEHAVIOR_DECLARATION_CHANGED)"
+            ),
+            "COGITATION_IDENTITY_ACCEPT_REQUIRED"
+        );
+        assert_eq!(
+            classify_process_failure(
+                "",
+                "error: kamimusuhi-runtime: identity change requires explicit acceptance \
+                 (review token sha256:0439d7d9e12f2fefa1d9e24b53a5f8bc4e2f2a6a0d4a7a4f9b8c9e0d1a2b3c4d)"
             ),
             "COGITATION_IDENTITY_ACCEPT_REQUIRED"
         );
