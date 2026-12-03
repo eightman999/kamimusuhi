@@ -313,10 +313,10 @@ impl MutationProposal {
                 return Err("derive operation requires a non-external origin_class".to_owned());
             }
         }
-        if let Some(derivation) = &self.derivation {
-            if let Err(reason) = derivation.validate() {
-                return Err(reason.to_string());
-            }
+        if let Some(derivation) = &self.derivation
+            && let Err(reason) = derivation.validate()
+        {
+            return Err(reason.to_string());
         }
         Ok(())
     }
@@ -1369,12 +1369,12 @@ mod tests {
                     MutationOperation::Derive
                 ));
             }
-            for domain in [MutationDomain::SelfModel] {
-                assert!(!MutationPolicyV0::supports(
-                    domain,
-                    MutationOperation::Derive
-                ));
-            }
+            // Derive is not accepted in the self domain: self-domain records
+            // are never derived from upstream state (W12 boundary).
+            assert!(!MutationPolicyV0::supports(
+                MutationDomain::SelfModel,
+                MutationOperation::Derive
+            ));
         }
     }
 }

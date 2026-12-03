@@ -56,8 +56,7 @@ fn latest_derived_belief(store: &SqliteStore) -> MemoryId {
         .audit_events(INDIVIDUAL)
         .unwrap()
         .into_iter()
-        .filter(|e| e.kind == AuditKind::BeliefDerived)
-        .last()
+        .rfind(|e| e.kind == AuditKind::BeliefDerived)
         .expect("a BeliefDerived audit event")
         .payload;
     serde_json::from_value(payload["belief_state_record_id"].clone()).unwrap()

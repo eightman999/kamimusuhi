@@ -226,7 +226,7 @@ impl BeliefGraph {
                 dedup.push(u);
             }
         }
-        if dedup.iter().any(|u| *u == id) {
+        if dedup.contains(&id) {
             return Err(BeliefGraphError::SelfReference(id));
         }
         for u in &dedup {
@@ -289,10 +289,10 @@ impl BeliefGraph {
         let mut removed: BTreeSet<MemoryId> = BTreeSet::new();
         let mut stack: Vec<MemoryId> = vec![id];
         while let Some(n) = stack.pop() {
-            if removed.insert(n) {
-                if let Some(deps) = self.dependents.get(&n) {
-                    stack.extend(deps.iter().copied());
-                }
+            if removed.insert(n)
+                && let Some(deps) = self.dependents.get(&n)
+            {
+                stack.extend(deps.iter().copied());
             }
         }
         // Break edges from removed nodes into their (possibly surviving) upstreams.
