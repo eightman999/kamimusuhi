@@ -91,6 +91,7 @@ fn sample_mutation_proposal(
         evidence_refs,
         supersedes,
         origin_class: OriginClass::Reported,
+        derivation: None,
         requested_by: WriterIdentity {
             node_id: NodeId::from_u128(7),
             boot_id: BootId::from_u128(8),

@@ -37,6 +37,7 @@ fn episode(
         evidence_refs: vec![EVIDENCE],
         supersedes: None,
         origin_class: OriginClass::Reported,
+        derivation: None,
         requested_by: writer,
         policy_version: MutationPolicyV0::VERSION,
         idempotency_key: format!("idem-{proposal_id}"),

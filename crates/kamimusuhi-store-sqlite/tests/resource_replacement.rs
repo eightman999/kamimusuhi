@@ -61,6 +61,7 @@ fn replacing_the_resource_does_not_change_the_individual() {
         evidence_refs: vec![EVIDENCE],
         supersedes: None,
         origin_class: OriginClass::Reported,
+        derivation: None,
         requested_by: boot.writer,
         policy_version: MutationPolicyV0::VERSION,
         idempotency_key: "idem-101".to_owned(),

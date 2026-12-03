@@ -1347,6 +1347,7 @@ mod social_retention_tests {
                 evidence_refs: vec![user_ev],
                 supersedes: None,
                 origin_class: OriginClass::Reported,
+                derivation: None,
                 requested_by: writer,
                 policy_version: MutationPolicyV0::VERSION,
                 idempotency_key: "redact-test-1".to_owned(),

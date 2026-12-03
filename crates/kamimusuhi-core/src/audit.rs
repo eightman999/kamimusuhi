@@ -24,6 +24,7 @@ pub enum AuditKind {
     /// A retention decision was applied: evidence tombstoned, derived views
     /// invalidated, and the closure recorded under one lineage receipt.
     RetentionEnforced,
+    BeliefDerived,
 }
 
 impl AuditKind {
@@ -36,6 +37,7 @@ impl AuditKind {
             Self::ContinuityActivated => "continuity.activated",
             Self::StateSuperseded => "state.superseded",
             Self::RetentionEnforced => "retention.enforced",
+            Self::BeliefDerived => "belief.derived",
         }
     }
 }
@@ -62,6 +64,7 @@ impl FromStr for AuditKind {
             "continuity.activated" => Self::ContinuityActivated,
             "state.superseded" => Self::StateSuperseded,
             "retention.enforced" => Self::RetentionEnforced,
+            "belief.derived" => Self::BeliefDerived,
             other => return Err(UnknownAuditKind(other.to_owned())),
         })
     }

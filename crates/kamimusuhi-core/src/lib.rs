@@ -15,6 +15,7 @@
 //!   the runtime layer, outside the canonical domain interface.
 
 pub mod audit;
+pub mod belief;
 pub mod bitemporal;
 pub mod c0;
 pub mod cognitive_budget;

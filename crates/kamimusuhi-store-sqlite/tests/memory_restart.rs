@@ -36,6 +36,7 @@ fn restart_preserves_identity_head_and_retrievable_provenance() {
             evidence_refs: vec![EVIDENCE],
             supersedes: None,
             origin_class: OriginClass::Reported,
+            derivation: None,
             requested_by: boot.writer,
             policy_version: MutationPolicyV0::VERSION,
             idempotency_key: "idem-100".to_owned(),

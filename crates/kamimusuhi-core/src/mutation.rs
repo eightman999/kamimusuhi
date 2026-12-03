@@ -9,8 +9,11 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::belief::DerivationProvenance;
 use crate::continuity::{ContinuityHead, ExpectedHead, WriterIdentity};
-use crate::domain_separation::{SeparationContext, check_domain_separation};
+use crate::domain_separation::{
+    SeparationContext, check_belief_derivation, check_domain_separation,
+};
 use crate::evidence::EvidenceSnapshot;
 use crate::ids::{EvidenceId, IndividualId, MemoryId, PolicyVersion, ProposalId};
 use crate::memory::StateRecordFacts;
@@ -74,6 +77,9 @@ pub enum MutationOperation {
     /// invalidate everything derived from it (phase-3 W10). Accepted only in
     /// the episodic domain, and only through the commit path.
     Expire,
+    /// Derive a belief from upstream state records (claims or beliefs).
+    /// State-derived, unlike `Fact`/`Capture` which are evidence-derived.
+    Derive,
 }
 
 impl MutationOperation {
@@ -83,6 +89,7 @@ impl MutationOperation {
             Self::Fact => "fact",
             Self::Correction => "correction",
             Self::Expire => "expire",
+            Self::Derive => "derive",
         }
     }
 }
@@ -102,6 +109,7 @@ impl FromStr for MutationOperation {
             "fact" => Self::Fact,
             "correction" => Self::Correction,
             "expire" => Self::Expire,
+            "derive" => Self::Derive,
             other => return Err(UnknownVocabulary::new("operation", other)),
         })
     }
@@ -192,6 +200,11 @@ pub struct MutationProposal {
     /// marked superseded rather than rewritten.
     pub supersedes: Option<MemoryId>,
     pub origin_class: OriginClass,
+    /// Derivation provenance when this proposal derives a belief from
+    /// upstream state records ([`MutationOperation::Derive`]). `None` for
+    /// captures, facts and corrections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<DerivationProvenance>,
     pub requested_by: WriterIdentity,
     pub policy_version: PolicyVersion,
     pub idempotency_key: String,
@@ -225,6 +238,7 @@ impl MutationProposal {
             evidence_refs: draft.evidence_refs,
             supersedes: draft.supersedes,
             origin_class: draft.origin_class,
+            derivation: None,
             requested_by: attribution.requested_by,
             policy_version: attribution.policy_version,
             idempotency_key: attribution.idempotency_key,
@@ -279,6 +293,30 @@ impl MutationProposal {
         if self.requested_by.node_id.is_nil() || self.requested_by.boot_id.is_nil() {
             return Err("requested_by has a nil node_id or boot_id".to_owned());
         }
+        if self.operation == MutationOperation::Derive && self.derivation.is_none() {
+            return Err("derive operation requires derivation provenance".to_owned());
+        }
+        if self.operation != MutationOperation::Derive && self.derivation.is_some() {
+            return Err("derivation provenance requires the derive operation".to_owned());
+        }
+        if self.operation == MutationOperation::Derive {
+            // A belief is state-derived: citing evidence would blur the
+            // claim/belief lineage distinction the graph is built on.
+            if !self.evidence_refs.is_empty() {
+                return Err("derive operation must not cite evidence".to_owned());
+            }
+            // A belief must never present itself as something that happened
+            // in the world (fail-closed: no silent reclassification of
+            // internal state as an external event).
+            if self.origin_class.is_external_event() {
+                return Err("derive operation requires a non-external origin_class".to_owned());
+            }
+        }
+        if let Some(derivation) = &self.derivation {
+            if let Err(reason) = derivation.validate() {
+                return Err(reason.to_string());
+            }
+        }
         Ok(())
     }
 
@@ -297,6 +335,7 @@ impl MutationProposal {
             "evidence_refs": evidence,
             "supersedes": self.supersedes,
             "origin_class": self.origin_class,
+            "derivation": self.derivation,
             "expected_head": self.expected_head,
         });
         // serde_json sorts object keys (BTreeMap) so this is deterministic.
@@ -387,6 +426,13 @@ pub enum ReasonCode {
     /// A retention target is missing, already deleted, or owned by another
     /// individual.
     RetentionTargetInvalid,
+    /// A belief derivation would create a dependency cycle.
+    BeliefCycle,
+    /// A belief cites an upstream state record that is missing or not current.
+    BeliefOrphan,
+    /// A belief cites upstream state in a different domain (or subject) than
+    /// the belief itself.
+    BeliefDomainMismatch,
     MalformedProposal,
 }
 
@@ -413,6 +459,9 @@ impl ReasonCode {
             Self::RetentionClassMismatch => "RETENTION_CLASS_MISMATCH",
             Self::RetentionClosureMismatch => "RETENTION_CLOSURE_MISMATCH",
             Self::RetentionTargetInvalid => "RETENTION_TARGET_INVALID",
+            Self::BeliefCycle => "BELIEF_CYCLE",
+            Self::BeliefOrphan => "BELIEF_ORPHAN",
+            Self::BeliefDomainMismatch => "BELIEF_DOMAIN_MISMATCH",
             Self::MalformedProposal => "MALFORMED_PROPOSAL",
         }
     }
@@ -449,6 +498,9 @@ impl FromStr for ReasonCode {
             "RETENTION_CLASS_MISMATCH" => Self::RetentionClassMismatch,
             "RETENTION_CLOSURE_MISMATCH" => Self::RetentionClosureMismatch,
             "RETENTION_TARGET_INVALID" => Self::RetentionTargetInvalid,
+            "BELIEF_CYCLE" => Self::BeliefCycle,
+            "BELIEF_ORPHAN" => Self::BeliefOrphan,
+            "BELIEF_DOMAIN_MISMATCH" => Self::BeliefDomainMismatch,
             "MALFORMED_PROPOSAL" => Self::MalformedProposal,
             other => return Err(UnknownVocabulary::new("reason_code", other)),
         })
@@ -514,6 +566,9 @@ pub struct PolicyContext {
     pub evidence: EvidenceSnapshot,
     /// Facts about `proposal.supersedes`, if it names an existing record.
     pub supersedes_target: Option<StateRecordFacts>,
+    /// Resolved facts for `proposal.derivation.upstream_state_record_ids`, in
+    /// citation order. Absent records are simply missing from this list.
+    pub upstream_targets: Vec<StateRecordFacts>,
 }
 
 impl PolicyContext {
@@ -525,6 +580,7 @@ impl PolicyContext {
             now,
             evidence: EvidenceSnapshot::default(),
             supersedes_target: None,
+            upstream_targets: Vec::new(),
         }
     }
 
@@ -573,6 +629,8 @@ impl MutationPolicyV0 {
                 | (MutationDomain::Episodic, MutationOperation::Expire)
                 | (MutationDomain::Relationship, MutationOperation::Fact)
                 | (MutationDomain::Relationship, MutationOperation::Correction)
+                | (MutationDomain::Episodic, MutationOperation::Derive)
+                | (MutationDomain::Relationship, MutationOperation::Derive)
         )
     }
 
@@ -734,28 +792,8 @@ impl MutationPolicy for MutationPolicyV0 {
                 ),
             );
         }
-        if proposal.evidence_refs.is_empty() || proposal.evidence_refs.iter().any(|e| e.is_nil()) {
-            return reject(
-                ReasonCode::MissingEvidence,
-                "proposal cites no valid evidence".to_owned(),
-            );
-        }
-        if proposal.operation == MutationOperation::Expire {
-            if proposal.subject_key.is_some() || proposal.supersedes.is_some() {
-                return reject(
-                    ReasonCode::MalformedProposal,
-                    "an expiry proposal names no subject and no supersession target".to_owned(),
-                );
-            }
-        } else if !proposal.origin_class.is_external_event() {
-            return reject(
-                ReasonCode::OriginNotExternal,
-                format!(
-                    "origin_class {} cannot be recorded as an external fact",
-                    proposal.origin_class
-                ),
-            );
-        }
+        // A relationship record (fact, correction, or derived belief) is
+        // always about someone.
         if proposal.domain == MutationDomain::Relationship
             && proposal
                 .subject_key
@@ -767,8 +805,44 @@ impl MutationPolicy for MutationPolicyV0 {
                 "relationship proposal has no subject_key".to_owned(),
             );
         }
-        if let Err(violation) = check_domain_separation(proposal, &context.separation()) {
-            return reject(violation.reason_code, violation.detail);
+        if proposal.operation == MutationOperation::Derive {
+            // A belief derives from upstream state, not from cited evidence.
+            if let Err(violation) = check_belief_derivation(proposal, &context.upstream_targets) {
+                return reject(violation.reason_code, violation.detail);
+            }
+        } else {
+            // Evidence-derived records must cite external evidence that can
+            // support the targeted domain.
+            if proposal.evidence_refs.is_empty()
+                || proposal.evidence_refs.iter().any(|e| e.is_nil())
+            {
+                return reject(
+                    ReasonCode::MissingEvidence,
+                    "proposal cites no valid evidence".to_owned(),
+                );
+            }
+            if proposal.operation == MutationOperation::Expire
+                && (proposal.subject_key.is_some() || proposal.supersedes.is_some())
+            {
+                return reject(
+                    ReasonCode::MalformedProposal,
+                    "an expiry proposal names no subject and no supersession target".to_owned(),
+                );
+            }
+            if proposal.operation != MutationOperation::Expire
+                && !proposal.origin_class.is_external_event()
+            {
+                return reject(
+                    ReasonCode::OriginNotExternal,
+                    format!(
+                        "origin_class {} cannot be recorded as an external fact",
+                        proposal.origin_class
+                    ),
+                );
+            }
+            if let Err(violation) = check_domain_separation(proposal, &context.separation()) {
+                return reject(violation.reason_code, violation.detail);
+            }
         }
         if proposal.operation == MutationOperation::Expire
             && let Err((code, detail)) =
@@ -842,6 +916,7 @@ mod tests {
             evidence_refs: vec![UTTERANCE],
             supersedes: None,
             origin_class: OriginClass::Reported,
+            derivation: None,
             requested_by: WriterIdentity {
                 node_id: NodeId::from_u128(7),
                 boot_id: BootId::from_u128(8),
@@ -869,6 +944,7 @@ mod tests {
             now: UtcTimestamp::from_unix_millis(5),
             evidence: EvidenceSnapshot::new(vec![utterance_facts()]),
             supersedes_target: None,
+            upstream_targets: Vec::new(),
         }
     }
 
@@ -1101,6 +1177,9 @@ mod tests {
             ReasonCode::RetentionClassMismatch,
             ReasonCode::RetentionClosureMismatch,
             ReasonCode::RetentionTargetInvalid,
+            ReasonCode::BeliefCycle,
+            ReasonCode::BeliefOrphan,
+            ReasonCode::BeliefDomainMismatch,
             ReasonCode::MalformedProposal,
         ] {
             assert_eq!(code.as_str().parse::<ReasonCode>().unwrap(), code);
@@ -1110,6 +1189,7 @@ mod tests {
             MutationOperation::Fact,
             MutationOperation::Correction,
             MutationOperation::Expire,
+            MutationOperation::Derive,
         ] {
             assert_eq!(
                 operation.as_str().parse::<MutationOperation>().unwrap(),
@@ -1125,5 +1205,175 @@ mod tests {
             "\"self\""
         );
         assert!("persona".parse::<MutationDomain>().is_err());
+        assert_eq!(
+            "derive".parse::<MutationOperation>().unwrap(),
+            MutationOperation::Derive
+        );
+    }
+
+    mod derive_path {
+        use super::*;
+        use crate::belief::{DerivationProvenance, DerivationRule};
+        use crate::memory::StateRecordFacts;
+
+        const UPSTREAM: MemoryId = MemoryId::from_u128(70);
+
+        fn upstream_facts(domain: MutationDomain, lifecycle: LifecycleState) -> StateRecordFacts {
+            StateRecordFacts {
+                state_record_id: UPSTREAM,
+                individual_id: IndividualId::from_u128(1),
+                domain,
+                subject_key: Some("user-fixture".to_owned()),
+                lifecycle_state: lifecycle,
+            }
+        }
+
+        fn derive_proposal() -> MutationProposal {
+            let mut p = proposal();
+            p.operation = MutationOperation::Derive;
+            p.evidence_refs = Vec::new();
+            p.origin_class = OriginClass::Inferred;
+            p.derivation = Some(DerivationProvenance {
+                rule: DerivationRule::Inference,
+                upstream_state_record_ids: vec![UPSTREAM],
+            });
+            p
+        }
+
+        fn context_with(targets: Vec<StateRecordFacts>) -> PolicyContext {
+            PolicyContext {
+                upstream_targets: targets,
+                ..context()
+            }
+        }
+
+        #[test]
+        fn accepts_a_relationship_belief_over_a_current_upstream() {
+            let p = derive_proposal();
+            let ctx = context_with(vec![upstream_facts(
+                MutationDomain::Relationship,
+                LifecycleState::Active,
+            )]);
+            let d = decide_with(&p, &ctx);
+            assert_eq!(d.disposition, Disposition::Accept);
+            assert_eq!(d.reason_code, ReasonCode::Accepted);
+        }
+
+        #[test]
+        fn a_belief_is_state_derived_so_empty_evidence_does_not_reject() {
+            let p = derive_proposal();
+            // The default context snapshot is still non-empty; make it empty to
+            // prove the derive path never consults evidence.
+            let mut ctx = context_with(vec![upstream_facts(
+                MutationDomain::Relationship,
+                LifecycleState::Active,
+            )]);
+            ctx.evidence = EvidenceSnapshot::default();
+            assert_eq!(decide_with(&p, &ctx).disposition, Disposition::Accept);
+        }
+
+        #[test]
+        fn derive_without_provenance_is_malformed() {
+            let mut p = derive_proposal();
+            p.derivation = None;
+            let d = decide_with(&p, &context());
+            assert_eq!(d.disposition, Disposition::Reject);
+            assert_eq!(d.reason_code, ReasonCode::MalformedProposal);
+        }
+
+        #[test]
+        fn derive_citing_an_unknown_upstream_is_an_orphan() {
+            let p = derive_proposal();
+            let d = decide_with(&p, &context_with(Vec::new()));
+            assert_eq!(d.disposition, Disposition::Reject);
+            assert_eq!(d.reason_code, ReasonCode::BeliefOrphan);
+        }
+
+        #[test]
+        fn derive_citing_a_superseded_upstream_is_an_orphan() {
+            let p = derive_proposal();
+            let ctx = context_with(vec![upstream_facts(
+                MutationDomain::Relationship,
+                LifecycleState::Superseded,
+            )]);
+            let d = decide_with(&p, &ctx);
+            assert_eq!(d.disposition, Disposition::Reject);
+            assert_eq!(d.reason_code, ReasonCode::BeliefOrphan);
+        }
+
+        #[test]
+        fn derive_across_domains_is_rejected() {
+            let p = derive_proposal();
+            let ctx = context_with(vec![upstream_facts(
+                MutationDomain::Episodic,
+                LifecycleState::Active,
+            )]);
+            let d = decide_with(&p, &ctx);
+            assert_eq!(d.disposition, Disposition::Reject);
+            assert_eq!(d.reason_code, ReasonCode::BeliefDomainMismatch);
+        }
+
+        #[test]
+        fn a_fact_carrying_provenance_is_malformed() {
+            let mut p = proposal();
+            p.derivation = Some(DerivationProvenance {
+                rule: DerivationRule::Inference,
+                upstream_state_record_ids: vec![UPSTREAM],
+            });
+            let d = decide_with(&p, &context());
+            assert_eq!(d.disposition, Disposition::Reject);
+            assert_eq!(d.reason_code, ReasonCode::MalformedProposal);
+        }
+
+        #[test]
+        fn validate_structure_ties_provenance_to_the_derive_operation() {
+            let p = derive_proposal();
+            assert_eq!(p.validate_structure(), Ok(()));
+
+            let mut without = p.clone();
+            without.derivation = None;
+            assert!(without.validate_structure().is_err());
+
+            let mut fact_with = proposal();
+            fact_with.derivation = Some(DerivationProvenance {
+                rule: DerivationRule::Abstraction,
+                upstream_state_record_ids: vec![UPSTREAM],
+            });
+            assert!(fact_with.validate_structure().is_err());
+
+            let mut empty_upstream = derive_proposal();
+            empty_upstream
+                .derivation
+                .as_mut()
+                .unwrap()
+                .upstream_state_record_ids = Vec::new();
+            assert!(empty_upstream.validate_structure().is_err());
+
+            // A belief is state-derived, so it must not cite evidence, and it
+            // must never claim to be an external event.
+            let mut citing_evidence = derive_proposal();
+            citing_evidence.evidence_refs = vec![UTTERANCE];
+            assert!(citing_evidence.validate_structure().is_err());
+
+            let mut external_origin = derive_proposal();
+            external_origin.origin_class = OriginClass::Reported;
+            assert!(external_origin.validate_structure().is_err());
+        }
+
+        #[test]
+        fn derive_is_allowed_in_relationship_and_episodic_domains_only() {
+            for domain in [MutationDomain::Relationship, MutationDomain::Episodic] {
+                assert!(MutationPolicyV0::supports(
+                    domain,
+                    MutationOperation::Derive
+                ));
+            }
+            for domain in [MutationDomain::SelfModel] {
+                assert!(!MutationPolicyV0::supports(
+                    domain,
+                    MutationOperation::Derive
+                ));
+            }
+        }
     }
 }

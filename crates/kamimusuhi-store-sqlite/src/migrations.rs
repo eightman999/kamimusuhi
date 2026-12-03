@@ -58,10 +58,15 @@ const MIGRATIONS: &[Migration] = &[
         name: "retention",
         sql: include_str!("../migrations/0008_retention.sql"),
     },
+    Migration {
+        version: SchemaVersion(9),
+        name: "belief_layer",
+        sql: include_str!("../migrations/0009_belief_layer.sql"),
+    },
 ];
 
 /// Newest schema this build can read and write.
-pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(8);
+pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(9);
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 

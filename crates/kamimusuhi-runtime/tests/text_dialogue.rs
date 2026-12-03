@@ -116,6 +116,7 @@ fn retain_relationship(runtime: &Runtime, subject: &str, preference: &str) {
         evidence_refs: vec![evidence_id],
         supersedes: None,
         origin_class: OriginClass::Reported,
+        derivation: None,
         requested_by: writer,
         policy_version: MutationPolicyV0::VERSION,
         idempotency_key: format!("text-dialogue-fixture-{proposal_id}"),
