@@ -211,6 +211,39 @@ pub fn decide(shared: &Shared, request: &Value) -> (u16, Value) {
         Ok(a) => a,
         Err(e) => return (409, json!({"error": e})),
     };
+    // Built-in host_exec approvals: the gate queued the exact arguments;
+    // approval is the authorization, so run past the pattern gate.
+    if claimed.server == "host_exec" {
+        let command = claimed.arguments["command"].as_str().unwrap_or("");
+        let (_, result) = if command.is_empty() {
+            (400, json!({"error": "command is required"}))
+        } else {
+            crate::host_exec::run(shared, &claimed.arguments, command)
+        };
+        let ok = result["ok"].as_bool().unwrap_or(false);
+        if let Some(task) = &claimed.task_id {
+            shared.tasks.update(
+                &shared.spool,
+                task,
+                Some(if ok {
+                    crate::tasks::TaskStatus::Done
+                } else {
+                    crate::tasks::TaskStatus::Failed
+                }),
+                Some(("operator", "host_exec 承認実行")),
+                None,
+            );
+        }
+        shared
+            .approvals
+            .finish(id, if ok { ApprovalState::Done } else { ApprovalState::Failed }, result.clone());
+        let _ = shared.spool.append_sync(
+            "logs/approvals",
+            json!({"event": "executed", "tool": "host_exec", "approval": claimed.id,
+                   "ok": ok}),
+        );
+        return (200, json!({"ok": ok, "result": result}));
+    }
     let Some(server) = shared.mcp.iter().find(|m| m.config.name == claimed.server) else {
         let result = json!({"error": format!("server {} is not configured", claimed.server)});
         shared

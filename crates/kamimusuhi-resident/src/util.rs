@@ -171,12 +171,23 @@ where
     rx.recv_timeout(timeout).ok()
 }
 
-/// Constant-time comparison for bearer tokens.
+/// Constant-time comparison for bearer tokens and other secrets. The
+/// length difference is folded into the accumulator instead of returned
+/// early, so the timing does not reveal how long the secret is.
 pub fn secret_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+    let mut acc = 0u8;
+    let mut i = 0;
+    while i < a.len() || i < b.len() {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        acc |= x ^ y;
+        i += 1;
     }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    // Fold the length difference in: any mismatch in length or content
+    // makes `acc` non-zero, and the work done is proportional to the
+    // longer input only.
+    acc |= (a.len() != b.len()) as u8;
+    acc == 0
 }
 
 #[cfg(test)]

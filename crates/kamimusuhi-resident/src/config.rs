@@ -551,6 +551,25 @@ pub struct ToolsConfig {
     /// `watch.tsv`) are stored. Defaults to `$HOME/research`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research_dir: Option<PathBuf>,
+    /// Substrings that always put a `host_exec` command behind operator
+    /// approval, even when `access_mode` is `full` and the allow patterns
+    /// matched. Checked as plain substring matches against the raw
+    /// command line (e.g. `"curl"`, `"sudo "`, `"| sh"`).
+    #[serde(default)]
+    pub host_exec_deny_patterns: Vec<String>,
+    /// Substrings that let a `host_exec` command run immediately without
+    /// approval (e.g. `"cargo "`, `"uptime"`, `"df "`). A command matching
+    /// none of them falls back to `host_exec_require_approval`.
+    #[serde(default)]
+    pub host_exec_allow_patterns: Vec<String>,
+    /// When true (the default), a `host_exec` command that matches no
+    /// `host_exec_allow_patterns` — or any `host_exec_deny_patterns` — is
+    /// queued for operator approval (`POST /v1/approvals/decide`) instead
+    /// of running. `bash -c` gives the model full shell syntax, so the
+    /// default closes the path from prompt injection to arbitrary host
+    /// code execution.
+    #[serde(default = "default_true")]
+    pub host_exec_require_approval: bool,
 }
 
 fn default_http_allow_methods() -> Vec<String> {
@@ -569,6 +588,9 @@ impl Default for ToolsConfig {
             rustxng_url: None,
             imozuru_dir: None,
             research_dir: None,
+            host_exec_deny_patterns: Vec::new(),
+            host_exec_allow_patterns: Vec::new(),
+            host_exec_require_approval: true,
         }
     }
 }
@@ -960,6 +982,18 @@ pub struct PeerConfig {
     /// config order.
     #[serde(default = "default_peer_priority")]
     pub priority: u32,
+    /// Name of the environment variable holding the *envelope
+    /// authentication secret* shared with this peer (env-name reference,
+    /// like `NodeConfig::token_env` — the value is never read at config
+    /// load). When set, every intercom envelope exchanged with this peer
+    /// carries a keyed digest (`Envelope::auth`) computed over the
+    /// canonical envelope fields, and `accept` rejects unsigned or
+    /// wrongly-signed mail from that peer. This closes the spoofing hole
+    /// where any bearer-token holder could inject a letter as another
+    /// sister node. Leave unset to keep the legacy trust model (any
+    /// authenticated sender may claim any configured peer id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
 }
 
 const fn default_peer_priority() -> u32 {

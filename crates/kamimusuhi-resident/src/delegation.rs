@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 
 use crate::capabilities;
 use crate::state::Shared;
-use crate::util::{unix_now, unix_now_ms};
+use crate::util::unix_now;
 
 /// Stored result bodies are capped: full LLM output can be large, and this
 /// database is a coordination store, not an archive.
@@ -640,8 +640,13 @@ impl<'a> Transition<'a> {
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn new_task_id() -> String {
-    let seq = SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-    format!("nt-{:x}-{:x}", unix_now_ms(), seq)
+    let _ = SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    // Random, not time+sequence: the id is the only secret guarding
+    // `GET /task/<id>` reads on the peer, so it must resist enumeration
+    // (a monotonic ms+counter id is trivially predictable). Collision
+    // risk is negligible at v4 scale; `validate_submission` accepts the
+    // charset.
+    format!("nt-{}", uuid::Uuid::new_v4())
 }
 
 /// A peer's standing offer to the classifier.
@@ -880,6 +885,12 @@ pub fn submit(shared: &Shared, body: &Value) -> (u16, Value) {
 }
 
 /// `GET /task/<id>`.
+///
+/// Trust note: callers share the node bearer token (peers and operators
+/// alike), so per-caller ownership cannot be distinguished at this
+/// boundary. The guard against cross-node reads is the id itself —
+/// [`new_task_id`] is random v4, so a peer cannot enumerate another
+/// conversation's tasks; it must already know the id it is asking for.
 pub fn show(shared: &Shared, task_id: &str) -> (u16, Value) {
     match shared.delegations.get(task_id) {
         Some(row) => (200, serde_json::to_value(row.record()).unwrap_or_default()),

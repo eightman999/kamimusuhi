@@ -80,11 +80,20 @@ impl RouteProvider for TierConfig {
 }
 
 fn request_private(shared: &Shared, request: &RouteRequest) -> bool {
-    request
+    let declared = request
         .body
         .get("kamimusuhi_private")
-        .and_then(Value::as_bool)
-        .unwrap_or(shared.config.routing.private_by_default)
+        .and_then(Value::as_bool);
+    match declared {
+        Some(true) => true,
+        // A request body may come from model- or tool-generated content
+        // (prompt injection surface): on a private-by-default node a
+        // caller's explicit `false` must not widen the candidate set and
+        // send private memory to a cloud tier. Only an operator choosing
+        // `private_by_default: false` opts the node out of that floor.
+        Some(false) => !shared.config.routing.private_by_default,
+        None => shared.config.routing.private_by_default,
+    }
 }
 
 /// The lane an auto-routed request belongs to. An explicit

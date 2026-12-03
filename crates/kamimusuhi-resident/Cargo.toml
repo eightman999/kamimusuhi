@@ -26,6 +26,9 @@ kamimusuhi-runtime = { path = "../kamimusuhi-runtime" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 shlex = "2.0"
+# Random delegation task ids (`nt-<uuid>`): a time+sequence counter was
+# guessable, letting a peer read another node's task board by enumeration.
+uuid = { workspace = true }
 # Online snapshot of the canonical SQLite store (`VACUUM INTO`).
 rusqlite = { workspace = true }
 

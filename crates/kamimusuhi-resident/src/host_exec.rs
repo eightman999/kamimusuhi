@@ -72,7 +72,62 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
     if command.len() > MAX_COMMAND_BYTES {
         return fail("command exceeds 8192-byte limit");
     }
+    if requires_approval(shared, command) {
+        return queue_for_approval(shared, args);
+    }
+    run(shared, args, command)
+}
 
+/// Whether this command needs operator sign-off before `bash -c` runs it.
+///
+/// `bash -c` accepts full shell syntax (pipes, command substitution,
+/// redirects), so any prompt-injected text in a tool result could turn
+/// into arbitrary host code. The gate is deny-list first (a matched
+/// pattern always requires approval), then allow-list (a matched pattern
+/// runs immediately), then the default policy.
+fn requires_approval(shared: &Shared, command: &str) -> bool {
+    let cfg = &shared.config.tools;
+    if cfg
+        .host_exec_deny_patterns
+        .iter()
+        .any(|p| command.contains(p.as_str()))
+    {
+        return true;
+    }
+    if cfg
+        .host_exec_allow_patterns
+        .iter()
+        .any(|p| command.contains(p.as_str()))
+    {
+        return false;
+    }
+    cfg.host_exec_require_approval
+}
+
+/// Queue the exact call for operator approval (`POST /v1/approvals/decide`).
+/// Nothing is executed here; the model is only told an approval id.
+fn queue_for_approval(shared: &Shared, args: &Value) -> (u16, Value) {
+    match shared
+        .approvals
+        .enqueue("host_exec", "host_exec", "host_exec", args.clone(), None)
+    {
+        Ok(a) => {
+            let _ = shared.spool.append_sync(
+                "logs/approvals",
+                json!({"event": "requested", "note": "host_exec gate", "approval": a.view()}),
+            );
+            (
+                200,
+                json!({"ok": false, "pending_approval": true, "approval_id": a.id,
+                       "message": "操作者の承認待ちです。まだ実行されていません。承認IDを操作者に伝えてください。"}),
+            )
+        }
+        Err(e) => (200, json!({"ok": false, "error": e})),
+    }
+}
+
+/// Execute an already-gated (or operator-approved) host command.
+pub fn run(shared: &Shared, args: &Value, command: &str) -> (u16, Value) {
     let cwd = match resolve_cwd(shared, args["cwd"].as_str()) {
         Ok(dir) => dir,
         Err(msg) => return fail(&msg),
@@ -311,6 +366,9 @@ mod tests {
             social: None,
         };
         config.tools.access_mode = mode;
+        // Tests exercise the execute path directly; the approval gate
+        // (default true) is covered by `unapproved_command_queues_for_approval`.
+        config.tools.host_exec_require_approval = false;
         let spool = Spool::new(config.paths.spool(), "test-node").unwrap();
         Shared::new(config, spool, 1, None)
     }
@@ -357,6 +415,38 @@ mod tests {
         let stdout = res["result"]["stdout"].as_str().unwrap();
         assert!(stdout.contains("hello-host"));
         assert!(stdout.contains("no-token"));
+    }
+
+    #[test]
+    fn unapproved_command_queues_for_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shared = test_shared(dir.path(), AccessMode::Full);
+        shared.config.tools.host_exec_require_approval = true;
+
+        // Default policy: an allow-listed command runs; anything else queues.
+        shared.config.tools.host_exec_allow_patterns = vec!["echo ".to_owned()];
+        let (_, ran) = call(&shared, &json!({"command": "echo direct"}));
+        assert_eq!(ran["ok"], true);
+
+        let (_, queued) = call(&shared, &json!({"command": "sleep 1"}));
+        assert_eq!(queued["pending_approval"], true);
+        assert_eq!(queued["ok"], false);
+
+        // A deny pattern wins even when the allow pattern also matches.
+        shared.config.tools.host_exec_deny_patterns = vec!["curl".to_owned()];
+        let (_, denied) = call(
+            &shared,
+            &json!({"command": "echo hi && curl example.com"}),
+        );
+        assert_eq!(denied["pending_approval"], true);
+
+        // The queued call is a real pending approval; the arguments queued
+        // are the exact request.
+        let pending = shared.approvals.list(true);
+        assert_eq!(pending.len(), 2);
+        assert!(pending
+            .iter()
+            .all(|a| a.tool == "host_exec" && a.state == crate::approvals::ApprovalState::Pending));
     }
 
     #[test]
