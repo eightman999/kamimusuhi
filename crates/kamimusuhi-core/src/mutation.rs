@@ -267,6 +267,7 @@ impl MutationProposal {
             expected_head: attribution.expected_head,
             evidence_refs: decision.closure.clone(),
             supersedes: None,
+            derivation: None,
             origin_class: OriginClass::Observed,
             requested_by: attribution.requested_by,
             policy_version: attribution.policy_version,
