@@ -8,7 +8,10 @@ use std::sync::TryLockError;
 use std::time::{Duration, Instant, SystemTime};
 
 use kamimusuhi_resource_http::{Endpoint, Header, TrustAnchors, http};
-use kamimusuhi_runtime::route_gate::{BillingClass, RouteGate, RouteLane, RouteProvider};
+use kamimusuhi_runtime::route_gate::{
+    BillingClass, LaneRecordGrounds, RouteGate, RouteGrounds, RouteHealthGrounds, RouteLane,
+    RouteProvider, RouteReason,
+};
 use serde_json::{Map, Value, json};
 
 use crate::config::{TierBilling, TierCondition, TierConfig};
@@ -381,6 +384,8 @@ struct Choice<'a> {
     capacity: CapacityPeek,
     p50: u64,
     p90: u64,
+    /// Route-gate grounds captured when the candidate was placed.
+    grounds: RouteGrounds,
 }
 
 #[derive(Default)]
@@ -451,6 +456,32 @@ fn select<'a>(
                 capacity,
                 p50: 0,
                 p90: 0,
+                grounds: RouteGrounds {
+                    reason: RouteReason::Primary,
+                    lane: None,
+                    billing: tier.billing(),
+                    billing_rank: 0,
+                    preferred: false,
+                    privacy_checked: private,
+                    prompt_tokens,
+                    context_limit: tier.context_limit_tokens(),
+                    tpm_limit: tier.approx_tpm_limit(),
+                    est_ttft_ms: None,
+                    measured: false,
+                    health: RouteHealthGrounds {
+                        cooling_down: false,
+                        consecutive_failures: 0,
+                        window_requests: 0,
+                        window_failures: 0,
+                        failure_rate_bps: None,
+                    },
+                    lane_record: LaneRecordGrounds {
+                        lane: None,
+                        samples: 0,
+                        success_rate_bps: None,
+                        quality_bps: None,
+                    },
+                },
             }],
             ..Selection::default()
         });
@@ -557,6 +588,7 @@ fn select<'a>(
             capacity,
             p50,
             p90,
+            grounds: candidate.grounds,
         };
         match state.get(&tier.name) {
             Some(probe) if probe.healthy => selection.choices.push(choice),
@@ -1197,6 +1229,8 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
             break;
         };
         let tier = choice.tier;
+        // Even a failed first attempt leaves the grounds that placed it.
+        event.grounds = Some(choice.grounds.clone());
         let time_left = deadline.remaining();
         // Reserve time for the remaining alternatives, and carry unused time
         // forward when an attempt fails quickly or has a smaller tier cap.
@@ -1340,7 +1374,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
                             ..RouteEvent::default()
                         });
                         if affects_health && choice.model == tier.model {
-                            observe_failure(shared, tier, &message, ms);
+                            observe_failure(shared, tier, &message, ms, lane);
                         }
                         event.attempts.push(format!("{}:{message}", tier.name));
                         fallback_reason = Some("provider_fallback");
@@ -1441,6 +1475,7 @@ fn emit_routing_ledger(
             "tier": event.tier,
             "model": event.model,
             "reason": event.selection_reason,
+            "grounds": event.grounds,
             "skipped": skipped,
         },
         "capacity_snapshot": {
@@ -1497,17 +1532,28 @@ fn observe_success(
     provider.observe(true, None, false, usage.cached_tokens, Duration::ZERO, now);
     if let Some(lane) = lane {
         provider.observe_completion_latency(lane, ms, now);
+        // Recorded as routing evidence; ordering does not consume it.
+        provider.observe_lane_outcome(lane, true, None);
     }
 }
 
-fn observe_failure(shared: &Shared, tier: &TierConfig, error: &str, ms: u64) {
+fn observe_failure(
+    shared: &Shared,
+    tier: &TierConfig,
+    error: &str,
+    ms: u64,
+    lane: Option<RouteLane>,
+) {
     shared.set_tier(&tier.name, Err(format!("request failed: {error}")), ms);
-    shared
+    let mut health = shared
         .route_health
         .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get_mut(&tier.name)
-        .observe(false, None, false, None, Duration::ZERO, Instant::now());
+        .unwrap_or_else(|p| p.into_inner());
+    let provider = health.get_mut(&tier.name);
+    provider.observe(false, None, false, None, Duration::ZERO, Instant::now());
+    if let Some(lane) = lane {
+        provider.observe_lane_outcome(lane, false, None);
+    }
 }
 
 /// Token accounting from a completion's `usage` block — the same shapes
@@ -2262,6 +2308,69 @@ mod tests {
         assert_eq!(records[1]["outcome"], "error");
         assert!(records[1]["cost_usd"].is_null());
         assert!(!history.to_string().contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn route_decisions_record_their_grounds_and_lane_outcomes() {
+        let (url, server) = completion_server(json!({
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 5}
+        }));
+        let (mut s, _dir) = shared();
+        let mut tier = s.config.tiers[0].clone();
+        tier.base_url = url;
+        s.config.tiers = vec![tier];
+        let req = RouteRequest {
+            body: json!({"model": "kamimusuhi",
+                         "messages": [{"role": "user", "content": "hi"}]}),
+            local_only: false,
+        };
+        let routed = route(&s, &req);
+        assert_eq!(routed.status, 200);
+        let event = s
+            .last_route
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("route event");
+        assert_eq!(event.lane.as_deref(), Some("FAST_CHAT"));
+        let grounds = event.grounds.expect("grounds");
+        assert_eq!(
+            grounds.lane,
+            Some(kamimusuhi_runtime::route_gate::RouteLane::FastChat)
+        );
+        assert_eq!(grounds.reason, RouteReason::Primary);
+        assert_eq!(grounds.billing, BillingClass::Local);
+        assert!(grounds.privacy_checked);
+        assert!(grounds.prompt_tokens > 0);
+        assert!(grounds.is_complete(), "{grounds:?}");
+        // The same decision is in the routing ledger as machine-readable
+        // grounds, so the trace explains itself without replay.
+        let dir = s.spool.root().join("logs/routing_ledger").join("pi");
+        let mut found = false;
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            for line in text.lines() {
+                let record: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+                if record["decision"]["grounds"]["lane"].as_str() == Some("FAST_CHAT") {
+                    assert_eq!(record["decision"]["grounds"]["reason"], "primary");
+                    found = true;
+                }
+            }
+        }
+        assert!(found, "grounds reach the routing ledger");
+        // The successful completion is recorded on the lane; ordering still
+        // does not read it.
+        let lane = s
+            .route_health
+            .lock()
+            .unwrap()
+            .get("local")
+            .expect("lane record")
+            .lane_record(kamimusuhi_runtime::route_gate::RouteLane::FastChat);
+        assert_eq!(lane.samples, 1);
+        assert_eq!(lane.success_rate_bps(), Some(10_000));
+        server.join().expect("fixture finished");
     }
 
     #[test]

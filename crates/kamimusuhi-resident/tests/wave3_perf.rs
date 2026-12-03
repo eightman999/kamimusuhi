@@ -41,6 +41,9 @@ fn record(i: usize) -> HistoryRecord {
         files_touched: i % 2,
         eval: None,
         shadow_choice: None,
+        root_id: None,
+        parent_id: None,
+        depth: 0,
     }
 }
 
