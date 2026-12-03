@@ -167,6 +167,28 @@ impl SqliteStore {
         .map_err(backend)
     }
 
+    /// Indexable utterances not yet present in the derived index. Read-only:
+    /// this is the stale-index signal the W13 sleep scheduler measures, and
+    /// measuring must never itself mutate. The WHERE clause repeats the
+    /// partial index's predicate so the scan stays on
+    /// `evidence_indexable_utterances`.
+    pub fn utterance_index_backlog(&self) -> Result<u64, C0Error> {
+        let conn = self.conn().map_err(|e| C0Error::Backend {
+            message: e.to_string(),
+        })?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM evidence_records e \
+             WHERE e.kind IN ('user_utterance', 'agent_utterance') \
+               AND e.retention_class = 'standard' \
+               AND NOT EXISTS (SELECT 1 FROM utterance_index_map m \
+                               WHERE m.evidence_id = e.evidence_id)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count.max(0) as u64)
+        .map_err(backend)
+    }
+
     /// Drop the derived index entirely and rebuild it from live canonical
     /// evidence. This is what makes the index a projection rather than a
     /// second record: retention can purge rows, and a rebuild proves the
