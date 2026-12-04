@@ -31,6 +31,7 @@ pub mod heat_policy;
 pub mod ids;
 pub mod interoception;
 pub mod library;
+pub mod lineage;
 pub mod memory;
 pub mod mutation;
 pub mod organs;

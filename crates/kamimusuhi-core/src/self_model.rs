@@ -328,6 +328,17 @@ impl SelfMutationPolicyV1 {
         None
     }
 
+    /// How an authority failure is dispositioned: a stale write is
+    /// quarantined, not silently dropped (phase-3 W15).
+    fn authority_decision(
+        proposal: &MutationProposal,
+        code: ReasonCode,
+        detail: String,
+        context: &PolicyContext,
+    ) -> MutationDecision {
+        MutationDecision::quarantine(proposal, code, detail, Self::VERSION, context.now)
+    }
+
     /// Decide a `SelfModel` proposal.
     fn decide_self(
         &self,
@@ -540,7 +551,8 @@ impl SelfMutationPolicyV1 {
         }
 
         if let Some((code, detail)) = self.authority(proposal, context) {
-            return reject(code, detail);
+            // A stale write is quarantined, not dropped (phase-3 W15).
+            return Self::authority_decision(proposal, code, detail, context);
         }
         MutationDecision::accept(proposal, Self::VERSION, context.now)
     }
@@ -630,7 +642,8 @@ impl SelfMutationPolicyV1 {
             );
         }
         if let Some((code, detail)) = self.authority(proposal, context) {
-            return reject(code, detail);
+            // A stale write is quarantined, not dropped (phase-3 W15).
+            return Self::authority_decision(proposal, code, detail, context);
         }
         MutationDecision::accept(proposal, Self::VERSION, context.now)
     }

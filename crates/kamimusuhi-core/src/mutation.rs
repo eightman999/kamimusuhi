@@ -579,6 +579,27 @@ impl MutationDecision {
             decided_at,
         }
     }
+
+    /// A stale write (fenced epoch or stale predecessor), durably kept for
+    /// inspection instead of being silently dropped (phase-3 W15). The
+    /// proposal is not applied and not lost: it sits in the quarantine until
+    /// an operator or a rejoin decides what to do with it.
+    pub fn quarantine(
+        proposal: &MutationProposal,
+        reason_code: ReasonCode,
+        detail: impl Into<String>,
+        policy_version: PolicyVersion,
+        decided_at: UtcTimestamp,
+    ) -> Self {
+        Self {
+            proposal_id: proposal.proposal_id,
+            disposition: Disposition::Quarantine,
+            reason_code,
+            detail: Some(detail.into()),
+            policy_version,
+            decided_at,
+        }
+    }
 }
 
 /// What the policy may look at. Loaded before the decision, outside any
@@ -783,6 +804,16 @@ impl MutationPolicy for MutationPolicyV0 {
                 context.now,
             ))
         };
+        // A stale write is kept, not dropped (phase-3 W15).
+        let quarantine = |code, detail: String| {
+            Ok(MutationDecision::quarantine(
+                proposal,
+                code,
+                detail,
+                Self::VERSION,
+                context.now,
+            ))
+        };
 
         if let Err(reason) = proposal.validate_structure() {
             return reject(ReasonCode::MalformedProposal, reason);
@@ -896,7 +927,7 @@ impl MutationPolicy for MutationPolicyV0 {
             return reject(code, detail);
         }
         if proposal.requested_by.writer_epoch != context.current_head.writer_epoch {
-            return reject(
+            return quarantine(
                 ReasonCode::StaleWriterEpoch,
                 format!(
                     "writer {} is fenced; current is {}",
@@ -905,7 +936,7 @@ impl MutationPolicy for MutationPolicyV0 {
             );
         }
         if proposal.expected_head != context.current_head.expected() {
-            return reject(
+            return quarantine(
                 ReasonCode::StalePredecessor,
                 format!(
                     "expected {}@{} but head is {}@{}",
@@ -1109,7 +1140,15 @@ mod tests {
             let mut p = proposal();
             mutate(&mut p);
             let d = decide(&p);
-            assert_eq!(d.disposition, Disposition::Reject, "{name}");
+            // A stale write is quarantined, not dropped (phase-3 W15); every
+            // other refusal is a plain reject.
+            let expected_disposition = match expected {
+                ReasonCode::StaleWriterEpoch | ReasonCode::StalePredecessor => {
+                    Disposition::Quarantine
+                }
+                _ => Disposition::Reject,
+            };
+            assert_eq!(d.disposition, expected_disposition, "{name}");
             assert_eq!(d.reason_code, expected, "{name}");
             assert!(d.detail.is_some(), "{name}");
         }

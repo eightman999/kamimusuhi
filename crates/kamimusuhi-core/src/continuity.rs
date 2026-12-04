@@ -203,6 +203,10 @@ pub enum ContinuityError {
     /// Callers must not infer success.
     #[error("canonical store backend error: {message}")]
     Backend { message: String },
+    /// A lineage rejoin was refused or the remote lineage is invalid
+    /// (phase-3 W15). Fail-closed: nothing was changed.
+    #[error("lineage rejoin failed: {0}")]
+    Lineage(#[from] crate::lineage::LineageError),
 }
 
 /// Durable canonical continuity storage.
@@ -227,6 +231,17 @@ pub trait ContinuityStore: Send + Sync {
         node_id: NodeId,
         boot_id: BootId,
     ) -> Result<WriterIdentity, ContinuityError>;
+
+    /// Gracefully release the held writer epoch (phase-3 W15 handoff). Only
+    /// the identity that currently holds the head's epoch may release it; a
+    /// released epoch is fenced from `activate` until a new claim advances
+    /// the epoch. Fail-closed: an identity that does not match the current
+    /// claim is refused.
+    fn release_writer_epoch(
+        &self,
+        individual_id: IndividualId,
+        writer: WriterIdentity,
+    ) -> Result<(), ContinuityError>;
 
     fn find_receipt(
         &self,
@@ -275,6 +290,33 @@ pub trait ContinuityStore: Send + Sync {
         let _ = individual_id;
         Ok(None)
     }
+
+    /// Export the canonical lineage (root first) with the receipts, proposals
+    /// and decisions that belong to it (phase-3 W15). Payload-free: record
+    /// bodies never travel with the export.
+    fn export_lineage(
+        &self,
+        individual_id: IndividualId,
+    ) -> Result<crate::lineage::LineageExport, ContinuityError>;
+
+    /// Adopt a remote lineage after a partition (phase-3 W15): the local
+    /// fork is quarantined (its state records to `superseded`, their commit
+    /// attribution moved to the fork base) and the remote fork is imported so
+    /// the head equals the remote tip. Fail-closed: the relation is
+    /// re-derived inside the transaction and nothing is changed unless the
+    /// remote lineage fits the local one.
+    fn adopt_lineage(
+        &self,
+        export: &crate::lineage::LineageExport,
+    ) -> Result<crate::lineage::LineageAdoption, ContinuityError>;
+
+    /// The stale-write quarantine: proposals that were durably kept after a
+    /// fence or predecessor rejection, oldest first. Rejected-otherwise
+    /// proposals are not quarantine material.
+    fn quarantined_proposals(
+        &self,
+        individual_id: IndividualId,
+    ) -> Result<Vec<(MutationProposal, MutationDecision)>, ContinuityError>;
 }
 
 /// The canonical store as the kernel needs it: lineage plus the two
@@ -414,6 +456,14 @@ mod tests {
             unimplemented!("not exercised by kernel tests")
         }
 
+        fn release_writer_epoch(
+            &self,
+            _: IndividualId,
+            _: WriterIdentity,
+        ) -> Result<(), ContinuityError> {
+            unimplemented!("not exercised by kernel tests")
+        }
+
         fn find_receipt(
             &self,
             proposal_id: ProposalId,
@@ -499,6 +549,27 @@ mod tests {
 
         fn audit_events(&self, _: IndividualId) -> Result<Vec<AuditEvent>, ContinuityError> {
             Ok(Vec::new())
+        }
+
+        fn export_lineage(
+            &self,
+            _: IndividualId,
+        ) -> Result<crate::lineage::LineageExport, ContinuityError> {
+            unimplemented!("not exercised by kernel tests")
+        }
+
+        fn adopt_lineage(
+            &self,
+            _: &crate::lineage::LineageExport,
+        ) -> Result<crate::lineage::LineageAdoption, ContinuityError> {
+            unimplemented!("not exercised by kernel tests")
+        }
+
+        fn quarantined_proposals(
+            &self,
+            _: IndividualId,
+        ) -> Result<Vec<(MutationProposal, MutationDecision)>, ContinuityError> {
+            unimplemented!("not exercised by kernel tests")
         }
     }
 
