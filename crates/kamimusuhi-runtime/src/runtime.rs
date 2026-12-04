@@ -20,12 +20,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kamimusuhi_core::continuity::{
-    ContinuityHead, ContinuityKernel, ContinuityStore, Individual, NewIndividual, WriterIdentity,
+    ContinuityError, ContinuityHead, ContinuityKernel, ContinuityStore, Individual, NewIndividual,
+    WriterIdentity,
 };
 use kamimusuhi_core::genome::{Genome, Phenotype};
 use kamimusuhi_core::ids::{
     BootId, CommitId, IdGenerator, IndividualId, NodeId, RandomIdGenerator, SchemaVersion,
 };
+use kamimusuhi_core::lineage::{
+    LineageAdoption, LineageError, LineageExport, LineageRelation, compare_lineage,
+};
+use kamimusuhi_core::mutation::{MutationDecision, MutationProposal};
 use kamimusuhi_core::self_model::SelfMutationPolicyV1;
 use kamimusuhi_core::time::{Clock, Clocks, MonotonicClock};
 use kamimusuhi_core::trace::{TraceCorrelation, TraceEventKind};
@@ -547,6 +552,57 @@ impl Runtime {
             self.config.node_id,
             self.boot_id,
         )?)
+    }
+
+    /// Gracefully release the held writer epoch (phase-3 W15 handoff).
+    ///
+    /// The released epoch is fenced from `activate` until a fresh claim
+    /// advances the epoch, so a planned handover can never double-write.
+    /// Fail-closed: an identity that does not match the current head epoch is
+    /// refused.
+    pub fn release_writer(&self, writer: WriterIdentity) -> Result<(), RuntimeError> {
+        Ok(self
+            .kernel
+            .store()
+            .release_writer_epoch(self.individual.individual_id, writer)?)
+    }
+
+    /// Export this runtime's canonical lineage for a rejoin (phase-3 W15).
+    /// Payload-free: state record bodies never travel with the export.
+    pub fn export_lineage(&self) -> Result<LineageExport, RuntimeError> {
+        Ok(self
+            .kernel
+            .store()
+            .export_lineage(self.individual.individual_id)?)
+    }
+
+    /// Adopt a remote lineage after a partition (phase-3 W15). Only a split
+    /// or a strictly-ahead remote lineage is adoptable; anything else
+    /// (identical, local-ahead, unrelated) fails closed with no change.
+    pub fn adopt_lineage(&self, export: &LineageExport) -> Result<LineageAdoption, RuntimeError> {
+        let individual_id = self.individual.individual_id;
+        let local = self.kernel.store().commits(individual_id)?;
+        match compare_lineage(&local, &export.commits) {
+            LineageRelation::RemoteAhead { .. } | LineageRelation::Split(_) => {}
+            other => {
+                return Err(ContinuityError::from(LineageError::NotAdoptable {
+                    relation: other.to_string(),
+                })
+                .into());
+            }
+        }
+        Ok(self.kernel.store().adopt_lineage(export)?)
+    }
+
+    /// The stale-write quarantine: durably kept proposals that a fence or a
+    /// stale predecessor refused, oldest first (phase-3 W15).
+    pub fn quarantined_proposals(
+        &self,
+    ) -> Result<Vec<(MutationProposal, MutationDecision)>, RuntimeError> {
+        Ok(self
+            .kernel
+            .store()
+            .quarantined_proposals(self.individual.individual_id)?)
     }
 
     /// Hold the directory's writer lock until the returned file is dropped.

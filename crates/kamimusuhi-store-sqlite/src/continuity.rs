@@ -4,6 +4,7 @@
 use std::str::FromStr;
 
 use kamimusuhi_core::audit::{AuditEvent, AuditKind};
+use kamimusuhi_core::belief::{DerivationProvenance, DerivationRule};
 use kamimusuhi_core::continuity::{
     ActivationOutcome, ActivationReceipt, CanonicalCommit, ContinuityError, ContinuityHead,
     ContinuityStore, ExpectedHead, Generation, Individual, IndividualBootstrap, NewIndividual,
@@ -13,14 +14,20 @@ use kamimusuhi_core::domain_separation::{
     SeparationContext, check_belief_derivation, check_domain_separation,
 };
 use kamimusuhi_core::ids::{
-    AuditEventId, BootId, CommitId, IndividualId, MemoryId, NodeId, PolicyVersion, ProposalId,
-    ReceiptId,
+    AuditEventId, BootId, CommitId, EvidenceId, IndividualId, MemoryId, NodeId, PolicyVersion,
+    ProposalId, ReceiptId,
+};
+use kamimusuhi_core::lineage::{
+    LineageAdoption, LineageError, LineageExport, LineageRelation, compare_lineage,
+    validate_remote_lineage,
 };
 use kamimusuhi_core::mutation::{
     Disposition, MutationDecision, MutationDomain, MutationOperation, MutationProposal, ReasonCode,
 };
 use kamimusuhi_core::time::UtcTimestamp;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
+};
 
 use crate::error::map_sqlite;
 use crate::evidence::{corrected_by, facts_in};
@@ -232,13 +239,15 @@ fn insert_proposal(
         serde_json::to_string(&proposal.requested_by).map_err(|e| ContinuityError::Backend {
             message: format!("serialize requested_by: {e}"),
         })?;
+    let derivation_json = derivation_json(proposal)?;
     tx.execute(
         "INSERT INTO mutation_proposals(
             proposal_id, individual_id, domain, operation, subject_key, candidate_json,
             expected_commit_id, expected_generation, evidence_refs_json, origin_class,
             requested_by_json, writer_epoch, policy_version, idempotency_key,
-            payload_fingerprint, created_at, recorded_at, supersedes_state_record_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            payload_fingerprint, created_at, recorded_at, supersedes_state_record_id,
+            derivation_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             proposal.proposal_id.to_string(),
             proposal.individual_id.to_string(),
@@ -258,10 +267,26 @@ fn insert_proposal(
             proposal.created_at.unix_millis(),
             now.unix_millis(),
             proposal.supersedes.map(|s| s.to_string()),
+            derivation_json,
         ],
     )
     .map_err(map_sqlite)?;
     Ok(())
+}
+
+/// Serialize the derivation provenance of a proposal for its row. `None`
+/// stays SQL `NULL`, not a JSON `null`.
+fn derivation_json(proposal: &MutationProposal) -> Result<Option<String>, ContinuityError> {
+    match &proposal.derivation {
+        None => Ok(None),
+        Some(derivation) => {
+            serde_json::to_string(derivation)
+                .map(Some)
+                .map_err(|e| ContinuityError::Backend {
+                    message: format!("serialize derivation: {e}"),
+                })
+        }
+    }
 }
 
 fn insert_decision(
@@ -344,7 +369,28 @@ fn record_rejection_in(
             "policy_version": decision.policy_version,
         }),
         now,
-    )
+    )?;
+    // A stale write is quarantined, not silently dropped (phase-3 W15): the
+    // proposal, its decision and this audit all stay durable for inspection.
+    if matches!(
+        decision.reason_code,
+        ReasonCode::StaleWriterEpoch | ReasonCode::StalePredecessor
+    ) {
+        insert_audit(
+            tx,
+            store,
+            proposal.individual_id,
+            AuditKind::StaleWriteQuarantined,
+            (None, Some(proposal.proposal_id)),
+            serde_json::json!({
+                "reason_code": decision.reason_code,
+                "expected_head": proposal.expected_head,
+                "requested_by": proposal.requested_by,
+            }),
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 fn proposed_payload(proposal: &MutationProposal) -> serde_json::Value {
@@ -668,12 +714,35 @@ impl ContinuityStore for SqliteStore {
             commit_id: head.commit_id,
             generation: head.generation,
         };
+        // A gracefully released epoch is fenced even though the numeric epoch
+        // has not moved: the handover must not double-write (phase-3 W15).
+        let released_at: Option<i64> = match tx.query_row(
+            "SELECT released_at FROM writer_epochs
+             WHERE individual_id = ?1 AND writer_epoch = ?2",
+            params![
+                proposal.individual_id.to_string(),
+                to_i64(head.writer_epoch.0, "writer_epoch")?
+            ],
+            |r| r.get::<_, Option<i64>>(0),
+        ) {
+            Ok(released_at) => released_at,
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(map_sqlite(e)),
+        };
         let fence_rejection = if proposal.requested_by.writer_epoch != head.writer_epoch {
             Some((
                 ReasonCode::StaleWriterEpoch,
                 format!(
                     "writer {} is fenced; current is {}",
                     proposal.requested_by.writer_epoch, head.writer_epoch
+                ),
+            ))
+        } else if released_at.is_some() {
+            Some((
+                ReasonCode::StaleWriterEpoch,
+                format!(
+                    "writer {} released its epoch; claim a fresh one to write again",
+                    proposal.requested_by.writer_epoch
                 ),
             ))
         } else if proposal.expected_head != current {
@@ -692,7 +761,7 @@ impl ContinuityStore for SqliteStore {
         };
         if let Some((code, detail)) = fence_rejection {
             let rejection =
-                MutationDecision::reject(proposal, code, detail, decision.policy_version, now);
+                MutationDecision::quarantine(proposal, code, detail, decision.policy_version, now);
             record_rejection_in(&tx, self, proposal, &rejection, now)?;
             tx.commit().map_err(map_sqlite)?;
             return Ok(ActivationOutcome::Rejected(rejection));
@@ -1323,4 +1392,868 @@ impl ContinuityStore for SqliteStore {
             dream_count.try_into().unwrap_or(usize::MAX),
         )))
     }
+
+    fn release_writer_epoch(
+        &self,
+        individual_id: IndividualId,
+        writer: WriterIdentity,
+    ) -> Result<(), ContinuityError> {
+        if writer.node_id.is_nil() || writer.boot_id.is_nil() {
+            return Err(ContinuityError::InvalidProposal {
+                reason: "writer release has a nil node_id or boot_id".to_owned(),
+            });
+        }
+        let now = self.clock().now_utc();
+        let mut conn = self.conn()?;
+        let tx = Self::begin(&mut conn)?;
+        let Some(head) = read_head_row(&tx, individual_id)? else {
+            return Err(ContinuityError::IndividualNotFound(individual_id));
+        };
+        if writer.writer_epoch != head.writer_epoch {
+            return Err(ContinuityError::InvalidProposal {
+                reason: format!(
+                    "writer holds epoch {} but the head epoch is {}; releasing would fence \
+                     a writer that is not current",
+                    writer.writer_epoch, head.writer_epoch
+                ),
+            });
+        }
+        let released = tx
+            .execute(
+                "UPDATE writer_epochs SET released_at = ?3
+                 WHERE individual_id = ?1 AND writer_epoch = ?2 AND released_at IS NULL",
+                params![
+                    individual_id.to_string(),
+                    to_i64(writer.writer_epoch.0, "writer_epoch")?,
+                    now.unix_millis()
+                ],
+            )
+            .map_err(map_sqlite)?;
+        if released != 1 {
+            return Err(corrupt("writer epoch release changed no row"));
+        }
+        insert_audit(
+            &tx,
+            self,
+            individual_id,
+            AuditKind::WriterEpochReleased,
+            (None, None),
+            serde_json::json!({
+                "writer": writer,
+                "released_epoch": writer.writer_epoch,
+            }),
+            now,
+        )?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    fn export_lineage(
+        &self,
+        individual_id: IndividualId,
+    ) -> Result<LineageExport, ContinuityError> {
+        let head = self.load_head(individual_id)?;
+        let commits = self.commits(individual_id)?;
+        let conn = self.conn()?;
+        let mut receipts = Vec::with_capacity(commits.len().saturating_sub(1));
+        let mut proposals = Vec::with_capacity(commits.len().saturating_sub(1));
+        let mut decisions = Vec::with_capacity(commits.len().saturating_sub(1));
+        for commit in commits.iter().skip(1) {
+            let proposal_id = commit.proposal_id.ok_or_else(|| {
+                corrupt(format!(
+                    "commit {} at generation {} carries no proposal",
+                    commit.commit_id, commit.generation
+                ))
+            })?;
+            receipts.push(find_receipt_in(&conn, proposal_id)?.ok_or_else(|| {
+                corrupt(format!(
+                    "commit {} has no activation receipt",
+                    commit.commit_id
+                ))
+            })?);
+            proposals.push(read_proposal_in(&conn, proposal_id)?);
+            decisions.push(
+                find_decision_in(&conn, proposal_id)?
+                    .ok_or_else(|| corrupt(format!("proposal {proposal_id} has no decision")))?,
+            );
+        }
+        Ok(LineageExport {
+            head,
+            commits,
+            receipts,
+            proposals,
+            decisions,
+        })
+    }
+
+    fn adopt_lineage(&self, export: &LineageExport) -> Result<LineageAdoption, ContinuityError> {
+        validate_remote_lineage(export)?;
+        let now = self.clock().now_utc();
+        let mut conn = self.conn()?;
+        let tx = Self::begin(&mut conn)?;
+        let adoption = adopt_lineage_in(&tx, self, export, now)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(adoption)
+    }
+
+    fn quarantined_proposals(
+        &self,
+        individual_id: IndividualId,
+    ) -> Result<Vec<(MutationProposal, MutationDecision)>, ContinuityError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.proposal_id FROM mutation_proposals p
+                 JOIN mutation_decisions d ON d.proposal_id = p.proposal_id
+                 WHERE p.individual_id = ?1 AND d.disposition = 'quarantine'
+                 ORDER BY p.recorded_at, p.proposal_id",
+            )
+            .map_err(map_sqlite)?;
+        let ids = stmt
+            .query_map(params![individual_id.to_string()], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        let mut quarantined = Vec::with_capacity(ids.len());
+        for id in ids {
+            let proposal_id = parse("mutation_proposals.proposal_id", &id)?;
+            let proposal = read_proposal_in(&conn, proposal_id)?;
+            let decision = find_decision_in(&conn, proposal_id)?.ok_or_else(|| {
+                corrupt(format!(
+                    "quarantined proposal {proposal_id} has no decision"
+                ))
+            })?;
+            quarantined.push((proposal, decision));
+        }
+        Ok(quarantined)
+    }
+}
+
+/// Read one proposal row back into its typed form. `derivation_json` is
+/// authoritative for rows written since v11; older rows fall back to the
+/// derivation graph (order normalised, best-effort).
+/// The flat column tuple `read_proposal_in` pulls out of
+/// `mutation_proposals` (17 columns, kept in one place for clippy).
+type ProposalRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+);
+
+/// Read one proposal row back. `derivation_json` is authoritative for rows
+/// written since v11; older rows fall back to the derivation graph (order
+/// normalised, best-effort).
+fn read_proposal_in(
+    conn: &Connection,
+    proposal_id: ProposalId,
+) -> Result<MutationProposal, ContinuityError> {
+    let row: Option<ProposalRow> = conn
+        .query_row(
+            "SELECT proposal_id, individual_id, domain, operation, subject_key, candidate_json,
+                    expected_commit_id, expected_generation, evidence_refs_json, origin_class,
+                    requested_by_json, writer_epoch, policy_version, idempotency_key,
+                    created_at, supersedes_state_record_id, derivation_json
+             FROM mutation_proposals WHERE proposal_id = ?1",
+            params![proposal_id.to_string()],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                    r.get(15)?,
+                    r.get(16)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_sqlite)?;
+    let Some((
+        proposal_id,
+        individual_id,
+        domain,
+        operation,
+        subject_key,
+        candidate_json,
+        expected_commit_id,
+        expected_generation,
+        evidence_refs_json,
+        origin_class,
+        requested_by_json,
+        _writer_epoch,
+        policy_version,
+        idempotency_key,
+        created_at,
+        supersedes,
+        derivation_json,
+    )) = row
+    else {
+        return Err(corrupt(format!("proposal {proposal_id} is missing")));
+    };
+    let proposal_id = parse("mutation_proposals.proposal_id", &proposal_id)?;
+    let candidate: serde_json::Value = serde_json::from_str(&candidate_json)
+        .map_err(|e| corrupt(format!("proposal {proposal_id} candidate is not JSON: {e}")))?;
+    let evidence_refs: Vec<EvidenceId> = serde_json::from_str(&evidence_refs_json)
+        .map_err(|e| corrupt(format!("proposal {proposal_id} evidence refs: {e}")))?;
+    let requested_by: WriterIdentity = serde_json::from_str(&requested_by_json)
+        .map_err(|e| corrupt(format!("proposal {proposal_id} requested_by: {e}")))?;
+    let derivation = match (derivation_json, operation.as_str()) {
+        (Some(text), _) => Some(serde_json::from_str(&text).map_err(|e| {
+            corrupt(format!(
+                "proposal {proposal_id} derivation is not typed: {e}"
+            ))
+        })?),
+        (None, "derive") => Some(derivation_from_graph_in(conn, proposal_id)?),
+        (None, _) => None,
+    };
+    Ok(MutationProposal {
+        proposal_id,
+        individual_id: parse("mutation_proposals.individual_id", &individual_id)?,
+        domain: parse_str("mutation_proposals.domain", &domain)?,
+        operation: parse_str("mutation_proposals.operation", &operation)?,
+        subject_key,
+        candidate,
+        expected_head: ExpectedHead {
+            commit_id: parse("mutation_proposals.expected_commit_id", &expected_commit_id)?,
+            generation: Generation(from_i64(
+                expected_generation,
+                "mutation_proposals.expected_generation",
+            )?),
+        },
+        evidence_refs,
+        supersedes: parse_opt("mutation_proposals.supersedes_state_record_id", supersedes)?,
+        origin_class: parse_str("mutation_proposals.origin_class", &origin_class)?,
+        derivation,
+        requested_by,
+        policy_version: PolicyVersion(
+            u32::try_from(policy_version)
+                .map_err(|_| corrupt("mutation_proposals.policy_version is negative"))?,
+        ),
+        idempotency_key,
+        created_at: ts(created_at),
+    })
+}
+
+/// Parse an enum value through `FromStr`, naming the column on failure.
+fn parse_str<T: FromStr>(field: &str, text: &str) -> Result<T, ContinuityError> {
+    T::from_str(text).map_err(|_| corrupt(format!("{field} holds unknown vocabulary {text:?}")))
+}
+
+/// Best-effort reconstruction of a pre-v11 proposal's derivation provenance
+/// from the durable derivation graph. Upstream ids come back in id order,
+/// which may differ from the original citation order; that is why v11 stores
+/// the provenance on the proposal row.
+fn derivation_from_graph_in(
+    conn: &Connection,
+    proposal_id: ProposalId,
+) -> Result<DerivationProvenance, ContinuityError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT sd.rule, sd.upstream_state_record_id
+             FROM canonical_commits c
+             JOIN state_records sr ON sr.created_commit_id = c.commit_id
+             JOIN state_derivations sd ON sd.derived_state_record_id = sr.state_record_id
+             WHERE c.proposal_id = ?1
+             ORDER BY sd.upstream_state_record_id",
+        )
+        .map_err(map_sqlite)?;
+    let rows = stmt
+        .query_map(params![proposal_id.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(map_sqlite)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite)?;
+    if rows.is_empty() {
+        return Err(corrupt(format!(
+            "derive proposal {proposal_id} has neither a stored derivation nor graph edges"
+        )));
+    }
+    let rule = parse_str::<DerivationRule>("state_derivations.rule", &rows[0].0)?;
+    let mut upstream = Vec::with_capacity(rows.len());
+    for (row_rule, upstream_id) in rows {
+        if parse_str::<DerivationRule>("state_derivations.rule", &row_rule)? != rule {
+            return Err(corrupt(format!(
+                "derive proposal {proposal_id} has inconsistent graph rules"
+            )));
+        }
+        upstream.push(parse(
+            "state_derivations.upstream_state_record_id",
+            &upstream_id,
+        )?);
+    }
+    Ok(DerivationProvenance {
+        rule,
+        upstream_state_record_ids: upstream,
+    })
+}
+
+/// The full commit chain of an individual, root first, read inside an open
+/// transaction so adoption sees the lineage it will modify.
+fn commits_in(
+    conn: &Connection,
+    individual_id: IndividualId,
+) -> Result<Vec<CanonicalCommit>, ContinuityError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT commit_id, generation, predecessor_commit_id, proposal_id, created_at
+             FROM canonical_commits WHERE individual_id = ?1 ORDER BY generation",
+        )
+        .map_err(map_sqlite)?;
+    let rows = stmt
+        .query_map(params![individual_id.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(map_sqlite)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite)?;
+    rows.into_iter()
+        .map(
+            |(commit_id, generation, predecessor, proposal, created_at)| {
+                Ok(CanonicalCommit {
+                    commit_id: parse("canonical_commits.commit_id", &commit_id)?,
+                    individual_id,
+                    generation: Generation(from_i64(generation, "canonical_commits.generation")?),
+                    predecessor_commit_id: parse_opt(
+                        "canonical_commits.predecessor_commit_id",
+                        predecessor,
+                    )?,
+                    proposal_id: parse_opt("canonical_commits.proposal_id", proposal)?,
+                    created_at: ts(created_at),
+                })
+            },
+        )
+        .collect()
+}
+
+/// `(individual_id, ids)` as a `... IN (?,?,...)` clause plus bound params.
+fn in_clause(id: String, ids: Vec<String>) -> (String, Vec<String>) {
+    let placeholders = vec!["?"; ids.len()].join(", ");
+    let mut params = Vec::with_capacity(ids.len() + 1);
+    params.push(id);
+    params.extend(ids);
+    (placeholders, params)
+}
+
+/// The adoption transaction (phase-3 W15). Runs inside `BEGIN IMMEDIATE`:
+/// re-derives the relation against the live lineage, quarantines the local
+/// fork, imports the remote fork and moves the head to the remote tip.
+fn adopt_lineage_in(
+    tx: &Transaction<'_>,
+    store: &SqliteStore,
+    export: &LineageExport,
+    now: UtcTimestamp,
+) -> Result<LineageAdoption, ContinuityError> {
+    let individual_id = export.head.individual_id;
+    let individual = individual_id.to_string();
+
+    let Some(previous_head) = read_head_row(tx, individual_id)? else {
+        return Err(ContinuityError::IndividualNotFound(individual_id));
+    };
+
+    // The relation is re-derived from the live chain, not taken from the
+    // caller's snapshot: whatever moved between the export and this
+    // transaction, the store decides against its own durable state.
+
+    // Re-derive the relation from the live chain. Generation equals index on
+    // a validated chain, so the fork base is `local[base_generation]`.
+    let local = commits_in(tx, individual_id)?;
+    let relation = compare_lineage(&local, &export.commits);
+    let relation_kind = match &relation {
+        LineageRelation::RemoteAhead { .. } => "remote_ahead".to_owned(),
+        LineageRelation::Split(_) => "split".to_owned(),
+        other => other.to_string(),
+    };
+    let (base_generation, local_fork, remote_fork) = match relation {
+        LineageRelation::RemoteAhead { missing } => (
+            local
+                .last()
+                .map(|tip| tip.generation)
+                .ok_or_else(|| corrupt("no commits to adopt onto"))?,
+            Vec::new(),
+            missing,
+        ),
+        LineageRelation::Split(split) => {
+            (split.base_generation, split.local_fork, split.remote_fork)
+        }
+        other => {
+            return Err(LineageError::NotAdoptable {
+                relation: other.to_string(),
+            }
+            .into());
+        }
+    };
+    let base_commit_id = local
+        .get(base_generation.0 as usize)
+        .map(|commit| commit.commit_id)
+        .ok_or_else(|| corrupt("fork base commit is missing from the local chain"))?;
+
+    // Fail-closed collision checks before anything is written.
+    for commit in &remote_fork {
+        let clash = tx
+            .query_row(
+                "SELECT 1 FROM canonical_commits WHERE commit_id = ?1",
+                params![commit.commit_id.to_string()],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        if clash.is_some() {
+            return Err(LineageError::DuplicateCommit {
+                commit: commit.commit_id.to_string(),
+            }
+            .into());
+        }
+        if let Some(proposal_id) = commit.proposal_id {
+            let clash = tx
+                .query_row(
+                    "SELECT 1 FROM mutation_proposals WHERE proposal_id = ?1",
+                    params![proposal_id.to_string()],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(map_sqlite)?;
+            if clash.is_some() {
+                return Err(LineageError::DuplicateProposal {
+                    proposal: proposal_id.to_string(),
+                }
+                .into());
+            }
+        }
+    }
+    let common = export.commits.len() - remote_fork.len();
+    for index in common..export.commits.len() {
+        let proposal = &export.proposals[index - 1];
+        let clash = tx
+            .query_row(
+                "SELECT 1 FROM activation_receipts
+                 WHERE individual_id = ?1 AND idempotency_key = ?2",
+                params![individual, proposal.idempotency_key],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        if clash.is_some() {
+            return Err(LineageError::DuplicateIdempotencyKey {
+                key: proposal.idempotency_key.clone(),
+            }
+            .into());
+        }
+    }
+
+    // The local fork must not carry retention enforcement: its tombstones
+    // would survive as local evidence surgery with no receipt after rejoin.
+    let fork_proposal_ids: Vec<String> = local_fork
+        .iter()
+        .filter_map(|commit| commit.proposal_id.map(|p| p.to_string()))
+        .collect();
+    if !fork_proposal_ids.is_empty() {
+        let (placeholders, params) = in_clause(individual.clone(), fork_proposal_ids.clone());
+        let retention: Vec<String> = {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT proposal_id FROM mutation_proposals
+                     WHERE individual_id = ? AND operation = 'expire' AND proposal_id IN ({placeholders})"
+                ))
+                .map_err(map_sqlite)?;
+            stmt.query_map(params_from_iter(params), |r| r.get(0))
+                .map_err(map_sqlite)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_sqlite)?
+        };
+        if let Some(proposal) = retention.first() {
+            return Err(LineageError::ForkHoldsRetention {
+                proposal: proposal.clone(),
+            }
+            .into());
+        }
+    }
+
+    // ---- Quarantine the local fork --------------------------------------
+    let fork_commit_ids: Vec<String> = local_fork
+        .iter()
+        .map(|commit| commit.commit_id.to_string())
+        .collect();
+    let (quarantined_state_record_ids, restored_state_record_ids) =
+        quarantine_fork_in(tx, &individual, base_commit_id, &fork_commit_ids)?;
+
+    // ---- Drop the local fork --------------------------------------------
+    delete_fork_in(tx, &individual, &fork_commit_ids, &fork_proposal_ids)?;
+
+    // ---- Import the remote fork -----------------------------------------
+    let common = export.commits.len() - remote_fork.len();
+    import_fork_in(tx, export, common, &remote_fork, now)?;
+
+    // ---- Move the head and fence the old writers -------------------------
+    // The adopted epoch never decreases. Strictly greater than the local
+    // current means the remote writer won the epoch race; equal bumps by one
+    // so the rejoining writer's cached identity is fenced and it must claim
+    // afresh (writer_epochs rows 1..=current exist, so neither value can
+    // collide with the claim primary key).
+    let tip = remote_fork
+        .last()
+        .ok_or_else(|| corrupt("an adoptable relation always carries remote commits"))?;
+    let remote_epoch = export.head.writer_epoch;
+    let adopted_writer_epoch = if remote_epoch > previous_head.writer_epoch {
+        remote_epoch
+    } else if remote_epoch == previous_head.writer_epoch {
+        previous_head.writer_epoch.next()
+    } else {
+        previous_head.writer_epoch
+    };
+    let changed = tx
+        .execute(
+            "UPDATE individuals SET current_writer_epoch = ?2
+             WHERE individual_id = ?1 AND current_writer_epoch = ?3",
+            params![
+                individual,
+                to_i64(adopted_writer_epoch.0, "writer_epoch")?,
+                to_i64(previous_head.writer_epoch.0, "writer_epoch")?
+            ],
+        )
+        .map_err(map_sqlite)?;
+    if changed != 1 {
+        return Err(corrupt(
+            "writer epoch changed inside the rejoin transaction",
+        ));
+    }
+    tx.execute(
+        "INSERT INTO continuity_heads(individual_id, commit_id, generation, updated_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            individual,
+            tip.commit_id.to_string(),
+            to_i64(tip.generation.0, "generation")?,
+            now.unix_millis()
+        ],
+    )
+    .map_err(map_sqlite)?;
+
+    let adoption = LineageAdoption {
+        previous_head: ContinuityHead {
+            individual_id,
+            commit_id: previous_head.commit_id,
+            generation: previous_head.generation,
+            writer_epoch: previous_head.writer_epoch,
+            updated_at: previous_head.updated_at,
+        },
+        adopted_head: ContinuityHead {
+            individual_id,
+            commit_id: tip.commit_id,
+            generation: tip.generation,
+            writer_epoch: adopted_writer_epoch,
+            updated_at: now,
+        },
+        adopted_writer_epoch,
+        quarantined_state_record_ids: quarantined_state_record_ids.clone(),
+        restored_state_record_ids: restored_state_record_ids.clone(),
+        adopted_commits: remote_fork.len(),
+    };
+    insert_audit(
+        tx,
+        store,
+        individual_id,
+        AuditKind::LineageAdopted,
+        (Some(tip.commit_id), None),
+        serde_json::json!({
+            "relation": relation_kind,
+            "fork_base_commit_id": base_commit_id,
+            "quarantined_fork_commits": local_fork.len(),
+            "adopted_commits": remote_fork.len(),
+            "remote_writer_epoch": remote_epoch,
+            "previous_writer_epoch": previous_head.writer_epoch,
+            "adopted_writer_epoch": adopted_writer_epoch,
+            "quarantined_state_record_ids": &adoption.quarantined_state_record_ids,
+            "restored_state_record_ids": &adoption.restored_state_record_ids,
+            "limits": "records invalidated through the belief closure by fork corrections \
+                       keep their invalidated lifecycle; the fork commit that caused it is \
+                       quarantined and re-attributed to the fork base",
+        }),
+        now,
+    )?;
+    Ok(adoption)
+}
+
+/// The quarantine phase of adoption. Returns the ids this phase transitioned.
+///
+/// Records the fork created leave the current view (`superseded`); records a
+/// fork record had superseded come back (`active`); records a fork correction
+/// invalidated through the belief closure have no causal back-pointer and are
+/// conservatively left in place — the adoption audit names that limit.
+fn quarantine_fork_in(
+    tx: &Transaction<'_>,
+    individual: &str,
+    base_commit_id: CommitId,
+    fork_commit_ids: &[String],
+) -> Result<(Vec<MemoryId>, Vec<MemoryId>), ContinuityError> {
+    let mut quarantined = Vec::new();
+    let mut restored = Vec::new();
+    if fork_commit_ids.is_empty() {
+        return Ok((quarantined, restored));
+    }
+    let (commit_placeholders, commit_params) =
+        in_clause(individual.to_owned(), fork_commit_ids.to_vec());
+
+    let fork_records: Vec<String> = {
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT state_record_id FROM state_records
+                 WHERE individual_id = ? AND created_commit_id IN ({commit_placeholders})"
+            ))
+            .map_err(map_sqlite)?;
+        stmt.query_map(params_from_iter(commit_params.clone()), |r| r.get(0))
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?
+    };
+    if fork_records.is_empty() {
+        // Nothing was derived in the fork; the commits can simply go.
+        return Ok((quarantined, restored));
+    }
+    let (record_placeholders, record_params) =
+        in_clause(individual.to_owned(), fork_records.clone());
+
+    // 1) Undo the fork's supersessions: a pre-fork record whose replacement
+    // came from the fork becomes active again. A fork record superseded by
+    // another fork record is excluded — it stays quarantined.
+    let superseded_by_fork: Vec<String> = {
+        // `in_clause` params lead with the individual; the query's leading
+        // `individual_id = ?` binds to that first element.
+        let mut params = Vec::with_capacity(record_params.len() + commit_params.len());
+        params.extend(record_params.iter().cloned());
+        params.extend(commit_params.iter().skip(1).cloned());
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT state_record_id FROM state_records
+                 WHERE individual_id = ? AND lifecycle_state = 'superseded'
+                 AND superseded_by_state_record_id IN ({record_placeholders})
+                 AND created_commit_id NOT IN ({commit_placeholders})"
+            ))
+            .map_err(map_sqlite)?;
+        stmt.query_map(params_from_iter(params), |r| r.get(0))
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?
+    };
+    for record_id in &superseded_by_fork {
+        let changed = tx
+            .execute(
+                "UPDATE state_records
+                 SET lifecycle_state = 'active', superseded_by_state_record_id = NULL
+                 WHERE state_record_id = ?1 AND lifecycle_state = 'superseded'",
+                params![record_id],
+            )
+            .map_err(map_sqlite)?;
+        if changed != 1 {
+            return Err(corrupt(format!(
+                "record {record_id} changed inside the rejoin transaction"
+            )));
+        }
+        restored.push(parse("state_records.state_record_id", record_id)?);
+    }
+
+    // 2) Records the fork itself created and left active are quarantined:
+    // they stay on disk with their provenance, but out of the current view.
+    let fork_actives: Vec<String> = {
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT state_record_id FROM state_records
+                 WHERE individual_id = ? AND lifecycle_state = 'active'
+                 AND created_commit_id IN ({commit_placeholders})"
+            ))
+            .map_err(map_sqlite)?;
+        stmt.query_map(params_from_iter(commit_params.clone()), |r| r.get(0))
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?
+    };
+    for record_id in &fork_actives {
+        // The invariant trigger requires a `superseded` row to carry a
+        // back-pointer, but a quarantined record was not replaced by any
+        // single record — the adoption replaced its whole fork. The record
+        // therefore points at itself, and the `LineageAdopted` audit event
+        // names the real cause; the restore query below only resurrects
+        // pre-fork records, so a self-pointer can never be resurrected.
+        let changed = tx
+            .execute(
+                "UPDATE state_records
+                 SET lifecycle_state = 'superseded',
+                     superseded_by_state_record_id = state_record_id
+                 WHERE state_record_id = ?1 AND lifecycle_state = 'active'",
+                params![record_id],
+            )
+            .map_err(map_sqlite)?;
+        if changed != 1 {
+            return Err(corrupt(format!(
+                "fork record {record_id} changed inside the rejoin transaction"
+            )));
+        }
+        quarantined.push(parse("state_records.state_record_id", record_id)?);
+    }
+
+    // 3) The fork commits are about to be deleted; every record they created
+    // is re-attributed to the fork base so the deferred foreign key keeps
+    // holding. The audit names the re-attribution.
+    let mut params = Vec::with_capacity(commit_params.len() + 1);
+    params.push(base_commit_id.to_string());
+    params.push(individual.to_owned());
+    params.extend(commit_params.iter().skip(1).cloned());
+    tx.execute(
+        &format!(
+            "UPDATE state_records SET created_commit_id = ?1
+             WHERE individual_id = ?2 AND created_commit_id IN ({commit_placeholders})"
+        ),
+        params_from_iter(params),
+    )
+    .map_err(map_sqlite)?;
+    Ok((quarantined, restored))
+}
+
+/// Drop the local fork's rows. Order matters: the head row first (it names a
+/// fork commit), then the proposal-dependent rows, then the commits (their
+/// `proposal_id` foreign key into `mutation_proposals` is immediate, so
+/// proposals go last), then the proposals. Audit rows naming fork commits
+/// carry no foreign key and stay as history.
+fn delete_fork_in(
+    tx: &Transaction<'_>,
+    individual: &str,
+    fork_commit_ids: &[String],
+    fork_proposal_ids: &[String],
+) -> Result<(), ContinuityError> {
+    tx.execute(
+        "DELETE FROM continuity_heads WHERE individual_id = ?1",
+        params![individual],
+    )
+    .map_err(map_sqlite)?;
+    if !fork_proposal_ids.is_empty() {
+        let (placeholders, params) = in_clause(individual.to_owned(), fork_proposal_ids.to_vec());
+        tx.execute(
+            &format!(
+                "DELETE FROM activation_receipts
+                 WHERE individual_id = ? AND proposal_id IN ({placeholders})"
+            ),
+            params_from_iter(params.clone()),
+        )
+        .map_err(map_sqlite)?;
+        tx.execute(
+            &format!("DELETE FROM mutation_decisions WHERE proposal_id IN ({placeholders})"),
+            params_from_iter(params.iter().skip(1).cloned()),
+        )
+        .map_err(map_sqlite)?;
+    }
+    if !fork_commit_ids.is_empty() {
+        let (placeholders, params) = in_clause(individual.to_owned(), fork_commit_ids.to_vec());
+        tx.execute(
+            &format!(
+                "DELETE FROM canonical_commits
+                 WHERE individual_id = ? AND commit_id IN ({placeholders})"
+            ),
+            params_from_iter(params),
+        )
+        .map_err(map_sqlite)?;
+    }
+    if !fork_proposal_ids.is_empty() {
+        let (placeholders, params) = in_clause(individual.to_owned(), fork_proposal_ids.to_vec());
+        tx.execute(
+            &format!(
+                "DELETE FROM mutation_proposals
+                 WHERE individual_id = ? AND proposal_id IN ({placeholders})"
+            ),
+            params_from_iter(params),
+        )
+        .map_err(map_sqlite)?;
+    }
+    Ok(())
+}
+
+/// Import the remote fork (payload-free): proposals and decisions first,
+/// then the commits root-first (each predecessor arrives before its child),
+/// then the receipts, whose immediate commit foreign keys are satisfied.
+fn import_fork_in(
+    tx: &Transaction<'_>,
+    export: &LineageExport,
+    common: usize,
+    remote_fork: &[CanonicalCommit],
+    now: UtcTimestamp,
+) -> Result<(), ContinuityError> {
+    for offset in 0..remote_fork.len() {
+        let index = common + offset - 1;
+        insert_proposal(tx, &export.proposals[index], now)?;
+        insert_decision(tx, &export.decisions[index])?;
+    }
+    for commit in remote_fork {
+        tx.execute(
+            "INSERT INTO canonical_commits(
+                commit_id, individual_id, generation, predecessor_commit_id,
+                proposal_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                commit.commit_id.to_string(),
+                commit.individual_id.to_string(),
+                to_i64(commit.generation.0, "generation")?,
+                commit.predecessor_commit_id.map(|p| p.to_string()),
+                commit.proposal_id.map(|p| p.to_string()),
+                commit.created_at.unix_millis(),
+            ],
+        )
+        .map_err(map_sqlite)?;
+    }
+    for (offset, commit) in remote_fork.iter().enumerate() {
+        let index = common + offset - 1;
+        let receipt = &export.receipts[index];
+        let proposal = &export.proposals[index];
+        debug_assert_eq!(receipt.commit_id, commit.commit_id);
+        debug_assert_eq!(receipt.proposal_id, proposal.proposal_id);
+        tx.execute(
+            &format!(
+                "INSERT INTO activation_receipts({RECEIPT_COLUMNS}, idempotency_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+            ),
+            params![
+                receipt.receipt_id.to_string(),
+                receipt.individual_id.to_string(),
+                receipt.proposal_id.to_string(),
+                receipt.commit_id.to_string(),
+                receipt.predecessor_commit_id.to_string(),
+                to_i64(receipt.generation.0, "generation")?,
+                receipt.created_at.unix_millis(),
+                proposal.idempotency_key,
+            ],
+        )
+        .map_err(map_sqlite)?;
+    }
+    Ok(())
 }

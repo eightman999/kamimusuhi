@@ -17,6 +17,17 @@ use crate::time::UtcTimestamp;
 pub enum AuditKind {
     IndividualCreated,
     WriterEpochClaimed,
+    /// A writer released its epoch without a fight (phase-3 W15 handoff).
+    /// Older-epoch writes are fenced from this point on, even though the
+    /// numeric epoch has not moved yet.
+    WriterEpochReleased,
+    /// A stale write (fenced epoch or stale predecessor) was durably kept,
+    /// not applied and not silently dropped (phase-3 W15).
+    StaleWriteQuarantined,
+    /// A partitioned lineage was rejoined by adopting a remote lineage:
+    /// the local fork was quarantined and the remote fork imported under
+    /// one lineage receipt (phase-3 W15).
+    LineageAdopted,
     MutationProposed,
     MutationRejected,
     ContinuityActivated,
@@ -38,6 +49,9 @@ impl AuditKind {
         match self {
             Self::IndividualCreated => "individual.created",
             Self::WriterEpochClaimed => "writer.epoch_claimed",
+            Self::WriterEpochReleased => "writer.epoch_released",
+            Self::StaleWriteQuarantined => "writer.stale_write_quarantined",
+            Self::LineageAdopted => "lineage.adopted",
             Self::MutationProposed => "mutation.proposed",
             Self::MutationRejected => "mutation.rejected",
             Self::ContinuityActivated => "continuity.activated",
@@ -67,6 +81,9 @@ impl FromStr for AuditKind {
         Ok(match s {
             "individual.created" => Self::IndividualCreated,
             "writer.epoch_claimed" => Self::WriterEpochClaimed,
+            "writer.epoch_released" => Self::WriterEpochReleased,
+            "writer.stale_write_quarantined" => Self::StaleWriteQuarantined,
+            "lineage.adopted" => Self::LineageAdopted,
             "mutation.proposed" => Self::MutationProposed,
             "mutation.rejected" => Self::MutationRejected,
             "continuity.activated" => Self::ContinuityActivated,

@@ -68,10 +68,15 @@ const MIGRATIONS: &[Migration] = &[
         name: "dream_lane",
         sql: include_str!("../migrations/0010_dream_lane.sql"),
     },
+    Migration {
+        version: SchemaVersion(11),
+        name: "writer_handoff",
+        sql: include_str!("../migrations/0011_writer_handoff.sql"),
+    },
 ];
 
 /// Newest schema this build can read and write.
-pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(10);
+pub const SUPPORTED_SCHEMA_VERSION: SchemaVersion = SchemaVersion(11);
 
 const SCHEMA_VERSION_KEY: &str = "schema_version";
 
