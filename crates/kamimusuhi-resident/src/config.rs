@@ -100,6 +100,21 @@ pub struct Config {
     /// Social embodiment policy & initiative engine for external surfaces (Discord).
     #[serde(default)]
     pub social: Option<SocialConfig>,
+    /// Personal newspaper feed configuration (e.g. optional NAS Muse backup paths).
+    #[serde(default)]
+    pub feed: FeedConfig,
+}
+
+/// Configuration for Mio's personal newspaper feed and external context sources.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedConfig {
+    /// Optional paths to Muse memory backups on NAS or local disk. Each entry
+    /// may point to a `.tar.gz` archive, a directory containing `latest.tar.gz`,
+    /// or an extracted backup directory (`MEMORY.md` / `USER.md` / `memory/`).
+    /// When empty, standard NAS mount locations are auto-discovered.
+    #[serde(default)]
+    pub muse_backup_paths: Vec<PathBuf>,
 }
 
 /// Social embodiment policy, retention bounds, and initiative settings.
@@ -108,6 +123,11 @@ pub struct Config {
 pub struct SocialConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Allow authorized users to invoke reactive turns via Discord User-Installable
+    /// App commands from arbitrary guilds, DMs, or group DMs. Proactive initiative
+    /// messages remain strictly restricted to configured guild initiative channels.
+    #[serde(default = "default_true")]
+    pub allow_user_app: bool,
     #[serde(default)]
     pub guild_id: Option<u64>,
     #[serde(default)]
@@ -169,6 +189,7 @@ impl Default for SocialConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            allow_user_app: true,
             guild_id: None,
             allowed_channel_ids: Vec::new(),
             public_channel_ids: Vec::new(),

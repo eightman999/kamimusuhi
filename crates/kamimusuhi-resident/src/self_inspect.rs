@@ -1799,6 +1799,7 @@ mod tests {
             self_improvement: None,
             delegation: Default::default(),
             social: None,
+            feed: Default::default(),
         };
         config.tools.access_mode = access_mode;
         let spool = Spool::new(config.paths.spool(), "test-node").unwrap();

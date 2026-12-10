@@ -229,6 +229,8 @@ pub struct Shared {
     pub dialogue_hosts: crate::dialogue_host::HostPool,
     /// Social Embodiment coordinator (policy gate, outbox, supervisor, persistence).
     pub social: crate::social::SocialEngine,
+    /// Personal newspaper feed engine (brief, scheduled/on-demand authoring, reactions).
+    pub feed: crate::feed::FeedEngine,
 }
 
 fn read<T: Clone>(lock: &RwLock<T>) -> T {
@@ -328,6 +330,7 @@ impl Shared {
                 config.paths.current_state().join("social.json"),
                 config.social.clone(),
             ),
+            feed: crate::feed::FeedEngine::load(config.paths.current_state().join("feed.json")),
             dialogue_hosts: crate::dialogue_host::HostPool::new(
                 Duration::from_secs(
                     config

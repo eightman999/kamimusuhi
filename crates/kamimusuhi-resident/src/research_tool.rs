@@ -957,6 +957,7 @@ mod tests {
             self_improvement: None,
             delegation: Default::default(),
             social: None,
+            feed: Default::default(),
         };
         let spool = Spool::new(config.paths.spool(), "test-node").unwrap();
         Shared::new(config, spool, 1, None)

@@ -339,6 +339,7 @@ fn local_mcp(shared: &Shared) -> Vec<Value> {
 /// tools of peers, which are called through them.
 pub fn list_with(shared: &Shared, local_only: bool) -> Value {
     let mut tools = definitions();
+    tools.push(crate::feed::tool_definition());
     if shared.task_plane.is_some() {
         tools.extend(crate::task_orchestrator::definitions());
     }
@@ -655,6 +656,17 @@ pub fn call(shared: &Shared, request: &Value, turn: Option<&str>) -> (u16, Value
     // local bookkeeping on this node, not work to forward.
     if crate::intercom::TOOL_NAMES.contains(&name) {
         return crate::intercom::tool(shared, name, request);
+    }
+    if name == "feed" {
+        let args = match &request["arguments"] {
+            Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let (status, mut reply) = crate::feed::handle(shared, &args);
+        if let Some(obj) = reply.as_object_mut() {
+            obj.entry("ok").or_insert_with(|| json!(status < 400));
+        }
+        return (status, reply);
     }
     if name.starts_with("task_") {
         return task_tool(shared, name, request, turn);

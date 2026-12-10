@@ -8,8 +8,9 @@
 //! * `GET /v1/models`, `POST /v1/chat/completions` — routing proxy
 //!   (token unless loopback). `X-Kamimusuhi-Route: local` restricts routing
 //!   to node-local tiers so the calling peer keeps its own fallback.
-//! * `GET /`, `GET /dashboard` — the read-only operator dashboard (static
-//!   HTML, unauthenticated; API calls from it still need the token).
+//! * `GET /`, `GET /dashboard`, `GET /admin` — the web app (static HTML,
+//!   unauthenticated; API calls from it still need the token). `/` opens the
+//!   personal AI workspace; `/dashboard` and `/admin` open the operator console.
 //! * `GET|POST /v1/kamimusuhi/memory` — read-only memory report from the
 //!   individual's store, for the dashboard (token unless loopback).
 //! * `GET|POST /v1/kamimusuhi/self_notes` — the newest self-authored notes
@@ -42,6 +43,31 @@ const MAX_CONNECTIONS: usize = 64;
 /// The operator dashboard, embedded so the resident serves it with zero
 /// deployment. The same file is what `wrangler pages deploy` publishes.
 const DASHBOARD_HTML: &str = include_str!("../../../deploy/resident/dashboard/index.html");
+
+/// Embedded static lossless PNG character sprites (same paths as
+/// `deploy/resident/dashboard/assets/` so Cloudflare Pages and the
+/// single-binary resident serve identical URLs).
+fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    match path {
+        "/assets/mio-neutral.png" => Some((
+            "image/png",
+            include_bytes!("../../../deploy/resident/dashboard/assets/mio-neutral.png"),
+        )),
+        "/assets/mio-avatar.png" => Some((
+            "image/png",
+            include_bytes!("../../../deploy/resident/dashboard/assets/mio-avatar.png"),
+        )),
+        "/assets/mio-avatar-blink.png" => Some((
+            "image/png",
+            include_bytes!("../../../deploy/resident/dashboard/assets/mio-avatar-blink.png"),
+        )),
+        "/assets/mio-atlas.png" => Some((
+            "image/png",
+            include_bytes!("../../../deploy/resident/dashboard/assets/mio-atlas.png"),
+        )),
+        _ => None,
+    }
+}
 
 struct Request {
     method: String,
@@ -270,15 +296,30 @@ fn handle(shared: &Shared, stream: TcpStream) {
             );
         }
         ("GET", "/health") => json_response(stream, 200, &shared.health(), &[]),
-        // The read-only operator dashboard. The page is static and carries
-        // no secrets; API calls from it still need the bearer token.
-        ("GET", "/") | ("GET", "/dashboard") | ("GET", "/dashboard/") => {
+        // The web app (personal AI workspace at `/` + operator console at
+        // `/dashboard` and `/admin`). Static HTML with no secrets; API calls
+        // still require the bearer token.
+        ("GET", "/")
+        | ("GET", "/dashboard")
+        | ("GET", "/dashboard/")
+        | ("GET", "/admin")
+        | ("GET", "/admin/") => {
             let _ = respond(
                 stream,
                 200,
                 "text/html; charset=utf-8",
                 DASHBOARD_HTML.as_bytes(),
                 &[("Cache-Control", "no-store".into())],
+            );
+        }
+        ("GET", p) if static_asset(p).is_some() => {
+            let (content_type, bytes) = static_asset(p).expect("checked is_some");
+            let _ = respond(
+                stream,
+                200,
+                content_type,
+                bytes,
+                &[("Cache-Control", "public, max-age=86400".into())],
             );
         }
         ("GET", "/capabilities") => json_response(
@@ -508,6 +549,15 @@ fn handle(shared: &Shared, stream: TcpStream) {
             }
             let (status, reply) = crate::social::handle(shared, &body);
             json_response(stream, status, &reply, &[]);
+        }
+        ("GET", "/v1/feed") => {
+            let (status, reply) = crate::feed::handle(shared, &json!({"action": "list"}));
+            json_response(stream, status, &reply, &[("Cache-Control", "no-store".into())]);
+        }
+        ("POST", "/v1/feed") => {
+            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let (status, reply) = crate::feed::handle(shared, &body);
+            json_response(stream, status, &reply, &[("Cache-Control", "no-store".into())]);
         }
         _ => json_response(stream, 404, &json!({"error": "not found"}), &[]),
     }
@@ -851,11 +901,21 @@ mod usage_tests {
                 vec!["text/html"],
             ),
             (
+                "GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "200 OK",
+                vec!["text/html", "kamimusuhi"],
+            ),
+            (
                 // Loopback bypasses auth, so this is 200 — the point is the
                 // CORS header rides on ordinary JSON API responses too.
                 "GET /v1/tasks HTTP/1.1\r\nHost: localhost\r\n\r\n",
                 "200 OK",
                 vec!["Access-Control-Allow-Origin: *", "\"tasks\""],
+            ),
+            (
+                "GET /v1/feed HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "200 OK",
+                vec!["Access-Control-Allow-Origin: *", "Getting started", "next_scheduled"],
             ),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -877,6 +937,53 @@ mod usage_tests {
             for needle in needles {
                 assert!(response.contains(needle), "{request} → {response}");
             }
+        }
+    }
+
+    #[test]
+    fn mio_sprite_assets_serve_png_before_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = serde_json::from_value(json!({
+            "node": {"id": "test", "role": "cognition", "listen": "127.0.0.1:0"},
+            "paths": {"root": dir.path()},
+        }))
+        .unwrap();
+        let spool = crate::spool::Spool::new(dir.path().join("spool"), "test").unwrap();
+        let shared = Arc::new(Shared::new(config, spool, 1, Some("tok".into())));
+
+        for path in [
+            "/assets/mio-neutral.png",
+            "/assets/mio-avatar.png",
+            "/assets/mio-avatar-blink.png",
+            "/assets/mio-atlas.png",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let s = Arc::clone(&shared);
+            let worker = thread::spawn(move || handle(&s, listener.accept().unwrap().0));
+            let mut client = TcpStream::connect(addr).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n"
+            );
+            client.write_all(req.as_bytes()).unwrap();
+            let mut raw = Vec::new();
+            let _ = client.read_to_end(&mut raw);
+            worker.join().unwrap();
+            let split = raw
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .expect("http header separator");
+            let head = String::from_utf8_lossy(&raw[..split]);
+            let body = &raw[split + 4..];
+            assert!(head.contains("200 OK"), "{path}: {head}");
+            assert!(head.contains("Content-Type: image/png"), "{path}: {head}");
+            assert!(
+                body.starts_with(b"\x89PNG\r\n\x1a\n") && body.len() > 1000,
+                "{path}: invalid png"
+            );
         }
     }
 }

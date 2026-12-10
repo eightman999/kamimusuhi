@@ -145,6 +145,7 @@ fn serve(args: &Args) -> Result<(), String> {
     kamimusuhi_resident::cognition::spawn(&shared);
     kamimusuhi_resident::memory_stall::spawn(&shared);
     kamimusuhi_resident::social::spawn(&shared);
+    kamimusuhi_resident::feed::spawn(&shared);
     if role == NodeRole::Continuity
         && let Some(k) = kcore_config
     {

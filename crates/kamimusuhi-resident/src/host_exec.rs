@@ -364,6 +364,7 @@ mod tests {
             self_improvement: None,
             delegation: Default::default(),
             social: None,
+            feed: Default::default(),
         };
         config.tools.access_mode = mode;
         // Tests exercise the execute path directly; the approval gate
