@@ -1792,7 +1792,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
           <button class="mio-tool-pill" id="hMioWardrobeBtn" title="衣装・アクセサリー着せ替え">衣装</button>
           <button class="mio-tool-pill" id="hMioExplodeBtn" title="85レイヤー・13ユニットを分解表示">分解</button>
           <button class="mio-tool-pill" id="hMioBonesBtn" title="ボーン・腕FK・物理チェーン表示">骨格</button>
-          <button class="mio-tool-pill" id="hMioLayersBtn" title="13ユニット・75層の表示切替">85層</button>
+          <button class="mio-tool-pill" id="hMioLayersBtn" title="13ユニット・103層（指関節分割）の表示切替">103層</button>
           <button class="m-btn sm" id="hCloseMioStage" title="ステージを閉じる" style="padding:3px 7px">✕</button>
         </div>
       </div>
@@ -1844,7 +1844,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
 
       <div class="mio-layer-drawer" id="hMioLayerDrawer" aria-label="85レイヤー・13ユニット構成">
         <div class="mio-drawer-head">
-          <span>Live2D レイヤー構成 (85層 / 13ユニット)</span>
+          <span>Live2D レイヤー構成 (103層 / 13ユニット)</span>
           <button class="mio-tool-pill" id="hMioLayersReset" style="padding:1px 6px;font-size:10px">全表示</button>
         </div>
         <div class="mio-explode-row">
@@ -1890,7 +1890,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
           <button class="mio-gesture-btn" data-mio-gesture="cast">霊符展開</button>
         </div>
         <div class="mio-stage-meta">
-          <span>85層・11表情・3衣装・腕FK可動 · 瞳追従 · 物理チェーン</span>
+          <span>103層・指関節FK・11表情・3衣装 · 透眉/透眼 · 物理チェーン</span>
           <span id="hMioPatCount"></span>
         </div>
       </div>
@@ -2277,7 +2277,7 @@ const MIO_LINES = {
   idle: "ごきげんよう。神産巣日ノードは静穏です。何か御用があればそのままどうぞ。",
 };
 
-const MIO_ATLAS_META = {"version":3,"layerCount":85,"unitCount":13,"baseW":622,"baseH":829,"headPivot":[316.8,299.52],"spine":{"root":[305.28,734.4],"pelvis":[305.28,554.4],"waist":[305.28,493.2],"chest":[306.72,388.8],"neck":[316.8,299.52],"head":[312.48,194.4]},"eyes":{"r":{"cx":272.88,"cy":228.6,"topY":219.96,"botY":237.24,"closedY":231.12,"leftX":255.6,"rightX":288.36,"lens":[271.4,234.7,22.3,14.4]},"l":{"cx":339.84,"cy":219.96,"topY":211.32,"botY":228.6,"closedY":223.2,"leftX":321.48,"rightX":357.48,"lens":[339.1,229.7,22.3,13.7]}},"units":[{"id":"back_hair","ja":"01 後髪","en":"Back Hair","color":"#60a5fa"},{"id":"lower_garment","ja":"02 下装","en":"Lower Garment","color":"#a78bfa"},{"id":"neck_chest","ja":"03 頸・胸","en":"Neck & Chest","color":"#f472b6"},{"id":"bodice","ja":"04 上衣","en":"Bodice","color":"#fb923c"},{"id":"obi_waist","ja":"05 腰封・ベルト","en":"Waist & Belt","color":"#f87171"},{"id":"right_arm","ja":"06 右腕・手","en":"Right Arm","color":"#facc15"},{"id":"outer_sleeves","ja":"07 外袖","en":"Outer Sleeves","color":"#4ade80"},{"id":"left_arm","ja":"08 左腕・手","en":"Left Arm","color":"#fbbf24"},{"id":"head_face","ja":"09 頭・顔土台","en":"Head & Face","color":"#f9a8d4"},{"id":"facial_features","ja":"10 五官・目眉口","en":"Eyes/Brows/Mouth","color":"#22d3ee"},{"id":"front_hair","ja":"11 前髪・横髪","en":"Front Hair","color":"#38bdf8"},{"id":"headgear","ja":"12 頭飾・狐耳","en":"Headgear","color":"#c084fc"},{"id":"accessories","ja":"13 眼鏡・霊符","en":"Accessories","color":"#34d399"}],"drawOrder":["backhair_center","backhair_l_outer","backhair_l_inner","backhair_r_inner","backhair_r_outer","legs_base","skirt_pleats","skirt_strap_l","skirt_strap_r","gothic_skirt","casual_skirt","neck_chest_skin","choker_band","choker_core","cross_pendant","kimono_lace_l","kimono_lace_r","kimono_bodice","kimono_collar_trim","gothic_bodice","casual_top","obi_base","obi_cord_bow","gothic_corset","casual_belt","chest_hair_l","chest_hair_r","arm_r_upper","arm_r_forearm","arm_r_hand","sleeve_r_body","sleeve_r_tassel","sleeve_l_body","sleeve_l_ribbon","sleeve_l_tassel","arm_l_upper","arm_l_forearm","arm_l_hand","head_skull_hair","face_skin","face_blush","eye_r_sclera","eye_r_iris","eye_r_lash_upper","eye_r_lash_lower","eye_l_sclera","eye_l_iris","eye_l_lash_upper","eye_l_lash_lower","eye_blink_lids","brow_r","brow_l","mouth_neutral","mouth_open","mouth_smile","mouth_happy_open","mouth_wavy","mouth_flat","mouth_pout","mouth_surprised","mouth_frown","mouth_cat","mouth_sad","eye_happy_arc_r","eye_happy_arc_l","hime_l","hime_r","bangs_l","bangs_center","bangs_r","ear_l_base","ear_l_cuff","ear_r_base","ear_r_cuff","hairpin_x","crescent_pin","ribbon_l","ribbon_r","gothic_bow_r","glasses_frame","glasses_chain","glasses_round_gold","glasses_visor","ofuda_l","ofuda_r"],"parts":{"backhair_center":{"idx":1,"unit":"back_hair","ja":"後髪・中央土台","role":"hair_back_c","ax":6,"ay":6,"sw":649,"sh":786,"w":373.82,"h":452.74,"ox":126.72,"oy":176.4,"px":311.04,"py":244.8},"sleeve_l_body":{"idx":33,"unit":"outer_sleeves","ja":"外袖・左（画面右）","role":"outfit_miko","ax":661,"ay":6,"sw":374,"sh":780,"w":215.42,"h":449.28,"ox":316.8,"oy":363.6,"px":411.84,"py":378.72},"backhair_r_inner":{"idx":4,"unit":"back_hair","ja":"後髪・右内房","role":"hair_back_ri","ax":1041,"ay":6,"sw":224,"sh":668,"w":129.02,"h":384.77,"ox":383.04,"oy":234.0,"px":408.96,"py":290.88},"sleeve_r_body":{"idx":31,"unit":"outer_sleeves","ja":"外袖・右（画面左）","role":"outfit_miko","ax":1271,"ay":6,"sw":225,"sh":668,"w":129.6,"h":384.77,"ox":81.36,"oy":373.68,"px":195.84,"py":374.4},"backhair_l_inner":{"idx":3,"unit":"back_hair","ja":"後髪・左内房","role":"hair_back_li","ax":1502,"ay":6,"sw":200,"sh":562,"w":115.2,"h":323.71,"ox":123.12,"oy":261.36,"px":210.24,"py":296.64},"gothic_skirt":{"idx":10,"unit":"lower_garment","ja":"ゴシックスカート","role":"outfit_gothic","ax":1708,"ay":6,"sw":630,"sh":458,"w":362.88,"h":263.81,"ox":119.52,"oy":540.0,"px":305.28,"py":560.16},"backhair_r_outer":{"idx":5,"unit":"back_hair","ja":"後髪・右外房","role":"hair_back_ro","ax":2344,"ay":6,"sw":176,"sh":449,"w":101.38,"h":258.62,"ox":468.0,"oy":345.6,"px":476.64,"py":328.32},"skirt_pleats":{"idx":7,"unit":"lower_garment","ja":"巫女スカート","role":"outfit_miko","ax":6,"ay":798,"sw":565,"sh":445,"w":325.44,"h":256.32,"ox":138.96,"oy":529.92,"px":305.28,"py":554.4},"casual_top":{"idx":21,"unit":"bodice","ja":"サイバーパーカーベスト","role":"outfit_casual","ax":577,"ay":798,"sw":390,"sh":436,"w":224.64,"h":251.14,"ox":191.52,"oy":292.32,"px":305.28,"py":414.0},"casual_skirt":{"idx":11,"unit":"lower_garment","ja":"テックミニスカート","role":"outfit_casual","ax":973,"ay":798,"sw":568,"sh":405,"w":327.17,"h":233.28,"ox":138.24,"oy":558.72,"px":305.28,"py":573.12},"backhair_l_outer":{"idx":2,"unit":"back_hair","ja":"後髪・左外房","role":"hair_back_lo","ax":1547,"ay":798,"sw":195,"sh":386,"w":112.32,"h":222.34,"ox":57.6,"oy":362.16,"px":148.32,"py":336.96},"head_skull_hair":{"idx":39,"unit":"head_face","ja":"頭部髪土台","role":"head_root","ax":1748,"ay":798,"sw":356,"sh":369,"w":205.06,"h":212.54,"ox":213.84,"oy":89.28,"px":316.8,"py":299.52},"arm_l_upper":{"idx":36,"unit":"left_arm","ja":"左腕・上腕義体","role":"arm_l_upper","ax":2110,"ay":798,"sw":111,"sh":344,"w":63.94,"h":198.14,"ox":367.92,"oy":324.0,"px":404.64,"py":355.68},"casual_belt":{"idx":25,"unit":"obi_waist","ja":"タクティカルベルト","role":"outfit_casual","ax":2227,"ay":798,"sw":425,"sh":322,"w":244.8,"h":185.47,"ox":180.0,"oy":521.28,"px":305.28,"py":554.4},"gothic_bodice":{"idx":20,"unit":"bodice","ja":"ゴシック白フリル襟","role":"outfit_gothic","ax":2658,"ay":798,"sw":346,"sh":320,"w":199.3,"h":184.32,"ox":197.28,"oy":301.68,"px":305.28,"py":403.2},"kimono_bodice":{"idx":18,"unit":"bodice","ja":"着物見頃","role":"outfit_miko","ax":6,"ay":1249,"sw":339,"sh":305,"w":195.26,"h":175.68,"ox":200.16,"oy":313.2,"px":305.28,"py":417.6},"ribbon_r":{"idx":78,"unit":"headgear","ja":"水引髪飾・右","role":"ribbon_r","ax":351,"ay":1249,"sw":126,"sh":292,"w":72.58,"h":168.19,"ox":403.92,"oy":170.64,"px":410.4,"py":198.72},"face_skin":{"idx":40,"unit":"head_face","ja":"素顔・額輪郭","role":"head_face","ax":483,"ay":1249,"sw":241,"sh":289,"w":138.82,"h":166.46,"ox":236.88,"oy":135.36,"px":316.8,"py":299.52},"hime_l":{"idx":66,"unit":"front_hair","ja":"姫カット・左","role":"hair_hime_l","ax":730,"ay":1249,"sw":116,"sh":289,"w":66.82,"h":166.46,"ox":207.36,"oy":157.68,"px":241.92,"py":167.04},"hime_r":{"idx":67,"unit":"front_hair","ja":"姫カット・右","role":"hair_hime_r","ax":852,"ay":1249,"sw":116,"sh":286,"w":66.82,"h":164.74,"ox":352.8,"oy":156.24,"px":377.28,"py":165.6},"kimono_collar_trim":{"idx":19,"unit":"bodice","ja":"緋襟・紋章","role":"outfit_miko","ax":974,"ay":1249,"sw":198,"sh":284,"w":114.05,"h":163.58,"ox":244.08,"oy":312.48,"px":305.28,"py":388.8},"ear_r_base":{"idx":73,"unit":"headgear","ja":"狐耳・右","role":"ear_r","ax":1178,"ay":1249,"sw":150,"sh":256,"w":86.4,"h":147.46,"ox":324.0,"oy":29.52,"px":361.44,"py":116.64},"chest_hair_r":{"idx":27,"unit":"front_hair","ja":"胸髪・右","role":"hair_chest_r","ax":1334,"ay":1249,"sw":106,"sh":255,"w":61.06,"h":146.88,"ox":329.76,"oy":292.32,"px":364.32,"py":296.64},"gothic_corset":{"idx":24,"unit":"obi_waist","ja":"ゴシック回路コルセット","role":"outfit_gothic","ax":1446,"ay":1249,"sw":349,"sh":240,"w":201.02,"h":138.24,"ox":203.76,"oy":453.6,"px":305.28,"py":512.64},"kimono_lace_r":{"idx":17,"unit":"bodice","ja":"肩レース・右","role":"outfit_miko","ax":1801,"ay":1249,"sw":119,"sh":239,"w":68.54,"h":137.66,"ox":354.96,"oy":313.92,"px":385.92,"py":357.12},"chest_hair_l":{"idx":26,"unit":"front_hair","ja":"胸髪・左","role":"hair_chest_l","ax":1926,"ay":1249,"sw":99,"sh":232,"w":57.02,"h":133.63,"ox":210.24,"oy":292.32,"px":244.8,"py":296.64},"neck_chest_skin":{"idx":12,"unit":"neck_chest","ja":"首・デコルテ","role":"spine_neck","ax":2031,"ay":1249,"sw":175,"sh":228,"w":100.8,"h":131.33,"ox":267.84,"oy":263.52,"px":315.36,"py":324.0},"ear_l_base":{"idx":71,"unit":"headgear","ja":"狐耳・左","role":"ear_l","ax":2212,"ay":1249,"sw":140,"sh":224,"w":80.64,"h":129.02,"ox":196.56,"oy":55.44,"px":246.24,"py":125.28},"ribbon_l":{"idx":77,"unit":"headgear","ja":"水引髪飾・左","role":"ribbon_l","ax":2358,"ay":1249,"sw":98,"sh":224,"w":56.45,"h":129.02,"ox":181.44,"oy":203.04,"px":228.96,"py":220.32},"arm_r_upper":{"idx":28,"unit":"right_arm","ja":"右腕・上腕義体","role":"arm_r_upper","ax":2462,"ay":1249,"sw":89,"sh":222,"w":51.26,"h":127.87,"ox":172.08,"oy":342.0,"px":207.36,"py":357.12},"bangs_center":{"idx":69,"unit":"front_hair","ja":"前髪・中央房","role":"hair_bangs_c","ax":2557,"ay":1249,"sw":110,"sh":221,"w":63.36,"h":127.3,"ox":269.28,"oy":92.16,"px":300.96,"py":105.12},"bangs_l":{"idx":68,"unit":"front_hair","ja":"前髪・左房","role":"hair_bangs_l","ax":2673,"ay":1249,"sw":99,"sh":215,"w":57.02,"h":123.84,"ox":232.56,"oy":96.48,"px":262.08,"py":109.44},"bangs_r":{"idx":70,"unit":"front_hair","ja":"前髪・右房","role":"hair_bangs_r","ax":2778,"ay":1249,"sw":94,"sh":210,"w":54.14,"h":120.96,"ox":315.36,"oy":95.04,"px":341.28,"py":109.44},"legs_base":{"idx":6,"unit":"lower_garment","ja":"脚部","role":"spine_root","ax":6,"ay":1560,"sw":481,"sh":205,"w":277.06,"h":118.08,"ox":167.76,"oy":711.36,"px":305.28,"py":734.4},"obi_base":{"idx":22,"unit":"obi_waist","ja":"巫女コルセット帯","role":"outfit_miko","ax":493,"ay":1560,"sw":329,"sh":202,"w":189.5,"h":116.35,"ox":209.52,"oy":460.8,"px":305.28,"py":512.64},"arm_r_forearm":{"idx":29,"unit":"right_arm","ja":"右腕・前腕関節","role":"arm_r_forearm","ax":828,"ay":1560,"sw":81,"sh":191,"w":46.66,"h":110.02,"ox":170.64,"oy":361.44,"px":185.76,"py":456.48},"ear_r_cuff":{"idx":74,"unit":"headgear","ja":"右耳カフ・通信線","role":"ear_r_cuff","ax":915,"ay":1560,"sw":66,"sh":181,"w":38.02,"h":104.26,"ox":372.24,"oy":68.4,"px":394.56,"py":106.56},"sleeve_l_ribbon":{"idx":34,"unit":"outer_sleeves","ja":"左袖・水引リボン","role":"outfit_miko","ax":987,"ay":1560,"sw":138,"sh":159,"w":79.49,"h":91.58,"ox":414.72,"oy":433.44,"px":437.76,"py":437.76},"kimono_lace_l":{"idx":16,"unit":"bodice","ja":"肩レース・左","role":"outfit_miko","ax":1131,"ay":1560,"sw":102,"sh":155,"w":58.75,"h":89.28,"ox":204.48,"oy":308.88,"px":234.72,"py":342.72},"skirt_strap_r":{"idx":9,"unit":"lower_garment","ja":"腰ベルト・右","role":"outfit_miko","ax":1239,"ay":1560,"sw":200,"sh":150,"w":115.2,"h":86.4,"ox":319.68,"oy":574.56,"px":344.16,"py":583.2},"skirt_strap_l":{"idx":8,"unit":"lower_garment","ja":"腰ベルト・左","role":"outfit_miko","ax":1445,"ay":1560,"sw":111,"sh":148,"w":63.94,"h":85.25,"ox":169.92,"oy":568.8,"px":220.32,"py":578.88},"ofuda_r":{"idx":85,"unit":"accessories","ja":"浮遊電脳霊符・右","role":"ofuda_r","ax":1562,"ay":1560,"sw":105,"sh":144,"w":60.48,"h":82.94,"ox":481.68,"oy":400.32,"px":514.08,"py":439.2},"sleeve_l_tassel":{"idx":35,"unit":"outer_sleeves","ja":"左袖・緋房","role":"outfit_miko","ax":1673,"ay":1560,"sw":95,"sh":141,"w":54.72,"h":81.22,"ox":455.04,"oy":748.08,"px":485.28,"py":760.32},"ofuda_l":{"idx":84,"unit":"accessories","ja":"浮遊電脳霊符・左","role":"ofuda_l","ax":1774,"ay":1560,"sw":85,"sh":141,"w":48.96,"h":81.22,"ox":123.12,"oy":300.96,"px":145.44,"py":341.28},"glasses_chain":{"idx":81,"unit":"accessories","ja":"眼鏡チェーン（振子）","role":"glasses_chain","ax":1865,"ay":1560,"sw":54,"sh":136,"w":31.1,"h":78.34,"ox":247.68,"oy":243.36,"px":254.88,"py":247.68},"choker_band":{"idx":13,"unit":"neck_chest","ja":"チョーカー帯","role":"acc_choker","ax":1925,"ay":1560,"sw":152,"sh":134,"w":87.55,"h":77.18,"ox":277.92,"oy":281.52,"px":316.8,"py":309.6},"sleeve_r_tassel":{"idx":32,"unit":"outer_sleeves","ja":"右袖・緋房","role":"outfit_miko","ax":2083,"ay":1560,"sw":82,"sh":134,"w":47.23,"h":77.18,"ox":69.84,"oy":720.72,"px":89.28,"py":734.4},"arm_l_hand":{"idx":38,"unit":"left_arm","ja":"左腕・腰元手首","role":"arm_l_hand","ax":2171,"ay":1560,"sw":178,"sh":129,"w":102.53,"h":74.3,"ox":207.36,"oy":482.4,"px":299.52,"py":506.88},"gothic_bow_r":{"idx":79,"unit":"headgear","ja":"ゴシック紅玉リボン","role":"ribbon_gothic","ax":2355,"ay":1560,"sw":91,"sh":128,"w":52.42,"h":73.73,"ox":354.24,"oy":158.4,"px":380.16,"py":177.12},"arm_r_hand":{"idx":30,"unit":"right_arm","ja":"右腕・手首＆指","role":"arm_r_hand","ax":2452,"ay":1560,"sw":191,"sh":114,"w":110.02,"h":65.66,"ox":186.48,"oy":325.44,"px":198.72,"py":374.4},"ear_l_cuff":{"idx":72,"unit":"headgear","ja":"左耳カフ・通信線","role":"ear_l_cuff","ax":2649,"ay":1560,"sw":35,"sh":96,"w":20.16,"h":55.3,"ox":205.92,"oy":126.0,"px":214.56,"py":132.48},"glasses_round_gold":{"idx":82,"unit":"accessories","ja":"金縁丸眼鏡","role":"glasses_gold","ax":2690,"ay":1560,"sw":220,"sh":89,"w":126.72,"h":51.26,"ox":242.64,"oy":203.04,"px":305.28,"py":228.96},"glasses_visor":{"idx":83,"unit":"accessories","ja":"シアンARホロバイザー","role":"glasses_visor","ax":6,"ay":1771,"sw":228,"sh":88,"w":131.33,"h":50.69,"ox":240.48,"oy":201.6,"px":305.28,"py":226.08},"eye_blink_lids":{"idx":50,"unit":"facial_features","ja":"閉瞼オーバーレイ","role":"eye_blink","ax":240,"ay":1771,"sw":234,"sh":86,"w":134.78,"h":49.54,"ox":239.04,"oy":198.0,"px":308.16,"py":224.64},"glasses_frame":{"idx":80,"unit":"accessories","ja":"銀縁アンダーリム眼鏡","role":"glasses_half","ax":480,"ay":1771,"sw":216,"sh":80,"w":124.42,"h":46.08,"ox":241.92,"oy":210.24,"px":306.72,"py":234.72},"hairpin_x":{"idx":75,"unit":"headgear","ja":"銀Xヘアピン","role":"pin_x","ax":702,"ay":1771,"sw":80,"sh":79,"w":46.08,"h":45.5,"ox":344.88,"oy":150.48,"px":367.2,"py":172.8},"cross_pendant":{"idx":15,"unit":"neck_chest","ja":"銀クロスペンダント","role":"acc_cross","ax":788,"ay":1771,"sw":40,"sh":70,"w":23.04,"h":40.32,"ox":304.56,"oy":316.8,"px":316.08,"py":319.68},"arm_l_forearm":{"idx":37,"unit":"left_arm","ja":"左腕・前腕手甲","role":"arm_l_forearm","ax":834,"ay":1771,"sw":196,"sh":70,"w":112.9,"h":40.32,"ox":285.84,"oy":488.16,"px":383.04,"py":506.88},"crescent_pin":{"idx":76,"unit":"headgear","ja":"三日月＆星ヘアピン","role":"pin_crescent","ax":1036,"ay":1771,"sw":64,"sh":69,"w":36.86,"h":39.74,"ox":344.88,"oy":149.04,"px":365.76,"py":169.92},"eye_happy_arc_r":{"idx":64,"unit":"facial_features","ja":"右目・笑顔アーチ","role":"eye_happy_r","ax":1106,"ay":1771,"sw":91,"sh":64,"w":52.42,"h":36.86,"ox":244.8,"oy":209.52,"px":272.88,"py":228.6},"eye_happy_arc_l":{"idx":65,"unit":"facial_features","ja":"左目・笑顔/ウィンク","role":"eye_happy_l","ax":1203,"ay":1771,"sw":98,"sh":64,"w":56.45,"h":36.86,"ox":313.2,"oy":200.88,"px":339.84,"py":219.96},"obi_cord_bow":{"idx":23,"unit":"obi_waist","ja":"緋帯締め・蝶結","role":"outfit_miko","ax":1307,"ay":1771,"sw":264,"sh":49,"w":152.06,"h":28.22,"ox":222.48,"oy":504.0,"px":299.52,"py":512.64},"face_blush":{"idx":41,"unit":"head_face","ja":"頬紅レイヤー","role":"head_blush","ax":1577,"ay":1771,"sw":206,"sh":49,"w":118.66,"h":28.22,"ox":246.24,"oy":229.68,"px":305.28,"py":243.36},"mouth_neutral":{"idx":53,"unit":"facial_features","ja":"口・閉","role":"mouth_neutral","ax":1789,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"mouth_open":{"idx":54,"unit":"facial_features","ja":"口・開（発話）","role":"mouth_open","ax":1866,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"mouth_smile":{"idx":55,"unit":"facial_features","ja":"口・微笑","role":"mouth_smile","ax":1943,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"eye_r_sclera":{"idx":42,"unit":"facial_features","ja":"右目・白目","role":"eye_r_sclera","ax":2020,"ay":1771,"sw":69,"sh":42,"w":39.74,"h":24.19,"ox":252.72,"oy":216.72,"px":272.88,"py":228.6},"eye_r_iris":{"idx":43,"unit":"facial_features","ja":"右目・蒼氷HUD虹彩","role":"eye_r_iris","ax":2095,"ay":1771,"sw":48,"sh":42,"w":27.65,"h":24.19,"ox":262.8,"oy":216.72,"px":276.12,"py":228.6},"eye_l_sclera":{"idx":46,"unit":"facial_features","ja":"左目・白目","role":"eye_l_sclera","ax":2149,"ay":1771,"sw":75,"sh":42,"w":43.2,"h":24.19,"ox":318.24,"oy":208.08,"px":339.84,"py":219.96},"eye_l_iris":{"idx":47,"unit":"facial_features","ja":"左目・紅玉虹彩","role":"eye_l_iris","ax":2230,"ay":1771,"sw":48,"sh":42,"w":27.65,"h":24.19,"ox":326.16,"oy":207.36,"px":339.48,"py":219.24},"brow_l":{"idx":52,"unit":"facial_features","ja":"左眉（独立可動）","role":"brow_l","ax":2284,"ay":1771,"sw":79,"sh":40,"w":45.5,"h":23.04,"ox":317.52,"oy":181.44,"px":341.28,"py":194.4},"choker_core":{"idx":14,"unit":"neck_chest","ja":"チョーカー蒼核","role":"acc_choker","ax":2369,"ay":1771,"sw":46,"sh":39,"w":26.5,"h":22.46,"ox":303.12,"oy":299.52,"px":316.08,"py":310.32},"eye_l_lash_upper":{"idx":48,"unit":"facial_features","ja":"左目・上睫毛","role":"eye_l_lash_u","ax":2421,"ay":1771,"sw":85,"sh":38,"w":48.96,"h":21.89,"ox":318.24,"oy":202.32,"px":341.28,"py":211.68},"eye_r_lash_upper":{"idx":44,"unit":"facial_features","ja":"右目・上睫毛","role":"eye_r_lash_u","ax":2512,"ay":1771,"sw":78,"sh":30,"w":44.93,"h":17.28,"ox":245.52,"oy":214.56,"px":270.72,"py":220.32},"mouth_happy_open":{"idx":56,"unit":"facial_features","ja":"口・笑顔開","role":"mouth_happy_open","ax":2596,"ay":1771,"sw":40,"sh":24,"w":23.04,"h":13.82,"ox":300.96,"oy":264.24,"px":312.48,"py":269.28},"mouth_surprised":{"idx":60,"unit":"facial_features","ja":"口・驚き丸口","role":"mouth_surprised","ax":2642,"ay":1771,"sw":20,"sh":21,"w":11.52,"h":12.1,"ox":306.72,"oy":263.52,"px":312.48,"py":269.28},"eye_r_lash_lower":{"idx":45,"unit":"facial_features","ja":"右目・下睫毛","role":"eye_r_lash_l","ax":2668,"ay":1771,"sw":60,"sh":19,"w":34.56,"h":10.94,"ox":252.0,"oy":231.12,"px":270.72,"py":236.88},"mouth_pout":{"idx":59,"unit":"facial_features","ja":"口・思案すぼめ","role":"mouth_pout","ax":2734,"ay":1771,"sw":22,"sh":18,"w":12.67,"h":10.37,"ox":306.0,"oy":264.96,"px":312.48,"py":269.28},"mouth_frown":{"idx":61,"unit":"facial_features","ja":"口・怒りへの字","role":"mouth_frown","ax":2762,"ay":1771,"sw":31,"sh":18,"w":17.86,"h":10.37,"ox":303.84,"oy":264.96,"px":312.48,"py":269.28},"mouth_wavy":{"idx":57,"unit":"facial_features","ja":"口・照れ波口","role":"mouth_wavy","ax":2799,"ay":1771,"sw":34,"sh":16,"w":19.58,"h":9.22,"ox":303.12,"oy":264.96,"px":312.48,"py":269.28},"brow_r":{"idx":51,"unit":"facial_features","ja":"右眉（独立可動）","role":"brow_r","ax":2839,"ay":1771,"sw":62,"sh":15,"w":35.71,"h":8.64,"ox":249.12,"oy":201.6,"px":270.72,"py":204.48},"mouth_flat":{"idx":58,"unit":"facial_features","ja":"口・ジト一文字","role":"mouth_flat","ax":2907,"ay":1771,"sw":30,"sh":15,"w":17.28,"h":8.64,"ox":303.84,"oy":266.4,"px":312.48,"py":269.28},"mouth_cat":{"idx":62,"unit":"facial_features","ja":"口・猫口 (:3)","role":"mouth_cat","ax":2943,"ay":1771,"sw":36,"sh":15,"w":20.74,"h":8.64,"ox":302.4,"oy":265.68,"px":312.48,"py":269.28},"mouth_sad":{"idx":63,"unit":"facial_features","ja":"口・しょんぼり","role":"mouth_sad","ax":2985,"ay":1771,"sw":25,"sh":14,"w":14.4,"h":8.06,"ox":305.28,"oy":265.68,"px":312.48,"py":269.28},"eye_l_lash_lower":{"idx":49,"unit":"facial_features","ja":"左目・下睫毛","role":"eye_l_lash_l","ax":3016,"ay":1771,"sw":29,"sh":11,"w":16.7,"h":6.34,"ox":332.64,"oy":223.92,"px":341.28,"py":228.24}}};
+const MIO_ATLAS_META = {"version":4,"layerCount":103,"unitCount":13,"baseW":622,"baseH":829,"headPivot":[316.8,299.52],"spine":{"root":[305.28,734.4],"pelvis":[305.28,554.4],"waist":[305.28,493.2],"chest":[306.72,388.8],"neck":[316.8,299.52],"head":[312.48,194.4]},"eyes":{"r":{"cx":272.88,"cy":228.6,"topY":219.96,"botY":237.24,"closedY":231.12,"leftX":255.6,"rightX":288.36,"lens":[271.4,234.7,22.3,14.4]},"l":{"cx":339.84,"cy":219.96,"topY":211.32,"botY":228.6,"closedY":223.2,"leftX":321.48,"rightX":357.48,"lens":[339.1,229.7,22.3,13.7]}},"fingerTips":{"r":{"idx":[290.88,339.84],"mid":[290.88,367.92],"rng":[284.4,373.68],"pnk":[273.6,381.6]},"l":{"idx":[209.52,528.48],"mid":[227.52,540.0],"rng":[234.0,552.24],"pnk":[243.36,548.64]}},"units":[{"id":"back_hair","ja":"01 後髪","en":"Back Hair","color":"#60a5fa"},{"id":"lower_garment","ja":"02 下装","en":"Lower Garment","color":"#a78bfa"},{"id":"neck_chest","ja":"03 頸・胸","en":"Neck & Chest","color":"#f472b6"},{"id":"bodice","ja":"04 上衣","en":"Bodice","color":"#fb923c"},{"id":"obi_waist","ja":"05 腰封・ベルト","en":"Waist & Belt","color":"#f87171"},{"id":"right_arm","ja":"06 右腕・指関節","en":"Right Arm+Hand","color":"#facc15"},{"id":"outer_sleeves","ja":"07 外袖","en":"Outer Sleeves","color":"#4ade80"},{"id":"left_arm","ja":"08 左腕・指関節","en":"Left Arm+Hand","color":"#fbbf24"},{"id":"head_face","ja":"09 頭・顔土台","en":"Head & Face","color":"#f9a8d4"},{"id":"facial_features","ja":"10 五官・目眉口","en":"Eyes/Brows/Mouth","color":"#22d3ee"},{"id":"front_hair","ja":"11 前髪・横髪","en":"Front Hair","color":"#38bdf8"},{"id":"headgear","ja":"12 頭飾・狐耳","en":"Headgear","color":"#c084fc"},{"id":"accessories","ja":"13 眼鏡・霊符","en":"Accessories","color":"#34d399"}],"drawOrder":["backhair_center","backhair_l_outer","backhair_l_inner","backhair_r_inner","backhair_r_outer","legs_base","skirt_pleats","skirt_strap_l","skirt_strap_r","gothic_skirt","casual_skirt","neck_chest_skin","choker_band","choker_core","cross_pendant","kimono_lace_l","kimono_lace_r","kimono_bodice","kimono_collar_trim","gothic_bodice","casual_top","obi_base","obi_cord_bow","gothic_corset","casual_belt","chest_hair_l","chest_hair_r","arm_r_upper","arm_r_forearm","hand_r_palm","hand_r_idx1","hand_r_idx2","hand_r_mid1","hand_r_mid2","hand_r_rng1","hand_r_rng2","hand_r_pnk1","hand_r_pnk2","sleeve_r_body","sleeve_r_tassel","sleeve_l_body","sleeve_l_ribbon","sleeve_l_tassel","arm_l_upper","arm_l_forearm","hand_l_palm","hand_l_idx1","hand_l_idx2","hand_l_mid1","hand_l_mid2","hand_l_rng1","hand_l_rng2","hand_l_pnk1","hand_l_pnk2","head_skull_hair","face_skin","face_blush","eye_r_sclera","eye_r_iris","eye_lid_skin_r","eye_r_lash_upper","eye_r_lash_lower","eye_l_sclera","eye_l_iris","eye_lid_skin_l","eye_l_lash_upper","eye_l_lash_lower","eye_blink_lids","eye_happy_arc_r","eye_happy_arc_l","brow_r","brow_l","mouth_neutral","mouth_open","mouth_smile","mouth_happy_open","mouth_wavy","mouth_flat","mouth_pout","mouth_surprised","mouth_frown","mouth_cat","mouth_sad","hime_l","hime_r","bangs_l","bangs_center","bangs_r","ear_l_base","ear_l_cuff","ear_r_base","ear_r_cuff","hairpin_x","crescent_pin","ribbon_l","ribbon_r","gothic_bow_r","glasses_frame","glasses_chain","glasses_round_gold","glasses_visor","ofuda_l","ofuda_r"],"parts":{"backhair_center":{"idx":1,"unit":"back_hair","ja":"後髪・中央土台","role":"hair_back_c","ax":6,"ay":6,"sw":649,"sh":786,"w":373.82,"h":452.74,"ox":126.72,"oy":176.4,"px":311.04,"py":244.8},"sleeve_l_body":{"idx":41,"unit":"outer_sleeves","ja":"外袖・左（画面右）","role":"outfit_miko","ax":661,"ay":6,"sw":374,"sh":780,"w":215.42,"h":449.28,"ox":316.8,"oy":363.6,"px":411.84,"py":378.72},"backhair_r_inner":{"idx":4,"unit":"back_hair","ja":"後髪・右内房","role":"hair_back_ri","ax":1041,"ay":6,"sw":224,"sh":668,"w":129.02,"h":384.77,"ox":383.04,"oy":234.0,"px":408.96,"py":290.88},"sleeve_r_body":{"idx":39,"unit":"outer_sleeves","ja":"外袖・右（画面左）","role":"outfit_miko","ax":1271,"ay":6,"sw":225,"sh":668,"w":129.6,"h":384.77,"ox":81.36,"oy":373.68,"px":195.84,"py":374.4},"backhair_l_inner":{"idx":3,"unit":"back_hair","ja":"後髪・左内房","role":"hair_back_li","ax":1502,"ay":6,"sw":200,"sh":562,"w":115.2,"h":323.71,"ox":123.12,"oy":261.36,"px":210.24,"py":296.64},"gothic_skirt":{"idx":10,"unit":"lower_garment","ja":"ゴシックスカート","role":"outfit_gothic","ax":1708,"ay":6,"sw":630,"sh":458,"w":362.88,"h":263.81,"ox":119.52,"oy":540.0,"px":305.28,"py":560.16},"backhair_r_outer":{"idx":5,"unit":"back_hair","ja":"後髪・右外房","role":"hair_back_ro","ax":2344,"ay":6,"sw":176,"sh":449,"w":101.38,"h":258.62,"ox":468.0,"oy":345.6,"px":476.64,"py":328.32},"skirt_pleats":{"idx":7,"unit":"lower_garment","ja":"巫女スカート","role":"outfit_miko","ax":6,"ay":798,"sw":565,"sh":445,"w":325.44,"h":256.32,"ox":138.96,"oy":529.92,"px":305.28,"py":554.4},"casual_top":{"idx":21,"unit":"bodice","ja":"サイバーパーカーベスト","role":"outfit_casual","ax":577,"ay":798,"sw":408,"sh":436,"w":235.01,"h":251.14,"ox":191.52,"oy":292.32,"px":305.28,"py":414.0},"casual_skirt":{"idx":11,"unit":"lower_garment","ja":"テックミニスカート","role":"outfit_casual","ax":991,"ay":798,"sw":568,"sh":405,"w":327.17,"h":233.28,"ox":138.24,"oy":558.72,"px":305.28,"py":573.12},"backhair_l_outer":{"idx":2,"unit":"back_hair","ja":"後髪・左外房","role":"hair_back_lo","ax":1565,"ay":798,"sw":195,"sh":386,"w":112.32,"h":222.34,"ox":57.6,"oy":362.16,"px":148.32,"py":336.96},"head_skull_hair":{"idx":55,"unit":"head_face","ja":"頭部髪土台","role":"head_root","ax":1766,"ay":798,"sw":356,"sh":369,"w":205.06,"h":212.54,"ox":213.84,"oy":89.28,"px":316.8,"py":299.52},"arm_l_upper":{"idx":44,"unit":"left_arm","ja":"左腕・二の腕","role":"arm_l_upper","ax":2128,"ay":798,"sw":101,"sh":335,"w":58.18,"h":192.96,"ox":364.32,"oy":332.64,"px":398.88,"py":355.68},"casual_belt":{"idx":25,"unit":"obi_waist","ja":"タクティカルベルト","role":"outfit_casual","ax":2235,"ay":798,"sw":425,"sh":322,"w":244.8,"h":185.47,"ox":180.0,"oy":521.28,"px":305.28,"py":554.4},"gothic_bodice":{"idx":20,"unit":"bodice","ja":"ゴシック白フリル襟","role":"outfit_gothic","ax":2666,"ay":798,"sw":394,"sh":320,"w":226.94,"h":184.32,"ox":197.28,"oy":301.68,"px":305.28,"py":403.2},"kimono_bodice":{"idx":18,"unit":"bodice","ja":"着物見頃","role":"outfit_miko","ax":6,"ay":1249,"sw":339,"sh":305,"w":195.26,"h":175.68,"ox":200.16,"oy":313.2,"px":305.28,"py":417.6},"ribbon_r":{"idx":96,"unit":"headgear","ja":"水引髪飾・右","role":"ribbon_r","ax":351,"ay":1249,"sw":126,"sh":292,"w":72.58,"h":168.19,"ox":403.92,"oy":170.64,"px":410.4,"py":198.72},"face_skin":{"idx":56,"unit":"head_face","ja":"素顔・額輪郭","role":"head_face","ax":483,"ay":1249,"sw":241,"sh":289,"w":138.82,"h":166.46,"ox":236.88,"oy":135.36,"px":316.8,"py":299.52},"hime_l":{"idx":84,"unit":"front_hair","ja":"姫カット・左","role":"hair_hime_l","ax":730,"ay":1249,"sw":116,"sh":289,"w":66.82,"h":166.46,"ox":207.36,"oy":157.68,"px":241.92,"py":167.04},"hime_r":{"idx":85,"unit":"front_hair","ja":"姫カット・右","role":"hair_hime_r","ax":852,"ay":1249,"sw":116,"sh":286,"w":66.82,"h":164.74,"ox":352.8,"oy":156.24,"px":377.28,"py":165.6},"kimono_collar_trim":{"idx":19,"unit":"bodice","ja":"緋襟・紋章","role":"outfit_miko","ax":974,"ay":1249,"sw":198,"sh":284,"w":114.05,"h":163.58,"ox":244.08,"oy":312.48,"px":305.28,"py":388.8},"ear_r_base":{"idx":91,"unit":"headgear","ja":"狐耳・右","role":"ear_r","ax":1178,"ay":1249,"sw":150,"sh":256,"w":86.4,"h":147.46,"ox":324.0,"oy":29.52,"px":361.44,"py":116.64},"chest_hair_r":{"idx":27,"unit":"front_hair","ja":"胸髪・右","role":"hair_chest_r","ax":1334,"ay":1249,"sw":106,"sh":255,"w":61.06,"h":146.88,"ox":329.76,"oy":292.32,"px":364.32,"py":296.64},"arm_r_upper":{"idx":28,"unit":"right_arm","ja":"右腕・二の腕","role":"arm_r_upper","ax":1446,"ay":1249,"sw":134,"sh":254,"w":77.18,"h":146.3,"ox":167.76,"oy":329.04,"px":221.76,"py":351.36},"gothic_corset":{"idx":24,"unit":"obi_waist","ja":"ゴシック回路コルセット","role":"outfit_gothic","ax":1586,"ay":1249,"sw":349,"sh":240,"w":201.02,"h":138.24,"ox":203.76,"oy":453.6,"px":305.28,"py":512.64},"kimono_lace_r":{"idx":17,"unit":"bodice","ja":"肩レース・右","role":"outfit_miko","ax":1941,"ay":1249,"sw":119,"sh":239,"w":68.54,"h":137.66,"ox":354.96,"oy":313.92,"px":385.92,"py":357.12},"chest_hair_l":{"idx":26,"unit":"front_hair","ja":"胸髪・左","role":"hair_chest_l","ax":2066,"ay":1249,"sw":99,"sh":232,"w":57.02,"h":133.63,"ox":210.24,"oy":292.32,"px":244.8,"py":296.64},"neck_chest_skin":{"idx":12,"unit":"neck_chest","ja":"首・デコルテ","role":"spine_neck","ax":2171,"ay":1249,"sw":175,"sh":228,"w":100.8,"h":131.33,"ox":267.84,"oy":263.52,"px":315.36,"py":324.0},"ear_l_base":{"idx":89,"unit":"headgear","ja":"狐耳・左","role":"ear_l","ax":2352,"ay":1249,"sw":140,"sh":224,"w":80.64,"h":129.02,"ox":196.56,"oy":55.44,"px":246.24,"py":125.28},"ribbon_l":{"idx":95,"unit":"headgear","ja":"水引髪飾・左","role":"ribbon_l","ax":2498,"ay":1249,"sw":98,"sh":224,"w":56.45,"h":129.02,"ox":181.44,"oy":203.04,"px":228.96,"py":220.32},"bangs_center":{"idx":87,"unit":"front_hair","ja":"前髪・中央房","role":"hair_bangs_c","ax":2602,"ay":1249,"sw":110,"sh":221,"w":63.36,"h":127.3,"ox":269.28,"oy":92.16,"px":300.96,"py":105.12},"bangs_l":{"idx":86,"unit":"front_hair","ja":"前髪・左房","role":"hair_bangs_l","ax":2718,"ay":1249,"sw":99,"sh":215,"w":57.02,"h":123.84,"ox":232.56,"oy":96.48,"px":262.08,"py":109.44},"bangs_r":{"idx":88,"unit":"front_hair","ja":"前髪・右房","role":"hair_bangs_r","ax":2823,"ay":1249,"sw":94,"sh":210,"w":54.14,"h":120.96,"ox":315.36,"oy":95.04,"px":341.28,"py":109.44},"legs_base":{"idx":6,"unit":"lower_garment","ja":"脚部","role":"spine_root","ax":6,"ay":1560,"sw":481,"sh":205,"w":277.06,"h":118.08,"ox":167.76,"oy":711.36,"px":305.28,"py":734.4},"obi_base":{"idx":22,"unit":"obi_waist","ja":"巫女コルセット帯","role":"outfit_miko","ax":493,"ay":1560,"sw":329,"sh":202,"w":189.5,"h":116.35,"ox":209.52,"oy":460.8,"px":305.28,"py":512.64},"arm_r_forearm":{"idx":29,"unit":"right_arm","ja":"右腕・前腕","role":"arm_r_forearm","ax":828,"ay":1560,"sw":79,"sh":199,"w":45.5,"h":114.62,"ox":167.04,"oy":360.72,"px":185.76,"py":456.48},"ear_r_cuff":{"idx":92,"unit":"headgear","ja":"右耳カフ・通信線","role":"ear_r_cuff","ax":913,"ay":1560,"sw":66,"sh":181,"w":38.02,"h":104.26,"ox":372.24,"oy":68.4,"px":394.56,"py":106.56},"sleeve_l_ribbon":{"idx":42,"unit":"outer_sleeves","ja":"左袖・水引リボン","role":"outfit_miko","ax":985,"ay":1560,"sw":138,"sh":159,"w":79.49,"h":91.58,"ox":414.72,"oy":433.44,"px":437.76,"py":437.76},"kimono_lace_l":{"idx":16,"unit":"bodice","ja":"肩レース・左","role":"outfit_miko","ax":1129,"ay":1560,"sw":102,"sh":155,"w":58.75,"h":89.28,"ox":204.48,"oy":308.88,"px":234.72,"py":342.72},"skirt_strap_r":{"idx":9,"unit":"lower_garment","ja":"腰ベルト・右","role":"outfit_miko","ax":1237,"ay":1560,"sw":200,"sh":150,"w":115.2,"h":86.4,"ox":319.68,"oy":574.56,"px":344.16,"py":583.2},"skirt_strap_l":{"idx":8,"unit":"lower_garment","ja":"腰ベルト・左","role":"outfit_miko","ax":1443,"ay":1560,"sw":111,"sh":148,"w":63.94,"h":85.25,"ox":169.92,"oy":568.8,"px":220.32,"py":578.88},"ofuda_r":{"idx":103,"unit":"accessories","ja":"浮遊電脳霊符・右","role":"ofuda_r","ax":1560,"ay":1560,"sw":105,"sh":144,"w":60.48,"h":82.94,"ox":481.68,"oy":400.32,"px":514.08,"py":439.2},"sleeve_l_tassel":{"idx":43,"unit":"outer_sleeves","ja":"左袖・緋房","role":"outfit_miko","ax":1671,"ay":1560,"sw":95,"sh":141,"w":54.72,"h":81.22,"ox":455.04,"oy":748.08,"px":485.28,"py":760.32},"ofuda_l":{"idx":102,"unit":"accessories","ja":"浮遊電脳霊符・左","role":"ofuda_l","ax":1772,"ay":1560,"sw":85,"sh":141,"w":48.96,"h":81.22,"ox":123.12,"oy":300.96,"px":145.44,"py":341.28},"glasses_chain":{"idx":99,"unit":"accessories","ja":"眼鏡チェーン（振子）","role":"glasses_chain","ax":1863,"ay":1560,"sw":54,"sh":136,"w":31.1,"h":78.34,"ox":247.68,"oy":243.36,"px":254.88,"py":247.68},"choker_band":{"idx":13,"unit":"neck_chest","ja":"チョーカー帯","role":"acc_choker","ax":1923,"ay":1560,"sw":152,"sh":134,"w":87.55,"h":77.18,"ox":277.92,"oy":281.52,"px":316.8,"py":309.6},"sleeve_r_tassel":{"idx":40,"unit":"outer_sleeves","ja":"右袖・緋房","role":"outfit_miko","ax":2081,"ay":1560,"sw":82,"sh":134,"w":47.23,"h":77.18,"ox":69.84,"oy":720.72,"px":89.28,"py":734.4},"gothic_bow_r":{"idx":97,"unit":"headgear","ja":"ゴシック紅玉リボン","role":"ribbon_gothic","ax":2169,"ay":1560,"sw":91,"sh":128,"w":52.42,"h":73.73,"ox":354.24,"oy":158.4,"px":380.16,"py":177.12},"hand_r_palm":{"idx":30,"unit":"right_arm","ja":"右手・手首＆掌","role":"hand_r_palm","ax":2266,"ay":1560,"sw":119,"sh":112,"w":68.54,"h":64.51,"ox":184.32,"oy":326.16,"px":198.72,"py":374.4},"ear_l_cuff":{"idx":90,"unit":"headgear","ja":"左耳カフ・通信線","role":"ear_l_cuff","ax":2391,"ay":1560,"sw":35,"sh":96,"w":20.16,"h":55.3,"ox":205.92,"oy":126.0,"px":214.56,"py":132.48},"glasses_round_gold":{"idx":100,"unit":"accessories","ja":"金縁丸眼鏡","role":"glasses_gold","ax":2432,"ay":1560,"sw":220,"sh":89,"w":126.72,"h":51.26,"ox":242.64,"oy":203.04,"px":305.28,"py":228.96},"glasses_visor":{"idx":101,"unit":"accessories","ja":"シアンARホロバイザー","role":"glasses_visor","ax":2658,"ay":1560,"sw":228,"sh":88,"w":131.33,"h":50.69,"ox":240.48,"oy":201.6,"px":305.28,"py":226.08},"hand_l_palm":{"idx":46,"unit":"left_arm","ja":"左手・手首＆掌","role":"hand_l_palm","ax":2892,"ay":1560,"sw":132,"sh":86,"w":76.03,"h":49.54,"ox":237.6,"oy":483.84,"px":299.52,"py":506.88},"eye_blink_lids":{"idx":68,"unit":"facial_features","ja":"閉瞼（眼鏡除去済）","role":"eye_blink","ax":6,"ay":1771,"sw":219,"sh":84,"w":126.14,"h":48.38,"ox":244.08,"oy":198.72,"px":308.16,"py":224.64},"glasses_frame":{"idx":98,"unit":"accessories","ja":"銀縁アンダーリム眼鏡","role":"glasses_half","ax":231,"ay":1771,"sw":216,"sh":80,"w":124.42,"h":46.08,"ox":241.92,"oy":210.24,"px":306.72,"py":234.72},"hairpin_x":{"idx":93,"unit":"headgear","ja":"銀Xヘアピン","role":"pin_x","ax":453,"ay":1771,"sw":80,"sh":79,"w":46.08,"h":45.5,"ox":344.88,"oy":150.48,"px":367.2,"py":172.8},"cross_pendant":{"idx":15,"unit":"neck_chest","ja":"銀クロスペンダント","role":"acc_cross","ax":539,"ay":1771,"sw":40,"sh":70,"w":23.04,"h":40.32,"ox":304.56,"oy":316.8,"px":316.08,"py":319.68},"arm_l_forearm":{"idx":45,"unit":"left_arm","ja":"左腕・前腕","role":"arm_l_forearm","ax":585,"ay":1771,"sw":201,"sh":70,"w":115.78,"h":40.32,"ox":285.84,"oy":487.44,"px":383.04,"py":506.88},"eye_lid_skin_l":{"idx":65,"unit":"facial_features","ja":"左目・実肌まぶた","role":"eye_lid_l","ax":792,"ay":1771,"sw":96,"sh":70,"w":55.3,"h":40.32,"ox":314.64,"oy":198.72,"px":341.28,"py":217.44},"eye_happy_arc_l":{"idx":70,"unit":"facial_features","ja":"左目・笑顔/ウィンク","role":"eye_happy_l","ax":894,"ay":1771,"sw":96,"sh":70,"w":55.3,"h":40.32,"ox":314.64,"oy":198.72,"px":339.84,"py":219.96},"crescent_pin":{"idx":94,"unit":"headgear","ja":"三日月＆星ヘアピン","role":"pin_crescent","ax":996,"ay":1771,"sw":64,"sh":69,"w":36.86,"h":39.74,"ox":344.88,"oy":149.04,"px":365.76,"py":169.92},"eye_lid_skin_r":{"idx":60,"unit":"facial_features","ja":"右目・実肌まぶた","role":"eye_lid_r","ax":1066,"ay":1771,"sw":91,"sh":68,"w":52.42,"h":39.17,"ox":244.08,"oy":208.08,"px":270.72,"py":226.08},"eye_happy_arc_r":{"idx":69,"unit":"facial_features","ja":"右目・笑顔アーチ","role":"eye_happy_r","ax":1163,"ay":1771,"sw":91,"sh":68,"w":52.42,"h":39.17,"ox":244.08,"oy":208.08,"px":272.88,"py":228.6},"hand_l_idx2":{"idx":48,"unit":"left_arm","ja":"左手・人差指 末節","role":"finger_l","ax":1260,"ay":1771,"sw":50,"sh":66,"w":28.8,"h":38.02,"ox":204.48,"oy":496.08,"px":224.64,"py":503.28},"hand_l_mid2":{"idx":50,"unit":"left_arm","ja":"左手・中指 末節","role":"finger_l","ax":1316,"ay":1771,"sw":31,"sh":66,"w":17.86,"h":38.02,"ox":220.32,"oy":509.04,"px":229.68,"py":517.68},"hand_l_rng2":{"idx":52,"unit":"left_arm","ja":"左手・薬指 末節","role":"finger_l","ax":1353,"ay":1771,"sw":34,"sh":64,"w":19.58,"h":36.86,"ox":227.52,"oy":522.0,"px":238.32,"py":529.92},"hand_l_rng1":{"idx":51,"unit":"left_arm","ja":"左手・薬指 基節","role":"finger_l","ax":1393,"ay":1771,"sw":61,"sh":61,"w":35.14,"h":35.14,"ox":230.4,"oy":503.28,"px":256.32,"py":512.64},"hand_r_mid2":{"idx":34,"unit":"right_arm","ja":"右手・中指 末節","role":"finger_r","ax":1460,"ay":1771,"sw":68,"sh":55,"w":39.17,"h":31.68,"ox":258.48,"oy":342.72,"px":266.4,"py":350.64},"hand_l_pnk1":{"idx":53,"unit":"left_arm","ja":"左手・小指 基節","role":"finger_l","ax":1534,"ay":1771,"sw":56,"sh":55,"w":32.26,"h":31.68,"ox":240.48,"oy":511.2,"px":263.52,"py":519.84},"hand_l_mid1":{"idx":49,"unit":"left_arm","ja":"左手・中指 基節","role":"finger_l","ax":1596,"ay":1771,"sw":68,"sh":54,"w":39.17,"h":31.1,"ox":221.04,"oy":495.36,"px":250.56,"py":504.72},"hand_l_pnk2":{"idx":54,"unit":"left_arm","ja":"左手・小指 末節","role":"finger_l","ax":1670,"ay":1771,"sw":34,"sh":50,"w":19.58,"h":28.8,"ox":236.88,"oy":527.04,"px":248.4,"py":534.96},"obi_cord_bow":{"idx":23,"unit":"obi_waist","ja":"緋帯締め・蝶結","role":"outfit_miko","ax":1710,"ay":1771,"sw":264,"sh":49,"w":152.06,"h":28.22,"ox":222.48,"oy":504.0,"px":299.52,"py":512.64},"face_blush":{"idx":57,"unit":"head_face","ja":"頬紅レイヤー","role":"head_blush","ax":1980,"ay":1771,"sw":206,"sh":49,"w":118.66,"h":28.22,"ox":246.24,"oy":229.68,"px":305.28,"py":243.36},"hand_r_rng2":{"idx":36,"unit":"right_arm","ja":"右手・薬指 末節","role":"finger_r","ax":2192,"ay":1771,"sw":64,"sh":46,"w":36.86,"h":26.5,"ox":254.16,"oy":353.52,"px":262.08,"py":361.44},"hand_l_idx1":{"idx":47,"unit":"left_arm","ja":"左手・人差指 基節","role":"finger_l","ax":2262,"ay":1771,"sw":69,"sh":45,"w":39.74,"h":25.92,"ox":216.72,"oy":486.0,"px":246.24,"py":495.36},"mouth_neutral":{"idx":73,"unit":"facial_features","ja":"口・閉","role":"mouth","ax":2337,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"mouth_open":{"idx":74,"unit":"facial_features","ja":"口・開（発話）","role":"mouth","ax":2414,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"mouth_smile":{"idx":75,"unit":"facial_features","ja":"口・微笑","role":"mouth","ax":2491,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"hand_r_pnk2":{"idx":38,"unit":"right_arm","ja":"右手・小指 末節","role":"finger_r","ax":2568,"ay":1771,"sw":64,"sh":42,"w":36.86,"h":24.19,"ox":244.08,"oy":363.6,"px":252.0,"py":371.52},"eye_r_sclera":{"idx":58,"unit":"facial_features","ja":"右目・白目","role":"eye_r_sclera","ax":2638,"ay":1771,"sw":69,"sh":42,"w":39.74,"h":24.19,"ox":252.72,"oy":216.72,"px":272.88,"py":228.6},"eye_r_iris":{"idx":59,"unit":"facial_features","ja":"右目・蒼氷HUD虹彩","role":"eye_r_iris","ax":2713,"ay":1771,"sw":48,"sh":42,"w":27.65,"h":24.19,"ox":262.8,"oy":216.72,"px":276.12,"py":228.6},"eye_l_sclera":{"idx":63,"unit":"facial_features","ja":"左目・白目","role":"eye_l_sclera","ax":2767,"ay":1771,"sw":75,"sh":42,"w":43.2,"h":24.19,"ox":318.24,"oy":208.08,"px":339.84,"py":219.96},"eye_l_iris":{"idx":64,"unit":"facial_features","ja":"左目・紅玉虹彩","role":"eye_l_iris","ax":2848,"ay":1771,"sw":48,"sh":42,"w":27.65,"h":24.19,"ox":326.16,"oy":207.36,"px":339.48,"py":219.24},"brow_l":{"idx":72,"unit":"facial_features","ja":"左眉（独立可動）","role":"brow_l","ax":2902,"ay":1771,"sw":79,"sh":40,"w":45.5,"h":23.04,"ox":317.52,"oy":181.44,"px":341.28,"py":194.4},"choker_core":{"idx":14,"unit":"neck_chest","ja":"チョーカー蒼核","role":"acc_choker","ax":2987,"ay":1771,"sw":46,"sh":39,"w":26.5,"h":22.46,"ox":303.12,"oy":299.52,"px":316.08,"py":310.32},"hand_r_mid1":{"idx":33,"unit":"right_arm","ja":"右手・中指 基節","role":"finger_r","ax":6,"ay":1861,"sw":76,"sh":38,"w":43.78,"h":21.89,"ox":232.56,"oy":337.68,"px":241.92,"py":346.32},"eye_l_lash_upper":{"idx":66,"unit":"facial_features","ja":"左目・上睫毛","role":"eye_l_lash_u","ax":88,"ay":1861,"sw":85,"sh":38,"w":48.96,"h":21.89,"ox":318.24,"oy":202.32,"px":341.28,"py":211.68},"hand_r_rng1":{"idx":35,"unit":"right_arm","ja":"右手・薬指 基節","role":"finger_r","ax":179,"ay":1861,"sw":74,"sh":36,"w":42.62,"h":20.74,"ox":228.96,"oy":348.48,"px":237.6,"py":357.12},"hand_r_pnk1":{"idx":37,"unit":"right_arm","ja":"右手・小指 基節","role":"finger_r","ax":259,"ay":1861,"sw":69,"sh":34,"w":39.74,"h":19.58,"ox":221.76,"oy":360.0,"px":230.4,"py":368.64},"hand_r_idx1":{"idx":31,"unit":"right_arm","ja":"右手・人差指 基節","role":"finger_r","ax":334,"ay":1861,"sw":71,"sh":32,"w":40.9,"h":18.43,"ox":231.84,"oy":327.6,"px":240.48,"py":336.96},"hand_r_idx2":{"idx":32,"unit":"right_arm","ja":"右手・人差指 末節","role":"finger_r","ax":411,"ay":1861,"sw":72,"sh":32,"w":41.47,"h":18.43,"ox":255.6,"oy":327.6,"px":263.52,"py":335.52},"eye_r_lash_upper":{"idx":61,"unit":"facial_features","ja":"右目・上睫毛","role":"eye_r_lash_u","ax":489,"ay":1861,"sw":78,"sh":30,"w":44.93,"h":17.28,"ox":245.52,"oy":214.56,"px":270.72,"py":220.32},"mouth_happy_open":{"idx":76,"unit":"facial_features","ja":"口・笑顔開","role":"mouth","ax":573,"ay":1861,"sw":39,"sh":24,"w":22.46,"h":13.82,"ox":301.68,"oy":264.24,"px":312.48,"py":269.28},"mouth_surprised":{"idx":80,"unit":"facial_features","ja":"口・驚き丸口","role":"mouth","ax":618,"ay":1861,"sw":20,"sh":21,"w":11.52,"h":12.1,"ox":306.72,"oy":263.52,"px":312.48,"py":269.28},"eye_r_lash_lower":{"idx":62,"unit":"facial_features","ja":"右目・下睫毛","role":"eye_r_lash_l","ax":644,"ay":1861,"sw":60,"sh":19,"w":34.56,"h":10.94,"ox":252.0,"oy":231.12,"px":270.72,"py":236.88},"mouth_pout":{"idx":79,"unit":"facial_features","ja":"口・思案すぼめ","role":"mouth","ax":710,"ay":1861,"sw":22,"sh":18,"w":12.67,"h":10.37,"ox":306.0,"oy":264.96,"px":312.48,"py":269.28},"mouth_frown":{"idx":81,"unit":"facial_features","ja":"口・怒りへの字","role":"mouth","ax":738,"ay":1861,"sw":31,"sh":18,"w":17.86,"h":10.37,"ox":303.84,"oy":264.96,"px":312.48,"py":269.28},"mouth_wavy":{"idx":77,"unit":"facial_features","ja":"口・照れ波口","role":"mouth","ax":775,"ay":1861,"sw":34,"sh":16,"w":19.58,"h":9.22,"ox":303.12,"oy":264.96,"px":312.48,"py":269.28},"brow_r":{"idx":71,"unit":"facial_features","ja":"右眉（独立可動）","role":"brow_r","ax":815,"ay":1861,"sw":62,"sh":15,"w":35.71,"h":8.64,"ox":249.12,"oy":201.6,"px":270.72,"py":204.48},"mouth_flat":{"idx":78,"unit":"facial_features","ja":"口・ジト一文字","role":"mouth","ax":883,"ay":1861,"sw":30,"sh":15,"w":17.28,"h":8.64,"ox":303.84,"oy":266.4,"px":312.48,"py":269.28},"mouth_cat":{"idx":82,"unit":"facial_features","ja":"口・猫口 (:3)","role":"mouth","ax":919,"ay":1861,"sw":36,"sh":15,"w":20.74,"h":8.64,"ox":302.4,"oy":265.68,"px":312.48,"py":269.28},"mouth_sad":{"idx":83,"unit":"facial_features","ja":"口・しょんぼり","role":"mouth","ax":961,"ay":1861,"sw":25,"sh":14,"w":14.4,"h":8.06,"ox":305.28,"oy":265.68,"px":312.48,"py":269.28},"eye_l_lash_lower":{"idx":67,"unit":"facial_features","ja":"左目・下睫毛","role":"eye_l_lash_l","ax":992,"ay":1861,"sw":29,"sh":11,"w":16.7,"h":6.34,"ox":332.64,"oy":223.92,"px":341.28,"py":228.24}}};
 
 function makeSpring(stiffness, damping) {
   return { val: 0, vel: 0, k: stiffness, d: damping };
@@ -2290,17 +2290,17 @@ function stepSpring(sp, target, dt) {
 }
 
 const MIO_EXPR_PRESETS = {
-  neutral:   { label: "待機中", badge: "",       mouth: "mouth_neutral",    openR: 1.00, openL: 1.00, happyR: 0, happyL: 0, lowerLift: 0.0, pupil: 1.00, browR_dy:  0.0, browL_dy:  0.0, browR_deg:  0.0, browL_deg:  0.0, blush: 0.08, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod:  0.0, headTilt:  0.0, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "" },
-  smile:     { label: "微笑",   badge: "ok",     mouth: "mouth_smile",      openR: 0.92, openL: 0.92, happyR: 0, happyL: 0, lowerLift: 1.8, pupil: 1.02, browR_dy: -1.6, browL_dy: -1.7, browR_deg: -3.8, browL_deg:  3.8, blush: 0.62, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.3, ruby: 0.1, earMod: -3.5, headTilt: -1.2, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "" },
-  happy:     { label: "大喜び", badge: "ok",     mouth: "mouth_happy_open", openR: 0.05, openL: 0.05, happyR: 1, happyL: 1, lowerLift: 2.0, pupil: 1.04, browR_dy: -2.8, browL_dy: -2.8, browR_deg: -5.5, browL_deg:  5.5, blush: 0.85, hatch: 0.6, gloom: 0.0, tear: 0.0, sparkle: 1.0, ruby: 0.2, earMod:  5.0, headTilt: -2.6, headDrop:-1.5, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "sparkle" },
-  blush:     { label: "照れ",   badge: "ok",     mouth: "mouth_wavy",       openR: 0.84, openL: 0.84, happyR: 0, happyL: 0, lowerLift: 1.2, pupil: 1.07, browR_dy:  0.8, browL_dy:  0.8, browR_deg: -7.5, browL_deg:  7.5, blush: 1.00, hatch: 1.0, gloom: 0.0, tear: 0.2, sparkle: 0.5, ruby: 0.1, earMod: -7.5, headTilt:  3.5, headDrop: 1.4, eyeOffX:  0.42, eyeOffY:  0.22, emote: "heart" },
-  jitome:    { label: "ジト目", badge: "",       mouth: "mouth_flat",       openR: 0.54, openL: 0.54, happyR: 0, happyL: 0, lowerLift: 0.0, pupil: 0.96, browR_dy:  2.4, browL_dy:  2.4, browR_deg:  1.2, browL_deg: -1.2, blush: 0.04, hatch: 0.0, gloom: 0.45,tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod: -4.5, headTilt:  1.8, headDrop: 0.8, eyeOffX: -0.25, eyeOffY: -0.18, emote: "" },
-  thinking:  { label: "演算中", badge: "accent", mouth: "mouth_pout",       openR: 0.84, openL: 0.88, happyR: 0, happyL: 0, lowerLift: 0.0, pupil: 0.98, browR_dy:  1.2, browL_dy: -1.1, browR_deg:  5.2, browL_deg:  3.0, blush: 0.06, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod:  1.5, headTilt: -2.4, headDrop: 0.0, eyeOffX: -0.52, eyeOffY: -0.36, emote: "question" },
-  surprised: { label: "驚き",   badge: "accent", mouth: "mouth_surprised",  openR: 1.15, openL: 1.15, happyR: 0, happyL: 0, lowerLift: 0.0, pupil: 0.80, browR_dy: -4.2, browL_dy: -4.2, browR_deg: -4.2, browL_deg:  4.2, blush: 0.25, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.3, ruby: 0.2, earMod: 10.0, headTilt:  0.8, headDrop:-2.6, eyeOffX:  0.0,  eyeOffY: -0.08, emote: "exclaim" },
-  angry:     { label: "おこ",   badge: "bad",    mouth: "mouth_frown",      openR: 0.86, openL: 0.86, happyR: 0, happyL: 0, lowerLift: 0.4, pupil: 0.90, browR_dy:  2.2, browL_dy:  2.2, browR_deg: 10.5, browL_deg:-10.5, blush: 0.22, hatch: 0.0, gloom: 0.55,tear: 0.0, sparkle: 0.0, ruby: 0.8, earMod: -6.5, headTilt: -1.5, headDrop: 1.0, eyeOffX:  0.0,  eyeOffY: -0.10, emote: "anger" },
-  sad:       { label: "しょんぼり", badge: "",   mouth: "mouth_sad",        openR: 0.78, openL: 0.78, happyR: 0, happyL: 0, lowerLift: 0.9, pupil: 1.06, browR_dy:  1.4, browL_dy:  1.4, browR_deg:-10.5, browL_deg: 10.5, blush: 0.16, hatch: 0.0, gloom: 0.70,tear: 1.0, sparkle: 0.2, ruby: 0.0, earMod:-14.5, headTilt:  4.0, headDrop: 3.0, eyeOffX:  0.0,  eyeOffY:  0.34, emote: "drop" },
-  wink:      { label: "ｳｨﾝｸ",   badge: "ok",     mouth: "mouth_cat",        openR: 1.04, openL: 0.05, happyR: 0, happyL: 1, lowerLift: 1.2, pupil: 1.03, browR_dy: -2.2, browL_dy:  0.8, browR_deg: -4.5, browL_deg:  2.2, blush: 0.58, hatch: 0.25,gloom: 0.0, tear: 0.0, sparkle: 0.9, ruby: 0.1, earMod:  2.5, headTilt: -5.2, headDrop:-0.6, eyeOffX:  0.08, eyeOffY: -0.04, emote: "sparkle" },
-  alert:     { label: "承認待ち", badge: "bad",  mouth: "mouth_frown",      openR: 1.08, openL: 1.08, happyR: 0, happyL: 0, lowerLift: 0.0, pupil: 0.92, browR_dy:  1.8, browL_dy:  1.8, browR_deg:  8.0, browL_deg: -8.0, blush: 0.06, hatch: 0.0, gloom: 0.25,tear: 0.0, sparkle: 0.0, ruby: 0.6, earMod:  6.0, headTilt:  0.0, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "exclaim" },
+  neutral:   { label: "待機中", badge: "",       mouth: "mouth_neutral",    openR: 1.00, openL: 1.00, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 0.0, pupil: 1.00, browR_dy:  0.0, browL_dy:  0.0, browR_deg:  0.0, browL_deg:  0.0, blush: 0.08, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod:  0.0, headTilt:  0.0, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "" },
+  smile:     { label: "微笑",   badge: "ok",     mouth: "mouth_smile",      openR: 0.94, openL: 0.94, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 1.6, pupil: 1.02, browR_dy: -1.6, browL_dy: -1.7, browR_deg: -3.8, browL_deg:  3.8, blush: 0.62, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.3, ruby: 0.1, earMod: -3.5, headTilt: -1.2, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "" },
+  happy:     { label: "大喜び", badge: "ok",     mouth: "mouth_happy_open", openR: 0.00, openL: 0.00, happyR: 1, happyL: 1, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 2.0, pupil: 1.04, browR_dy: -2.8, browL_dy: -2.8, browR_deg: -5.5, browL_deg:  5.5, blush: 0.85, hatch: 0.6, gloom: 0.0, tear: 0.0, sparkle: 1.0, ruby: 0.2, earMod:  5.0, headTilt: -2.6, headDrop:-1.5, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "sparkle" },
+  blush:     { label: "照れ",   badge: "ok",     mouth: "mouth_wavy",       openR: 0.86, openL: 0.86, happyR: 0, happyL: 0, lidSlant: -1.5, lidFlat: 0.0, lowerLift: 1.1, pupil: 1.06, browR_dy:  0.8, browL_dy:  0.8, browR_deg: -7.5, browL_deg:  7.5, blush: 1.00, hatch: 1.0, gloom: 0.0, tear: 0.18, sparkle: 0.5, ruby: 0.1, earMod: -7.5, headTilt:  3.5, headDrop: 1.4, eyeOffX:  0.42, eyeOffY:  0.22, emote: "heart" },
+  jitome:    { label: "ジト目", badge: "",       mouth: "mouth_flat",       openR: 0.58, openL: 0.58, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 1.0, lowerLift: 0.0, pupil: 0.96, browR_dy:  2.2, browL_dy:  2.2, browR_deg:  1.2, browL_deg: -1.2, blush: 0.04, hatch: 0.0, gloom: 0.38,tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod: -4.5, headTilt:  1.8, headDrop: 0.8, eyeOffX: -0.25, eyeOffY: -0.14, emote: "" },
+  thinking:  { label: "演算中", badge: "accent", mouth: "mouth_pout",       openR: 0.86, openL: 0.90, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.2, lowerLift: 0.0, pupil: 0.98, browR_dy:  1.2, browL_dy: -1.1, browR_deg:  5.2, browL_deg:  3.0, blush: 0.06, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod:  1.5, headTilt: -2.4, headDrop: 0.0, eyeOffX: -0.52, eyeOffY: -0.34, emote: "question" },
+  surprised: { label: "驚き",   badge: "accent", mouth: "mouth_surprised",  openR: 1.03, openL: 1.03, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 0.0, pupil: 0.78, browR_dy: -4.2, browL_dy: -4.2, browR_deg: -4.2, browL_deg:  4.2, blush: 0.25, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.3, ruby: 0.2, earMod: 10.0, headTilt:  0.8, headDrop:-2.4, eyeOffX:  0.0,  eyeOffY: -0.06, emote: "exclaim" },
+  angry:     { label: "おこ",   badge: "bad",    mouth: "mouth_frown",      openR: 0.84, openL: 0.84, happyR: 0, happyL: 0, lidSlant:  6.0, lidFlat: 0.35, lowerLift: 0.4, pupil: 0.90, browR_dy:  2.2, browL_dy:  2.2, browR_deg: 10.5, browL_deg:-10.5, blush: 0.22, hatch: 0.0, gloom: 0.48,tear: 0.0, sparkle: 0.0, ruby: 0.8, earMod: -6.5, headTilt: -1.5, headDrop: 1.0, eyeOffX:  0.0,  eyeOffY: -0.08, emote: "anger" },
+  sad:       { label: "しょんぼり", badge: "",   mouth: "mouth_sad",        openR: 0.80, openL: 0.80, happyR: 0, happyL: 0, lidSlant: -5.2, lidFlat: 0.15, lowerLift: 0.8, pupil: 1.05, browR_dy:  1.4, browL_dy:  1.4, browR_deg:-10.5, browL_deg: 10.5, blush: 0.16, hatch: 0.0, gloom: 0.56,tear: 1.0, sparkle: 0.2, ruby: 0.0, earMod:-14.5, headTilt:  4.0, headDrop: 3.0, eyeOffX:  0.0,  eyeOffY:  0.30, emote: "drop" },
+  wink:      { label: "ｳｨﾝｸ",   badge: "ok",     mouth: "mouth_cat",        openR: 1.02, openL: 0.00, happyR: 0, happyL: 1, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 1.1, pupil: 1.03, browR_dy: -2.2, browL_dy:  0.8, browR_deg: -4.5, browL_deg:  2.2, blush: 0.58, hatch: 0.25,gloom: 0.0, tear: 0.0, sparkle: 0.9, ruby: 0.1, earMod:  2.5, headTilt: -5.2, headDrop:-0.6, eyeOffX:  0.08, eyeOffY: -0.04, emote: "sparkle" },
+  alert:     { label: "承認待ち", badge: "bad",  mouth: "mouth_frown",      openR: 1.02, openL: 1.02, happyR: 0, happyL: 0, lidSlant:  3.5, lidFlat: 0.1, lowerLift: 0.0, pupil: 0.92, browR_dy:  1.8, browL_dy:  1.8, browR_deg:  8.0, browL_deg: -8.0, blush: 0.06, hatch: 0.0, gloom: 0.25,tear: 0.0, sparkle: 0.0, ruby: 0.6, earMod:  6.0, headTilt:  0.0, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "exclaim" },
 };
 
 const MIO_EXPR_SPEECH = {
@@ -2402,13 +2402,21 @@ const mioRig = {
     tasselR: makeSpring(30, 3.2),
     strapL: makeSpring(44, 4.0),
     strapR: makeSpring(44, 4.0),
-    // Full 2-segment hierarchical FK arm joints (critically damped for silky Live2D glide!)
+    // Full 2-segment hierarchical FK arm joints + 16 independent per-finger phalanx joints (MCP & PIP)!
     armRSh: makeSpring(34, 8.2),
     armRElb: makeSpring(42, 8.6),
     armRWri: makeSpring(54, 9.0),
     armLSh: makeSpring(32, 8.0),
     armLElb: makeSpring(40, 8.4),
     armLWri: makeSpring(50, 8.8),
+    fR_idx1: makeSpring(78, 10.5), fR_idx2: makeSpring(86, 11.0),
+    fR_mid1: makeSpring(76, 10.5), fR_mid2: makeSpring(84, 11.0),
+    fR_rng1: makeSpring(74, 10.5), fR_rng2: makeSpring(82, 11.0),
+    fR_pnk1: makeSpring(72, 10.5), fR_pnk2: makeSpring(80, 11.0),
+    fL_idx1: makeSpring(78, 10.5), fL_idx2: makeSpring(86, 11.0),
+    fL_mid1: makeSpring(76, 10.5), fL_mid2: makeSpring(84, 11.0),
+    fL_rng1: makeSpring(74, 10.5), fL_rng2: makeSpring(82, 11.0),
+    fL_pnk1: makeSpring(72, 10.5), fL_pnk2: makeSpring(80, 11.0),
     patY: makeSpring(160, 9.0),
     hlX: makeSpring(190, 9.5),
     hlY: makeSpring(190, 9.5),
@@ -4710,25 +4718,32 @@ function drawBendyPart(ctx, name, baseDeg, bendPx, wavePhase, opts = {}) {
   ctx.restore();
 }
 
-function traceDynamicEyeAperture(ctx, eye, effOpen, lowerLift) {
-  const topY = eye.closedY + (eye.topY - eye.closedY) * effOpen;
-  const botY = Math.max(topY + 0.6, eye.botY - lowerLift);
+function traceDynamicEyeAperture(ctx, eye, effOpen, lowerLift, lidSlant = 0, lidFlat = 0, side = "r") {
+  const openClamped = Math.max(0, Math.min(1.04, effOpen));
+  const topY = eye.closedY + (eye.topY - eye.closedY) * openClamped;
+  const botY = Math.max(topY + 0.8, eye.botY - lowerLift);
   const midY = (topY + botY) * 0.5;
   const lx = eye.leftX;
   const rx = eye.rightX;
   const cx = eye.cx;
+  // Expression eyelid slant: positive = angry inner-dip, negative = sad outer-droop
+  const slantPx = lidSlant * 0.34;
+  const leftTopDip = side === "r" ? -slantPx : slantPx;
+  const rightTopDip = side === "r" ? slantPx : -slantPx;
+  const archLift = openClamped * (2.6 * (1.0 - lidFlat * 0.85));
   ctx.beginPath();
-  ctx.moveTo(lx, midY + 0.5);
-  ctx.quadraticCurveTo(cx, topY - (effOpen * 2.2), rx, midY - 0.5);
-  ctx.quadraticCurveTo(cx, botY + 2.2 - lowerLift * 0.5, lx, midY + 0.5);
+  ctx.moveTo(lx, Math.min(botY - 0.5, midY + 0.5 + leftTopDip));
+  ctx.quadraticCurveTo(cx, topY - archLift + (leftTopDip + rightTopDip) * 0.15, rx, Math.min(botY - 0.5, midY - 0.5 + rightTopDip));
+  ctx.quadraticCurveTo(cx, botY + 2.2 - lowerLift * 0.55, lx, Math.min(botY - 0.5, midY + 0.5 + leftTopDip));
   ctx.closePath();
-  return { topY, botY, midY };
+  return { topY, botY, midY, archLift };
 }
 
-/** High-craft Live2D ocular renderer for one eye (sclera, dynamic physical eyelid,
- *  full circular odd-eye iris, rotating cyan HUD reticle / ruby luminescence,
- *  spring-jiggle catchlights, cast shadow, and separated upper & lower eyelashes). */
-function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale, t) {
+/** High-craft Live2D ocular renderer (inspired by langcore-live2d-studio Stencil eye masking):
+ *  face_skin has ZERO baked white sclera behind the eyes, so clipping sclera + iris + HUD/ruby +
+ *  jelly catchlights + tears STRICTLY inside traceDynamicEyeAperture guarantees 0.0px sclera leak
+ *  above upper lashes across ALL expressions (jitome, sad, angry, surprised, wink, blink)! */
+function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale, t, lidSlant = 0, lidFlat = 0) {
   if (!isMioUnitVisible("facial_features")) return;
   const eye = MIO_ATLAS_META.eyes[side];
   const irisName = side === "r" ? "eye_r_iris" : "eye_l_iris";
@@ -4739,40 +4754,20 @@ function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale,
   if (!eye || !irisPart) return;
 
   const ex = mioExplodeOffset("facial_features", 0);
-  const topY = eye.closedY + (eye.topY - eye.closedY) * effOpen;
-  const botY = Math.max(topY + 0.5, eye.botY - lowerLift);
+  const openClamped = Math.max(0, Math.min(1.04, effOpen));
+  const topY = eye.closedY + (eye.topY - eye.closedY) * openClamped;
+  const botY = Math.max(topY + 0.8, eye.botY - lowerLift);
 
-  // 0. Independent sclera layer
-  drawAtlasPart(ctx, scleraName);
-
-  // 1. Dynamic upper-eyelid skin shutter (feathered top edge so zero ghost crease remains!)
-  if (effOpen < 0.99) {
+  // 1. Stencil-equivalent strict aperture clip: sclera + iris + HUD/ruby + jelly highlights + tears!
+  if (openClamped > 0.04) {
     ctx.save();
     ctx.translate(ex.x, ex.y);
-    const shTop = eye.topY - 9;
-    ctx.beginPath();
-    ctx.moveTo(eye.leftX - 5, shTop);
-    ctx.lineTo(eye.rightX + 5, shTop);
-    ctx.lineTo(eye.rightX + 5, topY + 2.6);
-    ctx.quadraticCurveTo(eye.cx, topY - (effOpen * 1.4) + 1.5, eye.leftX - 5, topY + 2.6);
-    ctx.closePath();
-    const lidGrad = ctx.createLinearGradient(0, shTop, 0, topY + 3);
-    lidGrad.addColorStop(0, "rgba(250, 234, 228, 0)");
-    lidGrad.addColorStop(0.28, "rgba(250, 234, 228, 0.96)");
-    lidGrad.addColorStop(0.78, "rgba(244, 214, 210, 0.98)");
-    lidGrad.addColorStop(1, "rgba(214, 168, 174, 0.96)");
-    ctx.fillStyle = lidGrad;
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 2. Clipped eyeball interior (iris + cyan HUD / ruby glow + jiggling catchlights + cast shadow)
-  if (effOpen > 0.04) {
-    ctx.save();
-    ctx.translate(ex.x, ex.y);
-    traceDynamicEyeAperture(ctx, eye, effOpen, lowerLift);
+    traceDynamicEyeAperture(ctx, eye, openClamped, lowerLift, lidSlant, lidFlat, side);
     ctx.clip();
     ctx.translate(-ex.x, -ex.y);
+
+    // Sclera drawn INSIDE aperture clip -> ZERO white sclera can EVER poke above upper lashes!
+    drawAtlasPart(ctx, scleraName);
 
     const ix = irisPart.px + irisDx + ex.x;
     const iy = irisPart.py + irisDy + ex.y;
@@ -4833,12 +4828,10 @@ function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale,
     ctx.beginPath();
     ctx.ellipse(ix - 4.2 + jx, iy - 3.6 + jy, 2.3, 1.8, -0.35, 0, Math.PI * 2);
     ctx.fill();
-    // Tiny secondary lower-right sparkle dot
     ctx.fillStyle = side === "r" ? "rgba(220, 255, 255, 0.78)" : "rgba(255, 232, 240, 0.78)";
     ctx.beginPath();
     ctx.arc(ix + 4.6 - jx * 0.5, iy + 3.2 - jy * 0.5, 1.05, 0, Math.PI * 2);
     ctx.fill();
-    // 4-point anime star sparkle when happy / wink / blush!
     if ((mioRig.ep.sparkle || 0) > 0.15) {
       const spA = Math.min(1, mioRig.ep.sparkle) * (0.72 + 0.28 * Math.sin(t * 7.5 + (side === "r" ? 0 : 1.4)));
       const sx = ix + 3.2 - jx * 0.4, sy = iy - 3.0 + jy * 0.4, sr = 2.6;
@@ -4852,24 +4845,28 @@ function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale,
     }
     ctx.restore();
 
-    // Shimmering anime teardrops pooling along the lower eye rim when sad / tearing up!
+    // Subtle translucent anime teardrops strictly along lower rim inside clipped eye aperture
     if ((mioRig.ep.tear || 0) > 0.08) {
       const ta = Math.min(1, mioRig.ep.tear);
-      const wobble = Math.sin(t * 5.2 + (side === "r" ? 0 : 1.1)) * 0.7;
+      const wobble = Math.sin(t * 5.2 + (side === "r" ? 0 : 1.1)) * 0.45;
       ctx.save();
-      ctx.fillStyle = `rgba(226, 246, 255, ${(0.82 * ta).toFixed(2)})`;
+      const tearG = ctx.createLinearGradient(0, botY + ex.y - 3.5, 0, botY + ex.y + 1.0);
+      tearG.addColorStop(0, `rgba(210, 244, 255, ${(0.12 * ta).toFixed(2)})`);
+      tearG.addColorStop(1, `rgba(232, 250, 255, ${(0.76 * ta).toFixed(2)})`);
+      ctx.fillStyle = tearG;
       ctx.beginPath();
-      ctx.ellipse(eye.cx + ex.x + (side === "r" ? -4 : 4), botY + ex.y - 1.8 + wobble * 0.3, 6.2, 2.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(eye.cx + ex.x, botY + ex.y - 1.2 + wobble * 0.25, 11.0, 2.0, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = `rgba(255, 255, 255, ${(0.92 * ta).toFixed(2)})`;
+      ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * ta).toFixed(2)})`;
       ctx.beginPath();
-      ctx.arc(eye.cx + ex.x + (side === "r" ? -7.5 : 7.5), botY + ex.y - 1.4 + wobble * 0.4, 2.1, 0, Math.PI * 2);
+      ctx.arc(eye.cx + ex.x + (side === "r" ? -6.5 : 6.5), botY + ex.y - 1.5 + wobble * 0.3, 1.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
+    // Soft upper eyelid cast shadow across top of eyeball
     const shGrad = ctx.createLinearGradient(0, topY + ex.y - 1, 0, topY + ex.y + 6.5);
-    shGrad.addColorStop(0, "rgba(44, 34, 62, 0.42)");
+    shGrad.addColorStop(0, "rgba(44, 34, 62, 0.44)");
     shGrad.addColorStop(1, "rgba(44, 34, 62, 0)");
     ctx.fillStyle = shGrad;
     ctx.fillRect(eye.leftX + ex.x - 4, topY + ex.y - 2, (eye.rightX - eye.leftX) + 8, 9);
@@ -4877,39 +4874,19 @@ function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale,
     ctx.restore();
   }
 
-  // 3. Soft smile lower-eyelid lift + separated lower eyelash riding subtly upward
-  if (lowerLift > 0.2) {
-    ctx.save();
-    ctx.translate(ex.x, ex.y);
-    ctx.beginPath();
-    ctx.moveTo(eye.leftX - 2, eye.botY + 5);
-    ctx.lineTo(eye.rightX + 2, eye.botY + 5);
-    ctx.lineTo(eye.rightX + 2, eye.botY - lowerLift * 0.25);
-    ctx.quadraticCurveTo(eye.cx, botY - lowerLift * 0.85, eye.leftX - 2, eye.botY - lowerLift * 0.25);
-    ctx.closePath();
-    const lowGrad = ctx.createLinearGradient(0, botY - 1, 0, eye.botY + 5);
-    lowGrad.addColorStop(0, "rgba(252, 232, 230, 0.92)");
-    lowGrad.addColorStop(1, "rgba(252, 232, 230, 0)");
-    ctx.fillStyle = lowGrad;
-    ctx.fill();
-    ctx.strokeStyle = `rgba(182, 130, 134, ${(Math.min(1, lowerLift / 2.4) * 0.48).toFixed(2)})`;
-    ctx.lineWidth = 0.85;
-    ctx.beginPath();
-    ctx.moveTo(eye.leftX + 3, eye.botY - lowerLift * 0.15);
-    ctx.quadraticCurveTo(eye.cx, botY - lowerLift * 0.8, eye.rightX - 3, eye.botY - lowerLift * 0.15);
-    ctx.stroke();
-    ctx.restore();
-  }
-  drawAtlasPart(ctx, lashLoName, { dy: -lowerLift * 0.45, alpha: Math.min(1, effOpen + 0.35) });
+  // 2. Subtle lower eyelash riding smoothly upward with smile lowerLift
+  drawAtlasPart(ctx, lashLoName, { dy: -lowerLift * 0.55, alpha: Math.min(1, openClamped + 0.35) });
 
-  // 4. Real-artwork upper eyelash riding physically down with the eyelid!
-  if (effOpen > 0.14) {
-    const lashAlpha = Math.min(1, (effOpen - 0.14) / 0.24);
-    const lashDy = (topY - eye.topY) * 0.92;
-    const lashSy = 1.0 - (1.0 - Math.min(1, effOpen)) * 0.42;
+  // 3. Real-artwork upper eyelash hugging topY tightly with expression slant & flat-lid flattening!
+  if (openClamped > 0.14) {
+    const lashAlpha = Math.min(1, (openClamped - 0.14) / 0.22);
+    const lashDy = (topY - eye.topY) * 0.94 + lidFlat * 1.4;
+    const lashSy = Math.max(0.54, 1.0 - (1.0 - Math.min(1, openClamped)) * 0.38 - lidFlat * 0.22);
+    const lashDeg = side === "r" ? lidSlant : -lidSlant;
     drawAtlasPart(ctx, lashUpName, {
       dy: lashDy,
       sy: lashSy,
+      deg: lashDeg,
       alpha: lashAlpha,
     });
   }
@@ -5112,9 +5089,14 @@ function renderMioBonesOverlay(ctx, headTransform, armPoints) {
   const headTip = mapHead(S.head[0], S.head[1]);
   drawChain([S.root, S.pelvis, S.waist, S.chest, [hx, hy], headTip], "rgba(255,255,255,0.92)", 2.6);
 
-  // 2. Amber Live Hierarchical 2-Segment Arm FK Chains (shoulder -> elbow -> wrist -> hand tip!)
-  if (armPoints && armPoints.r) drawChain(armPoints.r, "#fbbf24", 2.4);
-  if (armPoints && armPoints.l) drawChain(armPoints.l, "#fbbf24", 2.4);
+  // 2. Amber Live Hierarchical Arm + Per-Finger-Joint FK Chains (Shoulder -> Elbow -> Wrist -> MCP -> PIP -> Tip!)
+  if (armPoints && armPoints.r) drawChain(armPoints.r, "#fbbf24", 2.3);
+  if (armPoints && armPoints.l) drawChain(armPoints.l, "#fbbf24", 2.3);
+  if (armPoints && armPoints.fingers) {
+    for (const fChain of armPoints.fingers) {
+      drawChain(fChain, "#fde047", 1.25);
+    }
+  }
 
   // 3. Cyan/Emerald Hair Bone Chains
   const drawPendulum = (px, py, len, deg, color) => {
@@ -5241,7 +5223,58 @@ function computeMioArmTargets(t, now) {
     lWri = Math.cos(t * 1.2) * 2.8 + cx * 1.5;
   }
 
-  // Strict anatomical joint limits so elbows & wrists NEVER separate or clip!
+  // Per-finger-joint (MCP & PIP) choreography for BOTH hands!
+  // Positive degrees curl fingertips gently inward/downward on right hand, negative curls inward on left hand.
+  const fT = {};
+  const fKeys = ["idx", "mid", "rng", "pnk"];
+  for (let i = 0; i < 4; i++) {
+    const fk = fKeys[i];
+    const ph = i * 0.48;
+    let r1 = 0, r2 = 0, l1 = 0, l2 = 0;
+    if (g === "wave") {
+      // Graceful cascading fingertip wave ripple!
+      r1 = -4.5 + Math.sin(t * 4.4 - ph) * 6.5;
+      r2 = -5.5 + Math.sin(t * 4.4 - ph - 0.45) * 9.5;
+      l1 = -Math.sin(t * 1.9 - ph) * 3.5;
+      l2 = -Math.sin(t * 1.9 - ph - 0.4) * 5.0;
+    } else if (g === "glasses") {
+      // Analytical poise: right index finger extends straight & crisp, middle/ring/pinky curl gently!
+      r1 = i === 0 ? -7.5 + Math.sin(t * 2.0) * 1.5 : (7.5 + i * 2.4) + Math.sin(t * 1.7 - ph) * 2.0;
+      r2 = i === 0 ? -5.5 + Math.sin(t * 2.0) * 1.2 : (10.0 + i * 2.8) + Math.sin(t * 1.7 - ph - 0.3) * 2.5;
+      l1 = -2.5 - i * 1.4 + Math.cos(t * 1.5 - ph) * 2.0;
+      l2 = -3.5 - i * 1.8 + Math.cos(t * 1.5 - ph - 0.3) * 2.5;
+    } else if (g === "welcome") {
+      // Blooming fan spread across all 4 fingers on both hands!
+      r1 = (-6.0 + i * 1.8) + Math.sin(t * 2.4 - ph) * 4.2;
+      r2 = (-7.5 + i * 2.0) + Math.sin(t * 2.4 - ph - 0.4) * 6.0;
+      l1 = (5.5 - i * 1.6) - Math.sin(t * 2.3 - ph) * 4.0;
+      l2 = (7.0 - i * 1.8) - Math.sin(t * 2.3 - ph - 0.4) * 5.8;
+    } else if (g === "cast") {
+      // Cyber-miko kuji / ofuda two-finger hand sign: index & middle sharply extended, ring & pinky curled!
+      r1 = i < 2 ? (-7.5 - i * 1.0) + Math.sin(t * 5.2 - ph) * 1.8 : (12.5 + i * 2.0);
+      r2 = i < 2 ? (-6.0 - i * 0.8) + Math.sin(t * 5.2 - ph) * 1.5 : (16.0 + i * 2.4);
+      l1 = i < 2 ? (6.5 + i * 1.0) - Math.cos(t * 4.8 - ph) * 1.8 : (-11.0 - i * 1.8);
+      l2 = i < 2 ? (5.5 + i * 0.8) - Math.cos(t * 4.8 - ph) * 1.5 : (-14.5 - i * 2.2);
+    } else if (g === "happy") {
+      // Playful finger flutter on head-pat / blush!
+      r1 = 3.5 + Math.sin(t * 5.6 - ph) * 5.8;
+      r2 = 5.0 + Math.sin(t * 5.6 - ph - 0.45) * 8.2;
+      l1 = -3.0 - Math.sin(t * 5.4 - ph) * 5.0;
+      l2 = -4.5 - Math.sin(t * 5.4 - ph - 0.45) * 7.2;
+    } else {
+      // Organic breathing sequential finger ripple (idx -> mid -> rng -> pnk)!
+      r1 = Math.sin(t * 1.65 - ph) * 4.2 + cx * 1.4;
+      r2 = Math.sin(t * 1.65 - ph - 0.45) * 6.5 + cy * 1.6;
+      l1 = -Math.sin(t * 1.55 - ph + 0.5) * 3.8 - cx * 1.2;
+      l2 = -Math.sin(t * 1.55 - ph + 0.05) * 5.8 - cy * 1.4;
+    }
+    fT[`fR_${fk}1`] = clamp(r1, -11, 18);
+    fT[`fR_${fk}2`] = clamp(r2, -13, 22);
+    fT[`fL_${fk}1`] = clamp(l1, -17, 11);
+    fT[`fL_${fk}2`] = clamp(l2, -21, 13);
+  }
+
+  // Strict anatomical joint limits so elbows, wrists & finger knuckles NEVER separate or clip!
   return {
     rSh: clamp(rSh, -5.0, 8.0),
     rElb: clamp(rElb, -12.5, 5.5),
@@ -5249,6 +5282,7 @@ function computeMioArmTargets(t, now) {
     lSh: clamp(lSh, -7.0, 4.0),
     lElb: clamp(lElb, -5.5, 11.0),
     lWri: clamp(lWri, -8.0, 9.5),
+    fT,
   };
 }
 
@@ -5305,7 +5339,7 @@ function stepMioSimulation(now, dt) {
   mioRig.alertBlend += (((expr === "alert" || expr === "angry") ? 1 : 0) - mioRig.alertBlend) * lerpRate;
   mioRig.thinkBlend += ((expr === "thinking" ? 1 : 0) - mioRig.thinkBlend) * lerpRate;
   for (const k of [
-    "openR", "openL", "happyR", "happyL", "lowerLift", "pupil",
+    "openR", "openL", "happyR", "happyL", "lidSlant", "lidFlat", "lowerLift", "pupil",
     "browR_dy", "browL_dy", "browR_deg", "browL_deg",
     "blush", "hatch", "gloom", "tear", "sparkle", "ruby",
     "earMod", "headTilt", "headDrop", "eyeOffX", "eyeOffY",
@@ -5378,7 +5412,7 @@ function stepMioSimulation(now, dt) {
   stepSpring(sp.chestHairL, -bodySway * 0.7 - headVel * 0.1 + breath * 1.0, dt);
   stepSpring(sp.chestHairR, -bodySway * 0.7 - headVel * 0.1 - breath * 1.0, dt);
 
-  // Expressive 6-joint hierarchical arm animation!
+  // Expressive 6-joint arm FK + 16-joint per-finger phalanx FK animation!
   const armT = computeMioArmTargets(t, now);
   stepSpring(sp.armRSh, armT.rSh, dt);
   stepSpring(sp.armRElb, armT.rElb, dt);
@@ -5386,6 +5420,9 @@ function stepMioSimulation(now, dt) {
   stepSpring(sp.armLSh, armT.lSh, dt);
   stepSpring(sp.armLElb, armT.lElb, dt);
   stepSpring(sp.armLWri, armT.lWri, dt);
+  for (const [fk, fTarget] of Object.entries(armT.fT)) {
+    if (sp[fk]) stepSpring(sp[fk], fTarget, dt);
+  }
 
   stepSpring(sp.sleeveL, -bodySway * 0.78 + breath * 1.5 + sp.armLSh.val * 0.35, dt);
   stepSpring(sp.sleeveR, -bodySway * 0.78 - breath * 1.5 + sp.armRSh.val * 0.35, dt);
@@ -5502,7 +5539,37 @@ function renderMioPuppetCanvas() {
     }
   }
 
-  // UNIT 04 & 05: BODICE & WAIST (3 Outfits!)
+  // Helper to compute exact FK joint world coordinates for Bone Visualizer!
+  const rotPt = (px, py, ox, oy, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const dx = px - ox, dy = py - oy;
+    return [ox + dx * Math.cos(rad) - dy * Math.sin(rad), oy + dx * Math.sin(rad) + dy * Math.cos(rad)];
+  };
+
+  // =========================================================================
+  // UPPER ARMS (DRAWN BEHIND ALL OUTFIT BODICES so fleshy shoulders emerge
+  // organically FROM INSIDE Gothic lace frills, Streetwear vest & Miko kimono!)
+  // =========================================================================
+  const rSh = P.arm_r_upper, rElb = P.arm_r_forearm, rWri = P.hand_r_palm;
+  const rShY = rSh.py + chestLift * 0.85;
+  const lSh = P.arm_l_upper, lElb = P.arm_l_forearm, lWri = P.hand_l_palm;
+  const lShY = lSh.py + chestLift * 0.85;
+
+  ctx.save();
+  ctx.translate(rSh.px, rShY);
+  ctx.rotate((sp.armRSh.val * Math.PI) / 180);
+  ctx.translate(-rSh.px, -rSh.py);
+  drawAtlasPart(ctx, "arm_r_upper");
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(lSh.px, lShY);
+  ctx.rotate((sp.armLSh.val * Math.PI) / 180);
+  ctx.translate(-lSh.px, -lSh.py);
+  drawAtlasPart(ctx, "arm_l_upper");
+  ctx.restore();
+
+  // UNIT 04 & 05: BODICE & WAIST (3 Outfits — cleanly overlaps upper-arm shoulder sockets!)
   if (wb.outfit === "miko") {
     drawAtlasPart(ctx, "kimono_lace_l", { dy: chestLift });
     drawAtlasPart(ctx, "kimono_lace_r", { dy: chestLift });
@@ -5526,35 +5593,11 @@ function renderMioPuppetCanvas() {
   drawBendyPart(ctx, "chest_hair_l", sp.chestHairL.val * 0.7, sp.chestHairL.val * 1.4, t * 1.5, { strips: 5, waveAmp: 1.8 });
   drawBendyPart(ctx, "chest_hair_r", sp.chestHairR.val * 0.7, sp.chestHairR.val * 1.4, t * 1.55 + 0.8, { strips: 5, waveAmp: 1.8 });
 
-  // Helper to compute exact FK joint world coordinates for Bone Visualizer!
-  const rotPt = (px, py, ox, oy, deg) => {
-    const rad = (deg * Math.PI) / 180;
-    const dx = px - ox, dy = py - oy;
-    return [ox + dx * Math.cos(rad) - dy * Math.sin(rad), oy + dx * Math.sin(rad) + dy * Math.cos(rad)];
-  };
-
-  // =========================================================================
-  // UPPER ARMS & LEFT FOREARM (behind Miko sleeves when sleeves ON so elbow tucks INSIDE sleeve!)
-  // =========================================================================
-  const rSh = P.arm_r_upper, rElb = P.arm_r_forearm, rWri = P.arm_r_hand;
-  const rShY = rSh.py + chestLift * 0.85;
-  const lSh = P.arm_l_upper, lElb = P.arm_l_forearm, lWri = P.arm_l_hand;
-  const lShY = lSh.py + chestLift * 0.85;
-
-  // Draw right upper arm (visible cleanly on sleeveless outfits; tucked inside Miko sleeve!)
-  ctx.save();
-  ctx.translate(rSh.px, rShY);
-  ctx.rotate((sp.armRSh.val * Math.PI) / 180);
-  ctx.translate(-rSh.px, -rSh.py);
-  drawAtlasPart(ctx, "arm_r_upper");
-  ctx.restore();
-
-  // Draw left upper arm + left forearm inside hierarchical shoulder -> elbow transform
+  // LEFT FOREARM (sits behind Miko left sleeve when sleeves ON, cleanly connected to elbow!)
   ctx.save();
   ctx.translate(lSh.px, lShY);
   ctx.rotate((sp.armLSh.val * Math.PI) / 180);
   ctx.translate(-lSh.px, -lSh.py);
-  drawAtlasPart(ctx, "arm_l_upper");
   ctx.save();
   ctx.translate(lElb.px, lElb.py);
   ctx.rotate((sp.armLElb.val * Math.PI) / 180);
@@ -5572,56 +5615,90 @@ function renderMioPuppetCanvas() {
     drawAtlasPart(ctx, "sleeve_l_tassel", { deg: sp.tasselL.val * 1.0, dx: sp.sleeveL.val * 0.9, dy: chestLift * 0.6 });
   }
 
-  // UNIT 06 (Foreground): HIERARCHICAL RIGHT FOREARM & HAND (emerges cleanly out of sleeve / elbow!)
-  ctx.save();
-  ctx.translate(rSh.px, rShY);
-  ctx.rotate((sp.armRSh.val * Math.PI) / 180);
-  ctx.translate(-rSh.px, -rSh.py);
-  ctx.save();
-  ctx.translate(rElb.px, rElb.py);
-  ctx.rotate((sp.armRElb.val * Math.PI) / 180);
-  ctx.translate(-rElb.px, -rElb.py);
-  drawAtlasPart(ctx, "arm_r_forearm");
-  ctx.save();
-  ctx.translate(rWri.px, rWri.py);
-  ctx.rotate((sp.armRWri.val * Math.PI) / 180);
-  ctx.translate(-rWri.px, -rWri.py);
-  drawAtlasPart(ctx, "arm_r_hand");
-  ctx.restore();
-  ctx.restore();
-  ctx.restore();
+  // Hierarchical per-finger-joint renderer (Palm -> 4 Fingers x Proximal MCP -> Distal PIP!)
+  const FINGER_DRAW_ORDER = ["pnk", "rng", "mid", "idx"];
+  const drawArticulatedHand = (sideKey, shPart, shY, elbPart, wriPart, shDeg, elbDeg, wriDeg, drawForearm) => {
+    const spPrefix = sideKey === "r" ? "fR_" : "fL_";
+    const partPrefix = sideKey === "r" ? "hand_r_" : "hand_l_";
+    ctx.save();
+    ctx.translate(shPart.px, shY);
+    ctx.rotate((shDeg * Math.PI) / 180);
+    ctx.translate(-shPart.px, -shPart.py);
+    ctx.save();
+    ctx.translate(elbPart.px, elbPart.py);
+    ctx.rotate((elbDeg * Math.PI) / 180);
+    ctx.translate(-elbPart.px, -elbPart.py);
+    if (drawForearm) drawAtlasPart(ctx, sideKey === "r" ? "arm_r_forearm" : "arm_l_forearm");
+    ctx.save();
+    ctx.translate(wriPart.px, wriPart.py);
+    ctx.rotate((wriDeg * Math.PI) / 180);
+    ctx.translate(-wriPart.px, -wriPart.py);
+    drawAtlasPart(ctx, partPrefix + "palm");
+    for (const fk of FINGER_DRAW_ORDER) {
+      const p1 = P[partPrefix + fk + "1"];
+      const p2 = P[partPrefix + fk + "2"];
+      if (!p1 || !p2) continue;
+      const d1 = sp[spPrefix + fk + "1"] ? sp[spPrefix + fk + "1"].val : 0;
+      const d2 = sp[spPrefix + fk + "2"] ? sp[spPrefix + fk + "2"].val : 0;
+      ctx.save();
+      ctx.translate(p1.px, p1.py);
+      ctx.rotate((d1 * Math.PI) / 180);
+      ctx.translate(-p1.px, -p1.py);
+      drawAtlasPart(ctx, partPrefix + fk + "1");
+      ctx.save();
+      ctx.translate(p2.px, p2.py);
+      ctx.rotate((d2 * Math.PI) / 180);
+      ctx.translate(-p2.px, -p2.py);
+      drawAtlasPart(ctx, partPrefix + fk + "2");
+      ctx.restore();
+      ctx.restore();
+    }
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+  };
 
-  const rElbPos = rotPt(rElb.px, rElb.py + chestLift * 0.85, rSh.px, rShY, sp.armRSh.val);
-  const rWriRaw = rotPt(rWri.px, rWri.py + chestLift * 0.85, rSh.px, rShY, sp.armRSh.val);
-  const rWriPos = rotPt(rWriRaw[0], rWriRaw[1], rElbPos[0], rElbPos[1], sp.armRElb.val);
-  const rTipRaw = rotPt(rWri.px + 68, rWri.py - 14 + chestLift * 0.85, rSh.px, rShY, sp.armRSh.val);
-  const rTipMid = rotPt(rTipRaw[0], rTipRaw[1], rElbPos[0], rElbPos[1], sp.armRElb.val);
-  const rTipPos = rotPt(rTipMid[0], rTipMid[1], rWriPos[0], rWriPos[1], sp.armRWri.val);
+  // UNIT 06 & 08 (Foreground): ARTICULATED RIGHT & LEFT HANDS WITH 16 PER-FINGER PHALANX JOINTS!
+  drawArticulatedHand("r", rSh, rShY, rElb, rWri, sp.armRSh.val, sp.armRElb.val, sp.armRWri.val, true);
+  drawArticulatedHand("l", lSh, lShY, lElb, lWri, sp.armLSh.val, sp.armLElb.val, sp.armLWri.val, false);
 
-  // UNIT 08 (Foreground): HIERARCHICAL LEFT HAND (emerges cleanly out of left wrist / Miko cuff!)
-  ctx.save();
-  ctx.translate(lSh.px, lShY);
-  ctx.rotate((sp.armLSh.val * Math.PI) / 180);
-  ctx.translate(-lSh.px, -lSh.py);
-  ctx.save();
-  ctx.translate(lElb.px, lElb.py);
-  ctx.rotate((sp.armLElb.val * Math.PI) / 180);
-  ctx.translate(-lElb.px, -lElb.py);
-  ctx.save();
-  ctx.translate(lWri.px, lWri.py);
-  ctx.rotate((sp.armLWri.val * Math.PI) / 180);
-  ctx.translate(-lWri.px, -lWri.py);
-  drawAtlasPart(ctx, "arm_l_hand");
-  ctx.restore();
-  ctx.restore();
-  ctx.restore();
-
-  const lElbPos = rotPt(lElb.px, lElb.py + chestLift * 0.85, lSh.px, lShY, sp.armLSh.val);
-  const lWriRaw = rotPt(lWri.px, lWri.py + chestLift * 0.85, lSh.px, lShY, sp.armLSh.val);
-  const lWriPos = rotPt(lWriRaw[0], lWriRaw[1], lElbPos[0], lElbPos[1], sp.armLElb.val);
-  const lTipRaw = rotPt(lWri.px - 52, lWri.py + 8 + chestLift * 0.85, lSh.px, lShY, sp.armLSh.val);
-  const lTipMid = rotPt(lTipRaw[0], lTipRaw[1], lElbPos[0], lElbPos[1], sp.armLElb.val);
-  const lTipPos = rotPt(lTipMid[0], lTipMid[1], lWriPos[0], lWriPos[1], sp.armLWri.val);
+  // Compute exact live world coordinates for Shoulder -> Elbow -> Wrist + ALL 8 Finger Joint Chains!
+  const computeHandBones = (sideKey, shPart, shY, elbPart, wriPart, shDeg, elbDeg, wriDeg) => {
+    const spPrefix = sideKey === "r" ? "fR_" : "fL_";
+    const partPrefix = sideKey === "r" ? "hand_r_" : "hand_l_";
+    const dyOff = shY - shPart.py;
+    const elbPos = rotPt(elbPart.px, elbPart.py + dyOff, shPart.px, shY, shDeg);
+    const mapWristSpace = (x, y) => {
+      const pA = rotPt(x, y + dyOff, shPart.px, shY, shDeg);
+      const pB = rotPt(pA[0], pA[1], elbPos[0], elbPos[1], elbDeg);
+      return pB;
+    };
+    const wriPos = mapWristSpace(wriPart.px, wriPart.py);
+    const mapPalmSpace = (x, y) => {
+      const pB = mapWristSpace(x, y);
+      return rotPt(pB[0], pB[1], wriPos[0], wriPos[1], wriDeg);
+    };
+    const fingerChains = [];
+    const tipsMap = (MIO_ATLAS_META.fingerTips && MIO_ATLAS_META.fingerTips[sideKey]) || {};
+    for (const fk of FINGER_DRAW_ORDER) {
+      const p1 = P[partPrefix + fk + "1"];
+      const p2 = P[partPrefix + fk + "2"];
+      const tipRaw = tipsMap[fk];
+      if (!p1 || !p2 || !tipRaw) continue;
+      const d1 = sp[spPrefix + fk + "1"] ? sp[spPrefix + fk + "1"].val : 0;
+      const d2 = sp[spPrefix + fk + "2"] ? sp[spPrefix + fk + "2"].val : 0;
+      const mcpPos = mapPalmSpace(p1.px, p1.py);
+      const pipPre = mapPalmSpace(p2.px, p2.py);
+      const pipPos = rotPt(pipPre[0], pipPre[1], mcpPos[0], mcpPos[1], d1);
+      const tipPre = mapPalmSpace(tipRaw[0], tipRaw[1]);
+      const tipMid = rotPt(tipPre[0], tipPre[1], mcpPos[0], mcpPos[1], d1);
+      const tipPos = rotPt(tipMid[0], tipMid[1], pipPos[0], pipPos[1], d2);
+      fingerChains.push([wriPos, mcpPos, pipPos, tipPos]);
+    }
+    return { armChain: [[shPart.px, shY], elbPos, wriPos], fingerChains };
+  };
+  const rBones = computeHandBones("r", rSh, rShY, rElb, rWri, sp.armRSh.val, sp.armRElb.val, sp.armRWri.val);
+  const lBones = computeHandBones("l", lSh, lShY, lElb, lWri, sp.armLSh.val, sp.armLElb.val, sp.armLWri.val);
 
   // =========================================================================
   // HIERARCHICAL HEAD BONE (pivots cleanly at choker/neck — 100% HORNLESS!)
@@ -5664,18 +5741,20 @@ function renderMioPuppetCanvas() {
   const blushAlpha = Math.min(1.0, ep.blush + Math.min(0.35, Math.abs(sp.patY.val) * 0.04));
   if (blushAlpha > 0.03) drawAtlasPart(ctx, "face_blush", { alpha: blushAlpha });
 
-  // UNIT 10: INDEPENDENT DUAL-EYELID EYES, BROWS & 11-SHAPE MOUTH RIG
+  // UNIT 10: INDEPENDENT DUAL-EYELID EYES (ZERO SCLERA LEAK), BROWS & 11-SHAPE MOUTH RIG
   const irisDx = Math.max(-5.8, Math.min(5.8, mioRig.eyeX * 5.2));
   const irisDy = Math.max(-3.0, Math.min(3.2, mioRig.eyeY * 2.7));
-  const gazeLidMod = -Math.max(0, mioRig.eyeY) * 0.16 + Math.max(0, -mioRig.eyeY) * 0.05;
-  const effOpenR = Math.max(0, Math.min(1.16, mioRig.eyeOpen * (ep.openR + gazeLidMod)));
-  const effOpenL = Math.max(0, Math.min(1.16, mioRig.eyeOpen * (ep.openL + gazeLidMod)));
+  const gazeLidMod = -Math.max(0, mioRig.eyeY) * 0.14 + Math.max(0, -mioRig.eyeY) * 0.04;
+  const effOpenR = Math.max(0, Math.min(1.04, mioRig.eyeOpen * (ep.openR + gazeLidMod)));
+  const effOpenL = Math.max(0, Math.min(1.04, mioRig.eyeOpen * (ep.openL + gazeLidMod)));
   const lowerLift = ep.lowerLift * Math.min(1, mioRig.eyeOpen);
   const pupilScale = ep.pupil + Math.sin(t * 2.2) * 0.016;
+  const lidSlant = ep.lidSlant || 0;
+  const lidFlat = ep.lidFlat || 0;
 
   // Right eye: open odd-eye OR happy-arc closed eye (for `happy ^^`)
   if (ep.happyR < 0.85) {
-    renderMioEye(ctx, "r", effOpenR, lowerLift, irisDx, irisDy, pupilScale, t);
+    renderMioEye(ctx, "r", effOpenR, lowerLift, irisDx, irisDy, pupilScale, t, lidSlant, lidFlat);
   }
   if (ep.happyR > 0.06) {
     drawAtlasPart(ctx, "eye_happy_arc_r", { alpha: Math.min(1, ep.happyR * 1.15) });
@@ -5683,7 +5762,7 @@ function renderMioPuppetCanvas() {
 
   // Left eye: open crimson ruby eye OR happy/wink arched closed eye (for `happy ^^` & `wink`!)
   if (ep.happyL < 0.85) {
-    renderMioEye(ctx, "l", effOpenL, lowerLift, irisDx, irisDy, pupilScale, t);
+    renderMioEye(ctx, "l", effOpenL, lowerLift, irisDx, irisDy, pupilScale, t, lidSlant, lidFlat);
   }
   if (ep.happyL > 0.06) {
     drawAtlasPart(ctx, "eye_happy_arc_l", { alpha: Math.min(1, ep.happyL * 1.15) });
@@ -5723,6 +5802,31 @@ function renderMioPuppetCanvas() {
   drawBendyPart(ctx, "bangs_l", sp.bangsL.val * 0.48, sp.bangsL.val * 1.2, t * 1.85, { strips: 5, waveAmp: 1.2, sub: -0.5 });
   drawBendyPart(ctx, "bangs_center", sp.bangsC.val * 0.55, sp.bangsC.val * 1.4, t * 1.7 + 0.6, { strips: 5, waveAmp: 1.4 });
   drawBendyPart(ctx, "bangs_r", sp.bangsR.val * 0.48, sp.bangsR.val * 1.2, t * 1.8 + 1.2, { strips: 5, waveAmp: 1.2, sub: 0.5 });
+
+  // Authentic Anime Translucent Brows Over Bangs (透眉 ~56%) & Lashes Over Bangs (透眼 ~22%)!
+  // Keeps angry/sad/surprised/jitome expressions razor-clear through Mio's bangs (nb3-live2d-studio rule).
+  if (mioRig.explodeVal < 0.08) {
+    drawAtlasPart(ctx, "brow_r", { dy: gazeBrowLift + ep.browR_dy, deg: ep.browR_deg, alpha: 0.56 });
+    drawAtlasPart(ctx, "brow_l", { dy: gazeBrowLift + ep.browL_dy, deg: ep.browL_deg, alpha: 0.56 });
+    if (ep.happyR < 0.5 && effOpenR > 0.25) {
+      const topYR = MIO_ATLAS_META.eyes.r.closedY + (MIO_ATLAS_META.eyes.r.topY - MIO_ATLAS_META.eyes.r.closedY) * effOpenR;
+      drawAtlasPart(ctx, "eye_r_lash_upper", {
+        dy: (topYR - MIO_ATLAS_META.eyes.r.topY) * 0.94 + lidFlat * 1.4,
+        sy: Math.max(0.54, 1.0 - (1.0 - Math.min(1, effOpenR)) * 0.38 - lidFlat * 0.22),
+        deg: lidSlant,
+        alpha: 0.22,
+      });
+    }
+    if (ep.happyL < 0.5 && effOpenL > 0.25) {
+      const topYL = MIO_ATLAS_META.eyes.l.closedY + (MIO_ATLAS_META.eyes.l.topY - MIO_ATLAS_META.eyes.l.closedY) * effOpenL;
+      drawAtlasPart(ctx, "eye_l_lash_upper", {
+        dy: (topYL - MIO_ATLAS_META.eyes.l.topY) * 0.94 + lidFlat * 1.4,
+        sy: Math.max(0.54, 1.0 - (1.0 - Math.min(1, effOpenL)) * 0.38 - lidFlat * 0.22),
+        deg: -lidSlant,
+        alpha: 0.22,
+      });
+    }
+  }
 
   // UNIT 12 (Front hairpins / bow — ZERO HORNS!)
   const pinParallaxX = mioRig.curX * 1.1;
@@ -5779,8 +5883,9 @@ function renderMioPuppetCanvas() {
 
   if (mioRig.showBones) {
     renderMioBonesOverlay(ctx, { hx: headX, hy: headY, rot: headRot }, {
-      r: [[rSh.px, rShY], rElbPos, rWriPos, rTipPos],
-      l: [[lSh.px, lShY], lElbPos, lWriPos, lTipPos],
+      r: rBones.armChain,
+      l: lBones.armChain,
+      fingers: [...rBones.fingerChains, ...lBones.fingerChains],
     });
   }
 
