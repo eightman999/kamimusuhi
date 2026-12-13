@@ -210,6 +210,9 @@ pub struct LanguageRequest {
     /// it. Never serialized or sent to any endpoint.
     #[serde(skip)]
     pub cancellation: Option<CancellationToken>,
+    /// Correlation for an isolated provider only. Never part of a prompt.
+    #[serde(skip)]
+    pub route_attempt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,6 +3,13 @@
 //! Run with `cargo kani -p kamimusuhi-core` once `kani-verifier` is installed.
 //! Each harness verifies an invariant over symbolic inputs without relying on
 //! random sampling.
+//!
+//! Pin `kani-verifier` to 0.67.0. 0.68.0 panics in its own codegen
+//! (`codegen_get_discriminant`, `TryFromIntError(PosOverflow)`) on `matches!`
+//! over niche-optimised enums such as `Result<(), BeliefGraphError>`.
+//! The belief-graph construction harnesses (`chain_*`, `remove_*`) build
+//! multi-node graphs and currently exceed CBMC's practical budget on a laptop
+//! (10+ minutes each); keep them for a CI job with a larger time budget.
 
 use crate::belief::{BeliefGraph, BeliefGraphError, DerivationRule};
 use crate::bitemporal::ValidInterval;

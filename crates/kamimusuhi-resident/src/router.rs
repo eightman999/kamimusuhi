@@ -180,7 +180,7 @@ fn route_lane(shared: &Shared, request: &RouteRequest, prompt_tokens: u64) -> Ro
     RouteLane::FastChat
 }
 
-fn lane_name(lane: RouteLane) -> String {
+pub(crate) fn lane_name(lane: RouteLane) -> String {
     serde_json::to_value(lane)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
@@ -374,7 +374,7 @@ pub fn plan<'a>(
     let lane = AUTO_MODELS
         .contains(&requested_model(request))
         .then(|| route_lane(shared, request, tokens));
-    let selection = select(shared, request, lane, tokens)?;
+    let selection = select(shared, request, lane, tokens, true)?;
     if selection.choices.is_empty() {
         return Err("no eligible tier".to_owned());
     }
@@ -408,6 +408,7 @@ fn select<'a>(
     request: &RouteRequest,
     lane: Option<RouteLane>,
     prompt_tokens: u64,
+    use_quality: bool,
 ) -> Result<Selection<'a>, String> {
     let tiers = &shared.config.tiers;
     let requested = requested_model(request);
@@ -488,6 +489,7 @@ fn select<'a>(
                         lane: None,
                         samples: 0,
                         success_rate_bps: None,
+                        quality_samples: 0,
                         quality_bps: None,
                     },
                 },
@@ -623,11 +625,22 @@ fn select<'a>(
             }));
     }
     // Within the same lane/billing priority, idle peers lead and busy tiers
-    // remain as a queued fallback. Real completion percentiles, remaining
-    // window headroom and expiring prepaid quota then break ties.
+    // remain as a queued fallback. Rank evaluated generation quality only
+    // within this band, then use latency, headroom and quota expiry.
+    let baseline = selection
+        .choices
+        .iter()
+        .min_by_key(|choice| capacity_order(lane, choice, false))
+        .map(|choice| choice.tier.name.as_str());
     selection
         .choices
-        .sort_by_cached_key(|choice| capacity_order(lane, choice));
+        .sort_by_cached_key(|choice| capacity_order(lane, choice, use_quality));
+    if let Some(winner) = selection.choices.first_mut()
+        && Some(winner.tier.name.as_str()) != baseline
+    {
+        winner.reason = "generation_quality";
+        winner.grounds.reason = RouteReason::Primary;
+    }
     Ok(selection)
 }
 
@@ -664,15 +677,29 @@ fn capacity_class_rank(lane: RouteLane, billing: BillingClass) -> usize {
     }
 }
 
-type CapacityOrder = (usize, usize, usize, u64, u64, u32, u32);
+// An unknown tier keeps its opportunity to earn a grade. A single bad
+// response cannot exile it. Deciles avoid reacting to tiny differences.
+fn quality_penalty(record: LaneRecordGrounds) -> u16 {
+    if record.quality_samples < 4 {
+        return 0;
+    }
+    10_000u16.saturating_sub(record.quality_bps.unwrap_or(10_000)) / 1_000
+}
 
-fn capacity_order(lane: RouteLane, choice: &Choice<'_>) -> CapacityOrder {
+type CapacityOrder = (usize, usize, usize, u16, u64, u64, u32, u32);
+
+fn capacity_order(lane: RouteLane, choice: &Choice<'_>, use_quality: bool) -> CapacityOrder {
     let headroom = (choice.capacity.min_headroom_ratio * 1000.0) as u32;
     let urgency = (choice.capacity.prepaid_urgency * 1000.0) as u32;
     (
         usize::from(!choice.tier.preferred_for(lane)),
         capacity_class_rank(lane, choice.tier.billing()),
         usize::from(choice.capacity.is_busy()),
+        if use_quality {
+            quality_penalty(choice.grounds.lane_record)
+        } else {
+            0
+        },
         choice.p50,
         choice.p90,
         // Lower rank = more headroom / more urgent quota to spend.
@@ -1167,16 +1194,27 @@ fn request_identity_pin(
 }
 
 pub fn route(shared: &Shared, request: &RouteRequest) -> Routed {
-    route_request(shared, request, true)
+    route_request(shared, request, true, true)
+}
+
+pub(crate) fn route_decision(shared: &Shared, request: &RouteRequest) -> Routed {
+    // Judging an answer is a different task than generating it. Never rank
+    // a judge using its score as an author.
+    route_request(shared, request, true, false)
 }
 
 /// The judge shares dispatch and capacity, but its review payload and last
 /// route must not appear as a user conversation.
 pub(crate) fn route_for_judge(shared: &Shared, request: &RouteRequest) -> Routed {
-    route_request(shared, request, false)
+    route_request(shared, request, false, false)
 }
 
-fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Routed {
+fn route_request(
+    shared: &Shared,
+    request: &RouteRequest,
+    user_turn: bool,
+    use_quality: bool,
+) -> Routed {
     let started = Instant::now();
     let tokens = prompt_tokens_est(&request.body);
     let zdr = zdr_required(&request.body);
@@ -1190,7 +1228,7 @@ fn route_request(shared: &Shared, request: &RouteRequest, user_turn: bool) -> Ro
     let Selection {
         choices,
         mut skipped,
-    } = match select(shared, request, lane, tokens) {
+    } = match select(shared, request, lane, tokens, use_quality) {
         Ok(selection) => selection,
         Err(error) => {
             record_route(shared, &mut event, started, true, user_turn);
@@ -1541,7 +1579,7 @@ fn observe_success(
     provider.observe(true, None, false, usage.cached_tokens, Duration::ZERO, now);
     if let Some(lane) = lane {
         provider.observe_completion_latency(lane, ms, now);
-        // Recorded as routing evidence; ordering does not consume it.
+        // The validated assessment arrives later via dialogue::talk.
         provider.observe_lane_outcome(lane, true, None);
     }
 }
@@ -2368,8 +2406,7 @@ mod tests {
             }
         }
         assert!(found, "grounds reach the routing ledger");
-        // The successful completion is recorded on the lane; ordering still
-        // does not read it.
+        // Transport success alone is not a passing grade.
         let lane = s
             .route_health
             .lock()

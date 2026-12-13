@@ -1,0 +1,7 @@
+# Environment used to build and test the kit with Python 3.12.
+numpy==2.5.3
+opencv-python-headless==5.1.0.95
+Pillow==13.0.0
+scipy==1.18.1
+psd-tools==1.28.0
+playwright==1.65.3

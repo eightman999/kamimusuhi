@@ -403,7 +403,21 @@ pub fn run_stdio() -> Result<(), ConversationError> {
         WorkerReply::Error(WorkerFailure::Malformed)
     } else {
         match serde_json::from_slice(&bytes) {
-            Ok(request) => execute(request),
+            Ok(request) => {
+                // One operation per process. Only the local transport knows the
+                // association; neither the provider nor its model sets it.
+                let stage = match &request {
+                    WorkerRequest::Language { request, .. } => request["route_attempt"]
+                        .as_str()
+                        .map(|key| format!("generation:{key}")),
+                    WorkerRequest::Assess { .. } => Some("evaluation".to_owned()),
+                    _ => Some("decision".to_owned()),
+                };
+                if let Some(stage) = stage {
+                    kamimusuhi_resource_http::http::set_worker_stage(&stage);
+                }
+                execute(request)
+            }
             Err(_) => WorkerReply::Error(WorkerFailure::Malformed),
         }
     };
@@ -494,6 +508,9 @@ impl LanguageProvider for ProcessLanguageProvider {
                     ConversationError::Serialization("worker persona input".to_owned())
                 })?,
             );
+        if let Some(key) = &request.route_attempt {
+            payload["route_attempt"] = Value::String(key.clone());
+        }
         invoke(
             &self.command,
             WorkerRequest::Language {

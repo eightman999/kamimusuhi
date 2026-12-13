@@ -1,0 +1,20 @@
+{
+  "width": 1200, "height": 1600, "fps": 30, "seconds": 8,
+  "f": 1400, "base_zoom": 1.16, "vignette": 0.15,
+  "camera": {"cam_x": 30, "cam_y": 6, "cam_z": 13, "yaw": -1.28, "pitch": 0.24},
+  "layers": [
+    {"file": "layers/lake.png", "z": 2500, "scale": 1.025},
+    {"file": "layers/ring.png", "z": 1700, "center": [600, 478],
+     "scale": 1.24, "blend": "screen", "opacity": 0.55, "alpha_pulse": 0.13,
+     "rot_deg": 6, "rot_pivot": [263, 261], "bob_y": 6, "phase": 0.08},
+    {"file": "layers/sakura.png", "z": 1450, "scale": 0.5, "opacity": 0.78,
+     "wrap": true, "scroll_cycles_y": 1, "edge_feather": 10,
+     "orbit_rx": 26, "orbit_ry": 15, "orbit_freq": 2, "rot_deg": 3},
+    {"file": "layers/mio.png", "blink_file": "layers/mio-blink.png",
+     "z": 1000, "center": [600, 881], "bob_y": 4, "bob_x": 2, "freq": 2,
+     "rot_deg": 0.46, "rot_pivot": [540, 928], "phase": 0.12},
+    {"file": "layers/crystal.png", "z": 610, "blend": "screen", "opacity": 0.87,
+     "alpha_pulse": 0.12, "orbit_rx": 11, "orbit_ry": 22, "orbit_freq": 2,
+     "rot_deg": 2.2, "phase": 0.16}
+  ]
+}

@@ -67,7 +67,7 @@ FIO型の二段想起を採用するが、Discord上の他者の発言を無制�
 
 ### 7.2 `SocialPolicyGate` 検査規則
 
-- **発話先・DM禁止:** `guild_id` が無い DM（`SOCIAL_POLICY_DM_FORBIDDEN`）、許可外サーバー（`SOCIAL_POLICY_GUILD_MISMATCH`）、許可外チャンネル（`SOCIAL_POLICY_CHANNEL_NOT_ALLOWED`）を拒否する。自発発話は `initiative_channel_ids` に含まれるチャンネルのみ許可する（`SOCIAL_POLICY_INITIATIVE_CHANNEL_NOT_ALLOWED`）。
+- **発話先・DM禁止:** 通常メッセージおよび自発発話では `guild_id` が無い DM（`SOCIAL_POLICY_DM_FORBIDDEN`）、許可外サーバー（`SOCIAL_POLICY_GUILD_MISMATCH`）、許可外チャンネル（`SOCIAL_POLICY_CHANNEL_NOT_ALLOWED`）を拒否する。自発発話は `initiative_channel_ids` に含まれるチャンネルのみ許可する（`SOCIAL_POLICY_INITIATIVE_CHANNEL_NOT_ALLOWED`）。例外として、Discordマイアプリ（User Install）経由の許可ユーザーによる明示的なコマンド応答（`user_app: true` かつ `Reactive`）は、`social.allow_user_app`（既定 `true`）が有効な場合に限り任意サーバー・DM・グループDMから受け付ける（無効時は `SOCIAL_POLICY_USER_APP_DISABLED`）。この場合も許可ユーザー照合・頻度制限・秘密漏洩検査・公開応答時の `public` 記憶隔離は同様に適用し、未承諾DMや自発発話の緩和は行わない。
 - **権限・自発根拠:** 応答は許可済みユーザーのみ（`SOCIAL_POLICY_USER_NOT_ALLOWED`）。自発発話は `commitment_outcome` / `delegated_review` / `research_finding` / `self_goal_progress` のいずれかの検証可能な根拠・参照・要約を必須とし（`SOCIAL_POLICY_MISSING_INITIATIVE_BASIS`）、活動量水増し（`SOCIAL_POLICY_ACTIVITY_PADDING_FORBIDDEN`）や自動的な人間関係分析（`SOCIAL_POLICY_RELATIONSHIP_PROFILING_FORBIDDEN`）を拒否する。メンション対象も許可済みユーザー／操作者に限定する（`SOCIAL_POLICY_MENTION_NOT_ALLOWED`）。
 - **頻度制御:** チャンネルごとの応答クールダウン・時間上限（`SOCIAL_POLICY_REACTIVE_RATE_LIMITED`）、および自発発話のクールダウン・UTC日次上限・重複トリガー抑止（`SOCIAL_POLICY_INITIATIVE_RATE_LIMITED` / `SOCIAL_POLICY_DUPLICATE_INITIATIVE_TRIGGER`）を適用する。
 - **公開情報と秘密保護:** APIキー・トークン文字列や秘密設定パスを含む候補を拒否する（`SOCIAL_POLICY_SECRET_LEAK_BLOCKED`）。公開チャンネル（`public`）では `Relationship` 記憶や非公開チャンネル（`private`）の発話履歴を想起しない。

@@ -1,20 +1,31 @@
 # Piの澪をDiscordから呼び出す
 
-許可したチャンネルで **`@澪 こんにちは`** とBotを直接メンションする。
-澪の発言への返信はメンションなしでも受け付ける。
-Botは受付を返信し、FIFOキューから（subjectごとに順番を守って最大2件並行で）Piの
-`POST http://127.0.0.1:7860/v1/kamimusuhi/talk` へ渡す。
-返事は元メッセージへの返信になる。既存のPi上の個体・Persona・記憶を使い、別個体は作らない。
+呼び出し方は2通りあります（併用も、マイアプリ単体運用も可能です）。
+
+1. **マイアプリ（User Install）のスラッシュコマンド**: 自分のアカウントにアプリをインストールすると、任意のサーバー・DM・グループDMから **`/mio message:こんにちは`** で呼び出せます。既定では**自分だけに表示（Ephemeral）**され、`public:true` を指定するとチャンネルに公開表示されます（公開時は公開記憶のみを使用）。
+2. **サーバー導入（Guild Install）のメンション／返信**: 許可したサーバー・チャンネルで **`@澪 こんにちは`** とBotを直接メンションするか、澪の発言へ返信します（メンション不要）。
+
+Botは受付を返し、FIFOキューから（subjectごとに順番を守って最大2件並行で）Piの
+`POST http://127.0.0.1:7860/v1/social`（未設定時は `/v1/kamimusuhi/talk`）へ渡します。
+既存のPi上の個体・Persona・記憶を使い、別個体は作りません。
 閉ループ・`SocialPolicyGate`・`InitiativeEngine`・記憶保持/削除境界の仕様は [Social Embodiment 基本仕様](../../docs/social-embodiment.md) を参照。
 
 実装は `crates/kamimusuhi-discord` のRustバイナリ。Python/venvは不要です。旧`discord_bot.py`とそのテストは移植比較用に保持しています。
 
 ## 挙動
 
-- サーバー・チャンネル・利用者IDをすべて照合する。空のallowlistでは起動しない。
-  許可外、DM、Bot/Webhook、メンションも澪の発言への返信でもない発言は無視する。
-  返信は返信先を解決して（載っていなければ取得し）澪の発言と確認できたときだけ受け付け、
-  返信先の冒頭300字を `[reply to: …]` として本文の前に添える。
+- **マイアプリ（`/mio` スラッシュコマンド）**:
+  - 起動時（`READY`）にグローバルコマンド `/mio`（`integration_types: [Guild, User]`、`contexts: [Guild, BotDm, PrivateChannel]`）を自動登録・更新する。
+  - `DISCORD_ALLOWED_USER_IDS` に含まれる許可ユーザーのみ利用可能（許可外ユーザーには自分だけに表示で拒否を返す）。許可ユーザーなら任意のサーバー・DM・グループDMから実行できる。
+  - 受付時にDiscordの3秒ルール内で `defer` を返し、生成完了後に元の応答を編集して返す（Interactionトークンの有効期限はDiscord仕様上最大15分）。Interactionトークンはディスクに保存しない。
+  - 既定（`public` 未指定または `false`）は **自分だけに表示（Ephemeral）** かつ `private` 扱い（`DISCORD_OPERATOR_SUBJECT` 設定時はデスクトップと同じ記憶・関係性を共有）。
+  - `public: true` を指定すると **チャンネル全員に見える公開応答** となり、常に `public` 扱い（`Relationship` 記憶や非公開記憶を使わず、内部の委譲タスクIDや操作者メンションも付記しない）。
+  - サーバー導入を使わずマイアプリ単体で動かす場合は、`DISCORD_GUILD_ID` と `DISCORD_ALLOWED_CHANNEL_IDS` の両方を空にする（片方だけ指定すると起動エラー）。
+- **サーバー導入（メンション／返信）**:
+  - サーバー・チャンネル・利用者IDをすべて照合する。`DISCORD_GUILD_ID`・`DISCORD_ALLOWED_CHANNEL_IDS` を設定したときのみ有効。
+  - 許可外、DM、Bot/Webhook、メンションも澪の発言への返信でもない発言は無視する。
+  - 返信は返信先を解決して（載っていなければ取得し）澪の発言と確認できたときだけ受け付け、
+    返信先の冒頭300字を `[reply to: …]` として本文の前に添える。
 - 会話のsubjectは、`DISCORD_OPERATOR_SUBJECT`を設定すると操作者本人のsubject
   （デスクトップが使う`$USER`、例：`eightman`）になり、関係性の記憶・想起・直近の会話を
   デスクトップと共有する。未設定ならサーバー・チャンネル・利用者IDから作るDiscord専用の値で、
@@ -65,20 +76,25 @@ Botは受付を返信し、FIFOキューから（subjectごとに順番を守っ
 
 ## 接続
 
-- GatewayはPiからDiscordへ接続するため、公開HTTPポートやInteractions Endpoint URLは不要。
-  `GUILDS` / `GUILD_MESSAGES`のみ使用。直接メンションの本文は
+- GatewayはPiからDiscordへ接続するため、公開HTTPポートやInteractions Endpoint URLは不要（マイアプリの `/mio` コマンドもGatewayの `INTERACTION_CREATE` で受信する）。
+  サーバー導入併用時は `GUILDS` / `GUILD_MESSAGES` のみ使用、マイアプリ単体時はインテント不要（空）。直接メンションの本文は
   [Discord公式のMessage Content Intent例外](https://support-dev.discord.com/hc/en-us/articles/6383579033751-Message-Content-Intent-Alternatives-Workarounds)
   に該当し、特権Message Content Intentは不要。
 
 ## Discord側の準備
 
 1. [Developer Portal](https://discord.com/developers/applications)で澪用のApplication/Botを用意する。
-2. Guild Installの`bot`スコープで対象サーバーへ追加する。
-   権限はView Channel / Send Messages / Read Message History / Attach Files。
-   スレッドを使う場合はSend Messages in Threadsも必要。管理者権限は不要。
-3. Discordの開発者モードでサーバーID・チャンネルID・操作者のユーザーIDを取得する。
+2. **マイアプリ（User Install）を有効化する場合**:
+   - 左メニュー **Installation** → **Installation Contexts** で **User Install** を有効にする（サーバー併用なら **Guild Install** も有効のままにする）。
+   - **Default Install Settings** の **User Install** に `applications.commands` スコープを設定し、表示される **Install Link**（Discord Provided Link）をブラウザで開いて「マイアプリに追加（Add to My Apps）」を実行する。
+   - **General Information** の Interactions Endpoint URL は空のままでよい（Gateway経由で受信するため）。
+3. **サーバー導入（Guild Install）を使う場合**:
+   - Guild Installの`bot`スコープ（および `/mio` をサーバー内でも使うなら `applications.commands`）で対象サーバーへ追加する。
+   - 権限はView Channel / Send Messages / Read Message History / Attach Files。
+   - スレッドを使う場合はSend Messages in Threadsも必要。管理者権限は不要。
+4. Discordの開発者モードで操作者のユーザーID（サーバー併用時はサーバーID・チャンネルIDも）を取得する。
    スレッドは親チャンネルでなく**スレッドIDそのもの**をallowlistへ追加する。
-4. Botトークンは下記のPiの専用設定ファイルへ保存する。会話やGitに貼らない。
+5. Botトークンは下記のPiの専用設定ファイルへ保存する。会話やGitに貼らない。
 
 ## 配置・起動（承認後に実施）
 
@@ -97,10 +113,10 @@ test -e /srv/kamimusuhi/config/discord.env || install -m 600 deploy/resident/dis
 
 | キー | 内容 |
 |---|---|
-| `DISCORD_BOT_TOKEN` | Botトークン |
-| `DISCORD_GUILD_ID` | 1つのサーバーID |
-| `DISCORD_ALLOWED_USER_IDS` | 操作者のユーザーID |
-| `DISCORD_ALLOWED_CHANNEL_IDS` | 専用チャンネルID／スレッドID |
+| `DISCORD_BOT_TOKEN` | Botトークン（必須） |
+| `DISCORD_ALLOWED_USER_IDS` | 操作者のユーザーID（必須） |
+| `DISCORD_GUILD_ID` | 任意（マイアプリ単体時は空）。サーバー導入を使う場合の1つのサーバーID（`DISCORD_ALLOWED_CHANNEL_IDS` とセットで指定） |
+| `DISCORD_ALLOWED_CHANNEL_IDS` | 任意（マイアプリ単体時は空）。専用チャンネルID／スレッドID（`DISCORD_GUILD_ID` とセットで指定） |
 | `DISCORD_OPERATOR_SUBJECT` | 任意。デスクトップと同じsubject（例：`eightman`）。ペルソナ・記憶を揃える |
 | `DISCORD_PUBLIC_CHANNEL_IDS` | 任意。公開チャンネル扱いとするチャンネルID一覧（`DISCORD_ALLOWED_CHANNEL_IDS` の部分集合）。`Relationship` 記憶・私的発言を隔離する |
 | `DISCORD_INITIATIVE_CHANNEL_IDS` | 任意。`InitiativeEngine` による自発発話を許可するチャンネルID一覧（`DISCORD_ALLOWED_CHANNEL_IDS` の部分集合） |

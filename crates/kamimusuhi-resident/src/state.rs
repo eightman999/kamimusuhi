@@ -211,10 +211,8 @@ pub struct Shared {
     /// Durable node-task queue (`current_state/delegations.sqlite`):
     /// outbound delegations and inbound peer tasks (see delegation.rs).
     pub delegations: crate::delegation::DelegationStore,
-    /// Dialogue turns in progress (task id → the last route served for
-    /// it), so tool calls and model calls made during a turn are attributed
-    /// to that turn even while several run at once.
-    pub turns: std::sync::Mutex<BTreeMap<String, Option<RouteEvent>>>,
+    /// Explicit per-turn attribution, independent of other active subjects.
+    pub(crate) turns: Mutex<BTreeMap<String, crate::turn_routes::TurnRoutes>>,
     pub jobs: crate::jobs::JobStatus,
     /// External agent harnesses (`None` when this node has none).
     pub task_plane: Option<std::sync::Arc<crate::task_orchestrator::TaskPlane>>,
@@ -370,16 +368,20 @@ impl Shared {
         self.turns
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(turn.to_owned(), None);
+            .insert(turn.to_owned(), Default::default());
     }
 
-    /// Close a turn and return the last route served for it.
+    /// Legacy callers only need to know whether a turn made a request.
     pub fn end_turn(&self, turn: &str) -> Option<RouteEvent> {
+        self.take_turn_routes(turn).last()
+    }
+
+    pub(crate) fn take_turn_routes(&self, turn: &str) -> crate::turn_routes::TurnRoutes {
         self.turns
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(turn)
-            .flatten()
+            .unwrap_or_default()
     }
 
     /// The turn a request belongs to: the one its `X-Kamimusuhi-Turn`
@@ -396,14 +398,20 @@ impl Shared {
         }
     }
 
-    pub fn record_turn_route(&self, turn: &str, event: RouteEvent) {
+    pub(crate) fn record_turn_route(
+        &self,
+        turn: &str,
+        event: RouteEvent,
+        marker: Option<&str>,
+        body: &Value,
+    ) {
         if let Some(slot) = self
             .turns
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get_mut(turn)
         {
-            *slot = Some(event);
+            slot.push(event, marker, body);
         }
     }
 
@@ -647,9 +655,23 @@ impl Shared {
                     Some(sample) if sample.last_observed_at.is_some() => "answered",
                     _ => "unmeasured",
                 };
+                let quality: BTreeMap<_, _> = kamimusuhi_runtime::route_gate::RouteLane::CHAT_LANES
+                    .into_iter()
+                    .filter_map(|lane| {
+                        let record = sample?.lane_record(lane);
+                        let bps = record.quality_bps()?;
+                        Some((
+                            crate::router::lane_name(lane),
+                            json!({
+                                "quality_bps": bps, "quality_samples": record.quality_samples
+                            }),
+                        ))
+                    })
+                    .collect();
                 (
                     tier.name.as_str(),
                     json!({
+                        "generation_quality": quality,
                         "status": status,
                         "observations": sample.map_or(0, |sample| sample.window_requests),
                         "failures": sample.map_or(0, |sample| sample.window_failures),

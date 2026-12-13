@@ -2,14 +2,20 @@
 use serde_json::{Value, json};
 use serenity::{
     async_trait,
-    builder::{CreateAllowedMentions, CreateAttachment, CreateMessage},
+    builder::{
+        Builder as _, CreateAllowedMentions, CreateAttachment, CreateCommand, CreateCommandOption,
+        CreateInteractionResponse, CreateInteractionResponseMessage, CreateMessage,
+        EditInteractionResponse,
+    },
     http::Http,
     model::{
+        application::{
+            CommandDataOptionValue, CommandInteraction, CommandOptionType, InstallationContext,
+            InteractionContext, InteractionResponseFlags,
+        },
         channel::{Message, MessageFlags},
         gateway::GatewayIntents,
-        id::ChannelId,
-        id::MessageId,
-        id::UserId,
+        id::{ChannelId, InteractionId, MessageId, UserId},
     },
 };
 use sha2::{Digest, Sha256};
@@ -27,13 +33,45 @@ use tokio::{
 pub const INTENTS: GatewayIntents = GatewayIntents::from_bits_truncate(
     GatewayIntents::GUILDS.bits() | GatewayIntents::GUILD_MESSAGES.bits(),
 );
+pub const SLASH_COMMAND_NAME: &str = "mio";
 const FAILURE: &str = "澪の応答を受け取れませんでした。Pi側で処理が続いている可能性があります。自動再送はしていません。";
 const MESSAGE_LIMIT: usize = 1900;
+
+/// Global application commands registered for both Guild Install and User Install ("My Apps").
+pub fn application_commands() -> Vec<CreateCommand> {
+    vec![
+        CreateCommand::new(SLASH_COMMAND_NAME)
+            .description("澪に話しかけます")
+            .integration_types(vec![InstallationContext::Guild, InstallationContext::User])
+            .contexts(vec![
+                InteractionContext::Guild,
+                InteractionContext::BotDm,
+                InteractionContext::PrivateChannel,
+            ])
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "message",
+                    "澪に送るメッセージ",
+                )
+                .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Boolean,
+                    "public",
+                    "チャンネルに公開表示する（既定: 自分だけに表示・公開時は公開記憶のみ）",
+                )
+                .required(false),
+            ),
+    ]
+}
 
 // Deliberately no Debug: this object owns the bot credential.
 pub struct Config {
     pub token: String,
-    pub guild: u64,
+    /// Configured guild ID when guild-message mode is enabled; `None` in user-app-only mode.
+    pub guild: Option<u64>,
     pub users: HashSet<u64>,
     pub channels: HashSet<u64>,
     pub public_channels: HashSet<u64>,
@@ -101,12 +139,23 @@ impl Config {
         if token.is_empty() {
             return Err("DISCORD_BOT_TOKEN is required");
         }
-        let guilds = snowflakes(&get("DISCORD_GUILD_ID"))?;
-        if guilds.len() != 1 {
-            return Err("DISCORD_GUILD_ID must contain one ID");
-        }
+        let raw_guild = get("DISCORD_GUILD_ID");
+        let raw_channels = get("DISCORD_ALLOWED_CHANNEL_IDS");
+        let (guild, channels) = if raw_guild.trim().is_empty() && raw_channels.trim().is_empty() {
+            (None, HashSet::new())
+        } else if raw_guild.trim().is_empty() || raw_channels.trim().is_empty() {
+            return Err(
+                "DISCORD_GUILD_ID and DISCORD_ALLOWED_CHANNEL_IDS must both be set or both be empty",
+            );
+        } else {
+            let guilds = snowflakes(&raw_guild)?;
+            if guilds.len() != 1 {
+                return Err("DISCORD_GUILD_ID must contain one ID");
+            }
+            let channels = snowflakes(&raw_channels)?;
+            (Some(*guilds.iter().next().unwrap()), channels)
+        };
         let users = snowflakes(&get("DISCORD_ALLOWED_USER_IDS"))?;
-        let channels = snowflakes(&get("DISCORD_ALLOWED_CHANNEL_IDS"))?;
         let operator = get("DISCORD_OPERATOR_SUBJECT").trim().to_owned();
         let operator_subject = if operator.is_empty() {
             None
@@ -145,7 +194,7 @@ impl Config {
         )?;
         Ok(Self {
             token,
-            guild: *guilds.iter().next().unwrap(),
+            guild,
             users,
             channels,
             public_channels,
@@ -154,6 +203,14 @@ impl Config {
             notify_user,
             notify_channel,
         })
+    }
+    /// Gateway intents needed for the configured modes.
+    pub fn intents(&self) -> GatewayIntents {
+        if self.guild.is_some() {
+            INTENTS
+        } else {
+            GatewayIntents::empty()
+        }
     }
     /// Task notices only run when both targets resolve.
     pub fn notifies(&self) -> bool {
@@ -166,20 +223,32 @@ impl Config {
             "private"
         }
     }
+    pub fn interaction_visibility(&self, public: bool) -> &'static str {
+        if public { "public" } else { "private" }
+    }
     pub fn is_operator(&self, user: u64) -> bool {
         self.notify_user == Some(user) || (self.users.len() == 1 && self.users.contains(&user))
     }
     fn allows(&self, m: &Event) -> bool {
-        m.guild == Some(self.guild)
+        self.guild.is_some()
+            && m.guild == self.guild
             && self.users.contains(&m.user)
             && self.channels.contains(&m.channel)
             && !m.bot
             && !m.webhook
     }
+    fn allows_interaction(&self, cmd: &SlashCommand) -> bool {
+        self.users.contains(&cmd.user) && !cmd.bot
+    }
     fn subject(&self, m: &Event) -> String {
         self.operator_subject
             .clone()
             .unwrap_or_else(|| subject_for(m))
+    }
+    fn interaction_subject(&self, cmd: &SlashCommand) -> String {
+        self.operator_subject
+            .clone()
+            .unwrap_or_else(|| subject_for_ids(cmd.guild, cmd.channel, cmd.user))
     }
 }
 /// The message a reply points at: its author and text.
@@ -224,9 +293,46 @@ impl From<Message> for Event {
         }
     }
 }
-pub fn subject_for(m: &Event) -> String {
-    let digest =
-        Sha256::digest(format!("{}:{}:{}", m.guild.unwrap_or(0), m.channel, m.user).as_bytes());
+/// Slash command invocation received via Discord Gateway (`INTERACTION_CREATE`).
+/// Deliberately no `Debug`: `token` is a short-lived interaction credential.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub id: u64,
+    pub token: String,
+    pub command: String,
+    pub guild: Option<u64>,
+    pub channel: u64,
+    pub user: u64,
+    pub bot: bool,
+    pub message: String,
+    pub public: bool,
+}
+impl SlashCommand {
+    pub fn from_interaction(cmd: &CommandInteraction) -> Self {
+        let mut message = String::new();
+        let mut public = false;
+        for opt in &cmd.data.options {
+            match (opt.name.as_str(), &opt.value) {
+                ("message", CommandDataOptionValue::String(s)) => message = s.clone(),
+                ("public", CommandDataOptionValue::Boolean(b)) => public = *b,
+                _ => {}
+            }
+        }
+        Self {
+            id: cmd.id.get(),
+            token: cmd.token.clone(),
+            command: cmd.data.name.clone(),
+            guild: cmd.guild_id.map(|g| g.get()),
+            channel: cmd.channel_id.get(),
+            user: cmd.user.id.get(),
+            bot: cmd.user.bot,
+            message,
+            public,
+        }
+    }
+}
+pub fn subject_for_ids(guild: Option<u64>, channel: u64, user: u64) -> String {
+    let digest = Sha256::digest(format!("{}:{}:{}", guild.unwrap_or(0), channel, user).as_bytes());
     format!(
         "discord-{}",
         digest
@@ -235,6 +341,9 @@ pub fn subject_for(m: &Event) -> String {
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     )
+}
+pub fn subject_for(m: &Event) -> String {
+    subject_for_ids(m.guild, m.channel, m.user)
 }
 /// Flatten whitespace, then cut at `limit` characters with an ellipsis.
 fn clip(text: &str, limit: usize) -> String {
@@ -299,6 +408,23 @@ pub enum ProposeOutcome {
 pub trait Backend: Send + Sync + 'static {
     /// Reply to `event`; returns the sent message's ID when known.
     async fn reply(&self, event: &Event, reply: Reply, mention: Option<u64>) -> Option<u64>;
+    /// Send an immediate response to a slash command interaction.
+    async fn interaction_reply(
+        &self,
+        interaction_id: u64,
+        token: &str,
+        text: &str,
+        ephemeral: bool,
+    ) -> bool;
+    /// Defer a slash command interaction within Discord's 3-second ACK window.
+    async fn interaction_defer(&self, interaction_id: u64, token: &str, ephemeral: bool) -> bool;
+    /// Edit the deferred original interaction response; returns sent message ID when known.
+    async fn interaction_edit(
+        &self,
+        token: &str,
+        reply: Reply,
+        mention: Option<u64>,
+    ) -> Option<u64>;
     /// Post `text` in the notice channel, mentioning only the operator.
     async fn notice(&self, text: &str) -> Option<u64>;
     /// Post a proactive social message in `channel`; returns sent message's ID when known.
@@ -859,8 +985,12 @@ fn finished_text(task: &Value, user: u64) -> String {
     }
     lines.join("\n").chars().take(MESSAGE_LIMIT).collect()
 }
+enum Target {
+    Message(Event),
+    Interaction(SlashCommand),
+}
 struct Item {
-    event: Event,
+    target: Target,
     text: String,
     subject: String,
     ack: oneshot::Receiver<bool>,
@@ -913,7 +1043,7 @@ impl<B: Backend> Bridge<B> {
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(true);
             state.pending.push_back(Item {
-                event: item.event.clone(),
+                target: Target::Message(item.event.clone()),
                 text: item.text.clone(),
                 subject: item.subject.clone(),
                 ack: rx,
@@ -1034,7 +1164,7 @@ impl<B: Backend> Bridge<B> {
         };
         state.pending.push_back(Item {
             subject,
-            event: event.clone(),
+            target: Target::Message(event.clone()),
             text: full_text,
             ack: rx,
         });
@@ -1059,6 +1189,82 @@ impl<B: Backend> Bridge<B> {
             )
             .await
             .is_some();
+        let _ = tx.send(accepted);
+    }
+    /// Handle `/mio` slash command invoked via Guild Install or User Install ("My Apps").
+    pub async fn handle_interaction(&self, cmd: SlashCommand) {
+        if cmd.command != SLASH_COMMAND_NAME {
+            return;
+        }
+        if !self.config.allows_interaction(&cmd) {
+            let _ = self
+                .backend
+                .interaction_reply(
+                    cmd.id,
+                    &cmd.token,
+                    "このアプリは許可されたユーザーのみ利用できます。",
+                    true,
+                )
+                .await;
+            return;
+        }
+        {
+            let state = self.state.lock().await;
+            if state.seen.contains(&cmd.id) {
+                return;
+            }
+        }
+        let text = cmd.message.trim().to_owned();
+        if text.is_empty() || text.len() > 32768 {
+            let _ = self
+                .backend
+                .interaction_reply(
+                    cmd.id,
+                    &cmd.token,
+                    "1文字以上、32KiB以内のメッセージを送ってください。",
+                    true,
+                )
+                .await;
+            return;
+        }
+        let mut state = self.state.lock().await;
+        if state.seen.contains(&cmd.id) {
+            return;
+        }
+        if state.pending.len() >= self.capacity {
+            drop(state);
+            let _ = self
+                .backend
+                .interaction_reply(
+                    cmd.id,
+                    &cmd.token,
+                    "待ち行列がいっぱいです。少し後でもう一度お試しください。",
+                    true,
+                )
+                .await;
+            return;
+        }
+        let (tx, rx) = oneshot::channel();
+        let subject = self.config.interaction_subject(&cmd);
+        let id = cmd.id;
+        let token = cmd.token.clone();
+        let ephemeral = !cmd.public;
+        state.pending.push_back(Item {
+            subject,
+            target: Target::Interaction(cmd),
+            text,
+            ack: rx,
+        });
+        Self::remember_locked(&mut state, id);
+        drop(state);
+        {
+            // Persist only the interaction ID for dedupe; never write interaction tokens to disk.
+            let mut social = self.social.lock().await;
+            social.remember_seen(id);
+            social.save();
+        }
+        self.notify.notify_one();
+        let accepted = self.backend.interaction_defer(id, &token, ephemeral).await;
         let _ = tx.send(accepted);
     }
     /// Forward `@澪 削除` requests to the resident social redaction endpoint.
@@ -1102,7 +1308,10 @@ impl<B: Backend> Bridge<B> {
     }
     /// Propagate Discord `MESSAGE_DELETE` gateway events into resident redaction.
     pub async fn handle_message_delete(&self, guild: Option<u64>, channel: u64, message_id: u64) {
-        if guild.is_some_and(|g| g != self.config.guild)
+        let Some(configured_guild) = self.config.guild else {
+            return;
+        };
+        if guild.is_some_and(|g| g != configured_guild)
             || !self.config.channels.contains(&channel)
             || message_id == 0
         {
@@ -1116,7 +1325,7 @@ impl<B: Backend> Bridge<B> {
         let body = json!({
             "action": "delete",
             "discord_message_id": message_id,
-            "guild_id": guild.unwrap_or(self.config.guild),
+            "guild_id": guild.unwrap_or(configured_guild),
             "channel_id": channel,
             "is_operator": true,
             "subject": subject,
@@ -1297,36 +1506,51 @@ impl<B: Backend> Bridge<B> {
             .await;
     }
     async fn answer(&self, item: Item) {
-        if !item.ack.await.unwrap_or(false) {
-            self.remove_pending_inbound(item.event.id).await;
+        match item.target {
+            Target::Message(event) => self.answer_message(event, item.text, item.subject, item.ack).await,
+            Target::Interaction(cmd) => {
+                self.answer_interaction(cmd, item.text, item.subject, item.ack)
+                    .await
+            }
+        }
+    }
+    async fn answer_message(
+        &self,
+        event: Event,
+        text: String,
+        subject: String,
+        ack: oneshot::Receiver<bool>,
+    ) {
+        if !ack.await.unwrap_or(false) {
+            self.remove_pending_inbound(event.id).await;
             return;
         }
         let propose_body = json!({
             "action": "propose",
-            "guild_id": item.event.guild,
-            "channel_id": item.event.channel,
-            "user_id": item.event.user,
-            "message_id": item.event.id,
-            "message": item.text,
-            "subject": item.subject,
-            "visibility": self.config.channel_visibility(item.event.channel),
-            "is_operator": self.config.is_operator(item.event.user),
+            "guild_id": event.guild,
+            "channel_id": event.channel,
+            "user_id": event.user,
+            "message_id": event.id,
+            "message": text,
+            "subject": subject,
+            "visibility": self.config.channel_visibility(event.channel),
+            "is_operator": self.config.is_operator(event.user),
         });
         match self.backend.social_propose(&propose_body).await {
             Ok(ProposeOutcome::Authorized(prop)) => {
                 let (note, commitment) = self.background_note(&prop.background);
                 let mention = commitment.as_ref().and(self.config.notify_user);
                 let reply = response_reply(prop.response, &note);
-                let sent = self.backend.reply(&item.event, reply, mention).await;
+                let sent = self.backend.reply(&event, reply, mention).await;
                 if let (Some(commitment), Some(sent)) = (commitment, sent) {
                     self.claim_promise(&commitment, sent).await;
                 }
                 self.record_and_verify(SocialVerification::delivered(
                     prop.proposal_id,
                     prop.turn_id,
-                    item.event.channel,
-                    item.event.guild,
-                    Some(item.event.id),
+                    event.channel,
+                    event.guild,
+                    Some(event.id),
                     prop.response_digest,
                     sent,
                     "discord_send_failed",
@@ -1334,9 +1558,9 @@ impl<B: Backend> Bridge<B> {
                 .await;
             }
             Ok(ProposeOutcome::Rejected { reason_code, .. }) => {
-                self.remove_pending_inbound(item.event.id).await;
+                self.remove_pending_inbound(event.id).await;
                 self.say(
-                    &item.event,
+                    &event,
                     format!(
                         "ポリシー制限（{reason_code}）により、この宛先・内容では送信できません。"
                     ),
@@ -1344,24 +1568,127 @@ impl<B: Backend> Bridge<B> {
                 .await;
             }
             Ok(ProposeOutcome::Unsupported) => {
-                let res = self.backend.talk(&item.text, &item.subject).await;
-                self.remove_pending_inbound(item.event.id).await;
+                let res = self.backend.talk(&text, &subject).await;
+                self.remove_pending_inbound(event.id).await;
                 match res {
                     Ok(talk) => {
                         let (note, commitment) = self.background_note(&talk.background);
                         let mention = commitment.as_ref().and(self.config.notify_user);
                         let reply = response_reply(talk.response, &note);
-                        let sent = self.backend.reply(&item.event, reply, mention).await;
+                        let sent = self.backend.reply(&event, reply, mention).await;
                         if let (Some(commitment), Some(sent)) = (commitment, sent) {
                             self.claim_promise(&commitment, sent).await;
                         }
                     }
-                    Err(ResidentError) => self.say(&item.event, FAILURE).await,
+                    Err(ResidentError) => self.say(&event, FAILURE).await,
                 }
             }
             Err(ResidentError) => {
-                self.remove_pending_inbound(item.event.id).await;
-                self.say(&item.event, FAILURE).await;
+                self.remove_pending_inbound(event.id).await;
+                self.say(&event, FAILURE).await;
+            }
+        }
+    }
+    async fn answer_interaction(
+        &self,
+        cmd: SlashCommand,
+        text: String,
+        subject: String,
+        ack: oneshot::Receiver<bool>,
+    ) {
+        if !ack.await.unwrap_or(false) {
+            return;
+        }
+        let propose_body = json!({
+            "action": "propose",
+            "user_app": true,
+            "guild_id": cmd.guild,
+            "channel_id": cmd.channel,
+            "user_id": cmd.user,
+            "message_id": cmd.id,
+            "message": text,
+            "subject": subject,
+            "visibility": self.config.interaction_visibility(cmd.public),
+            "is_operator": self.config.is_operator(cmd.user),
+        });
+        match self.backend.social_propose(&propose_body).await {
+            Ok(ProposeOutcome::Authorized(prop)) => {
+                // Never leak internal background task IDs or operator mentions into public replies.
+                let (note, commitment) = if cmd.public {
+                    (String::new(), None)
+                } else {
+                    self.background_note(&prop.background)
+                };
+                let mention = if cmd.public {
+                    None
+                } else {
+                    commitment.as_ref().and(self.config.notify_user)
+                };
+                let reply = response_reply(prop.response, &note);
+                let sent = self
+                    .backend
+                    .interaction_edit(&cmd.token, reply, mention)
+                    .await;
+                if let (Some(commitment), Some(sent)) = (commitment, sent) {
+                    self.claim_promise(&commitment, sent).await;
+                }
+                self.record_and_verify(SocialVerification::delivered(
+                    prop.proposal_id,
+                    prop.turn_id,
+                    cmd.channel,
+                    cmd.guild,
+                    Some(cmd.id),
+                    prop.response_digest,
+                    sent,
+                    "discord_send_failed",
+                ))
+                .await;
+            }
+            Ok(ProposeOutcome::Rejected { reason_code, .. }) => {
+                let _ = self
+                    .backend
+                    .interaction_edit(
+                        &cmd.token,
+                        Reply::Text(format!(
+                            "ポリシー制限（{reason_code}）により、この宛先・内容では送信できません。"
+                        )),
+                        None,
+                    )
+                    .await;
+            }
+            Ok(ProposeOutcome::Unsupported) => match self.backend.talk(&text, &subject).await {
+                Ok(talk) => {
+                    let (note, commitment) = if cmd.public {
+                        (String::new(), None)
+                    } else {
+                        self.background_note(&talk.background)
+                    };
+                    let mention = if cmd.public {
+                        None
+                    } else {
+                        commitment.as_ref().and(self.config.notify_user)
+                    };
+                    let reply = response_reply(talk.response, &note);
+                    let sent = self
+                        .backend
+                        .interaction_edit(&cmd.token, reply, mention)
+                        .await;
+                    if let (Some(commitment), Some(sent)) = (commitment, sent) {
+                        self.claim_promise(&commitment, sent).await;
+                    }
+                }
+                Err(ResidentError) => {
+                    let _ = self
+                        .backend
+                        .interaction_edit(&cmd.token, Reply::Text(FAILURE.into()), None)
+                        .await;
+                }
+            },
+            Err(ResidentError) => {
+                let _ = self
+                    .backend
+                    .interaction_edit(&cmd.token, Reply::Text(FAILURE.into()), None)
+                    .await;
             }
         }
     }
@@ -1417,6 +1744,9 @@ impl<B: Backend> Bridge<B> {
         }
     }
     async fn poll_initiative_outbox(&self) -> Result<(), ResidentError> {
+        let Some(configured_guild) = self.config.guild else {
+            return Ok(());
+        };
         if self.config.initiative_channels.is_empty() {
             return Ok(());
         }
@@ -1448,7 +1778,7 @@ impl<B: Backend> Bridge<B> {
             let mention_ok = mention_user.is_none_or(|uid| {
                 self.config.users.contains(&uid) || self.config.notify_user == Some(uid)
             });
-            if guild_id != Some(self.config.guild)
+            if guild_id != Some(configured_guild)
                 || !self.config.initiative_channels.contains(&channel_id)
                 || !mention_ok
                 || response.trim().is_empty()
@@ -1812,6 +2142,39 @@ pub fn message_builder(
     ));
     apply_reply(builder, reply, mention)
 }
+/// Immediate response builder for rejected or invalid slash commands.
+pub fn interaction_response_builder(text: &str, ephemeral: bool) -> CreateInteractionResponse {
+    let mut flags = InteractionResponseFlags::SUPPRESS_EMBEDS;
+    if ephemeral {
+        flags |= InteractionResponseFlags::EPHEMERAL;
+    }
+    CreateInteractionResponse::Message(
+        CreateInteractionResponseMessage::new()
+            .content(text)
+            .allowed_mentions(CreateAllowedMentions::new())
+            .flags(flags),
+    )
+}
+/// Deferred ACK builder for slash commands (within Discord's 3-second window).
+pub fn interaction_defer_builder(ephemeral: bool) -> CreateInteractionResponse {
+    CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new().ephemeral(ephemeral))
+}
+/// Edit builder for the deferred original interaction response.
+pub fn interaction_edit_builder(reply: &Reply, mention: Option<u64>) -> EditInteractionResponse {
+    let mut mentions = CreateAllowedMentions::new();
+    if let Some(user) = mention {
+        mentions = mentions.users([UserId::new(user)]);
+    }
+    let builder = EditInteractionResponse::new()
+        .allowed_mentions(mentions)
+        .flags(MessageFlags::SUPPRESS_EMBEDS);
+    match reply {
+        Reply::Text(text) => builder.content(text),
+        Reply::File { body, note } => builder
+            .content(format!("長い応答をファイルにまとめました。{note}"))
+            .new_attachment(response_attachment(body)),
+    }
+}
 pub struct LiveBackend {
     pub http: Arc<Http>,
     pub resident: Resident,
@@ -1826,6 +2189,44 @@ impl Backend for LiveBackend {
             .await;
         if result.is_err() {
             eprintln!("Discord reply failed");
+        }
+        result.ok().map(|m| m.id.get())
+    }
+    async fn interaction_reply(
+        &self,
+        interaction_id: u64,
+        token: &str,
+        text: &str,
+        ephemeral: bool,
+    ) -> bool {
+        let result = interaction_response_builder(text, ephemeral)
+            .execute(&self.http, (InteractionId::new(interaction_id), token))
+            .await;
+        if result.is_err() {
+            eprintln!("Discord interaction reply failed");
+        }
+        result.is_ok()
+    }
+    async fn interaction_defer(&self, interaction_id: u64, token: &str, ephemeral: bool) -> bool {
+        let result = interaction_defer_builder(ephemeral)
+            .execute(&self.http, (InteractionId::new(interaction_id), token))
+            .await;
+        if result.is_err() {
+            eprintln!("Discord interaction defer failed");
+        }
+        result.is_ok()
+    }
+    async fn interaction_edit(
+        &self,
+        token: &str,
+        reply: Reply,
+        mention: Option<u64>,
+    ) -> Option<u64> {
+        let result = interaction_edit_builder(&reply, mention)
+            .execute(&self.http, token)
+            .await;
+        if result.is_err() {
+            eprintln!("Discord interaction edit failed");
         }
         result.ok().map(|m| m.id.get())
     }
@@ -1949,6 +2350,11 @@ mod tests {
     #[derive(Default)]
     struct Mock {
         replies: Mutex<Vec<(u64, Reply, Option<u64>)>>,
+        interaction_replies: Mutex<Vec<(u64, String, bool)>>,
+        interaction_defers: Mutex<Vec<(u64, bool)>>,
+        interaction_edits: Mutex<Vec<(String, Reply, Option<u64>)>>,
+        interaction_defer_fail: AtomicBool,
+        interaction_edit_fail: AtomicBool,
         sent: AtomicU64,
         notices: Mutex<Vec<String>>,
         social_posts: Mutex<Vec<(u64, Reply, Option<u64>)>>,
@@ -1996,6 +2402,47 @@ mod tests {
                 None
             } else {
                 Some(self.sent.fetch_add(1, Ordering::SeqCst) + 600)
+            }
+        }
+        async fn interaction_reply(
+            &self,
+            interaction_id: u64,
+            _token: &str,
+            text: &str,
+            ephemeral: bool,
+        ) -> bool {
+            self.interaction_replies
+                .lock()
+                .await
+                .push((interaction_id, text.to_owned(), ephemeral));
+            true
+        }
+        async fn interaction_defer(
+            &self,
+            interaction_id: u64,
+            _token: &str,
+            ephemeral: bool,
+        ) -> bool {
+            self.interaction_defers
+                .lock()
+                .await
+                .push((interaction_id, ephemeral));
+            !self.interaction_defer_fail.load(Ordering::SeqCst)
+        }
+        async fn interaction_edit(
+            &self,
+            token: &str,
+            reply: Reply,
+            mention: Option<u64>,
+        ) -> Option<u64> {
+            self.interaction_edits
+                .lock()
+                .await
+                .push((token.to_owned(), reply, mention));
+            if self.interaction_edit_fail.load(Ordering::SeqCst) {
+                None
+            } else {
+                Some(self.sent.fetch_add(1, Ordering::SeqCst) + 900)
             }
         }
         async fn notice(&self, text: &str) -> Option<u64> {
@@ -3189,5 +3636,252 @@ mod tests {
             .unwrap();
         let req = server.await.unwrap();
         assert!(req.starts_with("POST /v1/social/verify "));
+    }
+    fn user_app_config() -> Config {
+        Config::parse(|key| {
+            match key {
+                "DISCORD_BOT_TOKEN" => "fake",
+                "DISCORD_ALLOWED_USER_IDS" => "20",
+                "DISCORD_OPERATOR_SUBJECT" => "eightman",
+                _ => "",
+            }
+            .into()
+        })
+        .unwrap()
+    }
+    fn slash(id: u64, user: u64, guild: Option<u64>, channel: u64, message: &str, public: bool) -> SlashCommand {
+        SlashCommand {
+            id,
+            token: format!("tok-{id}"),
+            command: SLASH_COMMAND_NAME.into(),
+            guild,
+            channel,
+            user,
+            bot: false,
+            message: message.into(),
+            public,
+        }
+    }
+    #[test]
+    fn application_command_supports_user_and_guild_installs() {
+        let cmds = application_commands();
+        assert_eq!(cmds.len(), 1);
+        let body = serde_json::to_value(&cmds[0]).unwrap();
+        assert_eq!(body["name"], json!("mio"));
+        assert_eq!(body["integration_types"], json!([0, 1]));
+        assert_eq!(body["contexts"], json!([0, 1, 2]));
+        let opts = body["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0]["name"], json!("message"));
+        assert_eq!(opts[0]["required"], json!(true));
+        assert_eq!(opts[1]["name"], json!("public"));
+        assert_eq!(opts[1]["required"], json!(false));
+    }
+    #[test]
+    fn user_app_only_config_parses_and_fails_closed() {
+        let cfg = user_app_config();
+        assert_eq!(cfg.guild, None);
+        assert!(cfg.channels.is_empty());
+        assert!(!cfg.notifies());
+        assert_eq!(cfg.intents(), GatewayIntents::empty());
+        assert_eq!(cfg.operator_subject.as_deref(), Some("eightman"));
+        assert!(!cfg.allows(&event(1, 20, "<@99> hello")));
+        assert!(cfg.allows_interaction(&slash(1, 20, None, 500, "hi", false)));
+        assert!(!cfg.allows_interaction(&slash(1, 21, None, 500, "hi", false)));
+
+        // Guild mode still keeps guild intents.
+        assert_eq!(config().intents(), INTENTS);
+
+        // Partial guild/channel configuration must fail closed.
+        assert!(
+            Config::parse(|k| match k {
+                "DISCORD_BOT_TOKEN" => "fake",
+                "DISCORD_GUILD_ID" => "10",
+                "DISCORD_ALLOWED_USER_IDS" => "20",
+                _ => "",
+            }
+            .into())
+            .is_err()
+        );
+        assert!(
+            Config::parse(|k| match k {
+                "DISCORD_BOT_TOKEN" => "fake",
+                "DISCORD_ALLOWED_CHANNEL_IDS" => "30",
+                "DISCORD_ALLOWED_USER_IDS" => "20",
+                _ => "",
+            }
+            .into())
+            .is_err()
+        );
+        for extra in [
+            "DISCORD_PUBLIC_CHANNEL_IDS",
+            "DISCORD_INITIATIVE_CHANNEL_IDS",
+            "DISCORD_NOTIFY_CHANNEL_ID",
+        ] {
+            assert!(
+                Config::parse(|k| match k {
+                    "DISCORD_BOT_TOKEN" => "fake".into(),
+                    "DISCORD_ALLOWED_USER_IDS" => "20".into(),
+                    key if key == extra => "30".into(),
+                    _ => "".into(),
+                })
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn interaction_builders_preserve_mentions_flags_and_attachments() {
+        let ephem = serde_json::to_value(interaction_response_builder("ng", true)).unwrap();
+        assert_eq!(ephem["type"], json!(4));
+        assert_eq!(ephem["data"]["flags"], json!(4 | 64));
+        assert_eq!(
+            ephem["data"]["allowed_mentions"],
+            json!({"parse":[],"roles":[],"users":[]})
+        );
+
+        let defer_ephem = serde_json::to_value(interaction_defer_builder(true)).unwrap();
+        assert_eq!(defer_ephem["type"], json!(5));
+        assert_eq!(defer_ephem["data"]["flags"], json!(64));
+
+        let defer_pub = serde_json::to_value(interaction_defer_builder(false)).unwrap();
+        assert_eq!(defer_pub["type"], json!(5));
+        assert_eq!(defer_pub["data"]["flags"], json!(0));
+
+        let long_reply = response_reply("あ".repeat(1950), "");
+        assert!(matches!(long_reply, Reply::File { .. }));
+        let edit = serde_json::to_value(interaction_edit_builder(&long_reply, None)).unwrap();
+        assert_eq!(edit["flags"], json!(4));
+        assert_eq!(
+            edit["allowed_mentions"],
+            json!({"parse":[],"roles":[],"users":[]})
+        );
+        assert_eq!(
+            edit["attachments"][0]["filename"],
+            json!("mio-response.txt")
+        );
+    }
+    #[tokio::test]
+    async fn slash_command_dm_and_foreign_guild_ephemeral_and_public() {
+        let dir = std::env::temp_dir().join(format!(
+            "kamimusuhi-discord-user-app-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("social_gateway.json");
+
+        let mock = Arc::new(Mock::default());
+        *mock.talk_background.lock().await = Some(json!({
+            "state": "started",
+            "tasks": [{"id": "t1234567", "executor": "devin"}]
+        }));
+        let bridge = Bridge::with_state(
+            user_app_config(),
+            mock.clone(),
+            16,
+            NoticeState::default(),
+            SocialGatewayState::load(Some(state_path.clone())),
+        );
+        let worker = tokio::spawn(bridge.clone().run());
+
+        // Unauthorized user gets an immediate ephemeral rejection.
+        bridge
+            .handle_interaction(slash(1, 99, None, 500, "hello", false))
+            .await;
+        assert_eq!(mock.interaction_replies.lock().await.len(), 1);
+        assert!(mock.interaction_replies.lock().await[0].2);
+        assert!(mock.calls.lock().await.is_empty());
+
+        // Blank or oversized messages are rejected immediately.
+        bridge
+            .handle_interaction(slash(2, 20, None, 500, "   ", false))
+            .await;
+        bridge
+            .handle_interaction(slash(3, 20, None, 500, &"あ".repeat(11000), false))
+            .await;
+        assert_eq!(mock.interaction_replies.lock().await.len(), 3);
+        assert!(mock.calls.lock().await.is_empty());
+
+        // DM ephemeral invocation: private visibility, background note kept, operator subject shared.
+        let dm_cmd = slash(10, 20, None, 501, "DMから相談", false);
+        tokio::join!(
+            bridge.handle_interaction(dm_cmd.clone()),
+            bridge.handle_interaction(dm_cmd)
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while mock.social_verifies.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        {
+            let defers = mock.interaction_defers.lock().await;
+            assert_eq!(defers.as_slice(), [(10, true)]);
+            let props = mock.social_proposals.lock().await;
+            assert_eq!(props.len(), 1);
+            assert_eq!(props[0]["user_app"], json!(true));
+            assert_eq!(props[0]["guild_id"], Value::Null);
+            assert_eq!(props[0]["visibility"], json!("private"));
+            assert_eq!(props[0]["subject"], json!("eightman"));
+            let edits = mock.interaction_edits.lock().await;
+            assert_eq!(edits.len(), 1);
+            assert!(
+                matches!(&edits[0].1, Reply::Text(t) if t.contains("DMから相談") && t.contains("裏で実行中：t1234567"))
+            );
+            let verifies = mock.social_verifies.lock().await;
+            assert_eq!(verifies[0]["verified"], json!(true));
+            assert_eq!(verifies[0]["discord_message_id"], json!(900));
+        }
+
+        // Foreign guild public invocation: non-ephemeral, public visibility, internal background note suppressed.
+        bridge
+            .handle_interaction(slash(11, 20, Some(777), 502, "他サーバーで公開返答", true))
+            .await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while mock.social_verifies.lock().await.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        {
+            let defers = mock.interaction_defers.lock().await;
+            assert_eq!(defers[1], (11, false));
+            let props = mock.social_proposals.lock().await;
+            assert_eq!(props[1]["user_app"], json!(true));
+            assert_eq!(props[1]["guild_id"], json!(777));
+            assert_eq!(props[1]["visibility"], json!("public"));
+            let edits = mock.interaction_edits.lock().await;
+            assert_eq!(edits[1].1, Reply::Text("他サーバーで公開返答".into()));
+            assert_eq!(edits[1].2, None);
+        }
+
+        // Fallback to /v1/kamimusuhi/talk when resident social endpoint is unavailable.
+        mock.social_unsupported.store(true, Ordering::SeqCst);
+        bridge
+            .handle_interaction(slash(12, 20, None, 503, "フォールバック確認", true))
+            .await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while mock.interaction_edits.lock().await.len() < 3 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            mock.interaction_edits.lock().await[2].1,
+            Reply::Text("フォールバック確認".into())
+        );
+
+        // Persisted gateway state must never contain interaction tokens.
+        let persisted = std::fs::read_to_string(&state_path).unwrap();
+        assert!(!persisted.contains("tok-10"), "{persisted}");
+        assert!(!persisted.contains("tok-11"), "{persisted}");
+        let saved: Value = serde_json::from_str(&persisted).unwrap();
+        assert!(saved["pending_inbound"].as_array().unwrap().is_empty());
+
+        worker.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

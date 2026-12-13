@@ -98,6 +98,7 @@ pub struct SocialCandidate {
     pub user_id: Option<u64>,
     pub mention_user_id: Option<u64>,
     pub visibility: String,
+    pub user_app: bool,
     pub text: Option<String>,
     pub social_memory: Option<Value>,
     pub initiative: Option<InitiativeTrigger>,
@@ -200,28 +201,41 @@ impl SocialPolicyGate {
                 "social embodiment is disabled",
             ));
         }
-        // Destination: no DMs, guild must match when configured, channel must be allowlisted.
-        let Some(guild_id) = candidate.guild_id else {
-            return Err(PolicyRejection::new(
-                "SOCIAL_POLICY_DM_FORBIDDEN",
-                "direct messages are forbidden",
-            ));
-        };
-        if let Some(expected_guild) = config.guild_id
-            && expected_guild != guild_id
-        {
-            return Err(PolicyRejection::new(
-                "SOCIAL_POLICY_GUILD_MISMATCH",
-                format!("guild {guild_id} does not match configured guild"),
-            ));
-        }
-        if config.allowed_channel_ids.is_empty()
-            || !config.allowed_channel_ids.contains(&candidate.channel_id)
-        {
-            return Err(PolicyRejection::new(
-                "SOCIAL_POLICY_CHANNEL_NOT_ALLOWED",
-                format!("channel {} is not allowlisted", candidate.channel_id),
-            ));
+        // Destination: user-app reactive commands from allowlisted users may
+        // originate from any guild/DM/group DM when enabled; guild messages and
+        // proactive initiatives remain strictly bound to the configured guild
+        // and channel allowlists.
+        let user_app_reactive = candidate.user_app && candidate.kind == SocialKind::Reactive;
+        if user_app_reactive {
+            if !config.allow_user_app {
+                return Err(PolicyRejection::new(
+                    "SOCIAL_POLICY_USER_APP_DISABLED",
+                    "user-installed app commands are disabled",
+                ));
+            }
+        } else {
+            let Some(guild_id) = candidate.guild_id else {
+                return Err(PolicyRejection::new(
+                    "SOCIAL_POLICY_DM_FORBIDDEN",
+                    "direct messages are forbidden",
+                ));
+            };
+            if let Some(expected_guild) = config.guild_id
+                && expected_guild != guild_id
+            {
+                return Err(PolicyRejection::new(
+                    "SOCIAL_POLICY_GUILD_MISMATCH",
+                    format!("guild {guild_id} does not match configured guild"),
+                ));
+            }
+            if config.allowed_channel_ids.is_empty()
+                || !config.allowed_channel_ids.contains(&candidate.channel_id)
+            {
+                return Err(PolicyRejection::new(
+                    "SOCIAL_POLICY_CHANNEL_NOT_ALLOWED",
+                    format!("channel {} is not allowlisted", candidate.channel_id),
+                ));
+            }
         }
         if candidate.kind == SocialKind::Initiative
             && !config
@@ -374,8 +388,7 @@ impl SocialPolicyGate {
                     "candidate contains forbidden credential or private path marker",
                 ));
             }
-            let is_public = config.public_channel_ids.contains(&candidate.channel_id)
-                || candidate.visibility == "public";
+            let is_public = is_public_delivery(config, candidate);
             if is_public {
                 if let Some(sm) = &candidate.social_memory {
                     let vis = sm.get("visibility").and_then(Value::as_str);
@@ -454,9 +467,7 @@ impl SocialPolicyGate {
             }
         }
 
-        let effective_visibility = if config.public_channel_ids.contains(&candidate.channel_id)
-            || candidate.visibility == "public"
-        {
+        let effective_visibility = if is_public_delivery(config, candidate) {
             "public".to_owned()
         } else {
             "private".to_owned()
@@ -468,6 +479,15 @@ impl SocialPolicyGate {
             visibility: effective_visibility,
             authorized_at: now,
         })
+    }
+}
+
+fn is_public_delivery(config: &SocialConfig, candidate: &SocialCandidate) -> bool {
+    if candidate.user_app && candidate.kind == SocialKind::Reactive {
+        candidate.visibility == "public"
+    } else {
+        config.public_channel_ids.contains(&candidate.channel_id)
+            || candidate.visibility == "public"
     }
 }
 
@@ -793,8 +813,19 @@ fn run_retention_now(shared: &Shared, config: &SocialConfig) -> (u16, Value) {
     }
 }
 
-fn effective_visibility(config: &SocialConfig, channel_id: u64, requested: Option<&str>) -> String {
-    if config.public_channel_ids.contains(&channel_id) || requested == Some("public") {
+fn effective_visibility(
+    config: &SocialConfig,
+    channel_id: u64,
+    requested: Option<&str>,
+    user_app: bool,
+) -> String {
+    if user_app {
+        if requested == Some("public") {
+            "public".to_owned()
+        } else {
+            "private".to_owned()
+        }
+    } else if config.public_channel_ids.contains(&channel_id) || requested == Some("public") {
         "public".to_owned()
     } else {
         "private".to_owned()
@@ -856,7 +887,9 @@ fn handle_propose(shared: &Shared, config: &SocialConfig, request: &Value) -> (u
     let message_id = request["message_id"].as_u64();
     let mention_user_id = request["mention_user_id"].as_u64();
     let is_operator = request["is_operator"].as_bool().unwrap_or(false);
-    let visibility = effective_visibility(config, channel_id, request["visibility"].as_str());
+    let user_app = request["user_app"].as_bool().unwrap_or(false);
+    let visibility =
+        effective_visibility(config, channel_id, request["visibility"].as_str(), user_app);
     let subject = request["subject"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -871,6 +904,7 @@ fn handle_propose(shared: &Shared, config: &SocialConfig, request: &Value) -> (u
         user_id,
         mention_user_id,
         visibility: visibility.clone(),
+        user_app,
         text: None,
         social_memory: None,
         initiative: None,
@@ -902,6 +936,7 @@ fn handle_propose(shared: &Shared, config: &SocialConfig, request: &Value) -> (u
         "reply_to_message_id": message_id,
         "visibility": visibility,
         "is_operator": is_operator,
+        "user_app": user_app,
     });
     let (status, reply) = crate::dialogue::run_social_turn(
         shared,
@@ -927,6 +962,7 @@ fn handle_propose(shared: &Shared, config: &SocialConfig, request: &Value) -> (u
         user_id,
         mention_user_id,
         visibility: visibility.clone(),
+        user_app,
         text: Some(response_text.clone()),
         social_memory: social_memory.clone(),
         initiative: None,
@@ -1089,7 +1125,7 @@ pub fn process_initiative(
         );
     };
     let now = unix_now();
-    let visibility = effective_visibility(config, channel_id, None);
+    let visibility = effective_visibility(config, channel_id, None, false);
     let precheck = SocialCandidate {
         kind: SocialKind::Initiative,
         guild_id: config.guild_id,
@@ -1097,6 +1133,7 @@ pub fn process_initiative(
         user_id: None,
         mention_user_id,
         visibility: visibility.clone(),
+        user_app: false,
         text: None,
         social_memory: None,
         initiative: Some(trigger.clone()),
@@ -1154,6 +1191,7 @@ pub fn process_initiative(
         user_id: None,
         mention_user_id,
         visibility: visibility.clone(),
+        user_app: false,
         text: Some(response_text.clone()),
         social_memory: social_memory.clone(),
         initiative: Some(trigger.clone()),
@@ -1497,6 +1535,7 @@ mod tests {
     fn test_social_config(findings_path: Option<PathBuf>) -> SocialConfig {
         SocialConfig {
             enabled: true,
+            allow_user_app: true,
             guild_id: Some(100),
             allowed_channel_ids: vec![200, 201],
             public_channel_ids: vec![201],
@@ -1523,6 +1562,7 @@ mod tests {
             user_id: Some(300),
             mention_user_id: None,
             visibility: visibility.to_owned(),
+            user_app: false,
             text: Some(text.to_owned()),
             social_memory: Some(json!({
                 "visibility": visibility,
@@ -1545,6 +1585,7 @@ mod tests {
             user_id: None,
             mention_user_id: None,
             visibility: "private".to_owned(),
+            user_app: false,
             text: Some(text.to_owned()),
             social_memory: None,
             initiative: Some(InitiativeTrigger {
@@ -2052,5 +2093,97 @@ done\n"
         assert_eq!(del["ok"], json!(true));
         let log2 = std::fs::read_to_string(&log_path).expect("log");
         assert!(log2.contains("\"action\":\"social_redact\""), "{log2}");
+    }
+
+    #[test]
+    fn policy_gate_handles_user_app_boundaries() {
+        let mut cfg = test_social_config(None);
+        let mut state = SocialPersistedState::default();
+        let now = 1_700_000_000;
+
+        // Allowed user via user-app in a DM or foreign guild succeeds (ephemeral private).
+        let mut dm_app = reactive_candidate(999, "private", "了解しました。");
+        dm_app.guild_id = None;
+        dm_app.user_app = true;
+        dm_app.social_memory = Some(json!({
+            "visibility": "private",
+            "self_history": {"relationship_memories": 2}
+        }));
+        let receipt =
+            SocialPolicyGate::authorize_proposal(&cfg, &mut state, &dm_app, "u1".into(), now)
+                .expect("user-app DM allowed");
+        assert_eq!(receipt.visibility, "private");
+
+        // Ephemeral user-app in a public channel stays private.
+        let mut pub_chan_ephemeral = reactive_candidate(201, "private", "内緒の返事です。");
+        pub_chan_ephemeral.user_app = true;
+        pub_chan_ephemeral.social_memory = Some(json!({
+            "visibility": "private",
+            "self_history": {"relationship_memories": 1}
+        }));
+        let receipt_ephem = SocialPolicyGate::authorize_proposal(
+            &cfg,
+            &mut state,
+            &pub_chan_ephemeral,
+            "u2".into(),
+            now,
+        )
+        .expect("ephemeral in public channel stays private");
+        assert_eq!(receipt_ephem.visibility, "private");
+
+        // Public user-app reply still blocks relationship/private memory leaks.
+        let mut foreign_pub_leak = reactive_candidate(888, "public", "公開の返事です。");
+        foreign_pub_leak.guild_id = Some(777);
+        foreign_pub_leak.user_app = true;
+        foreign_pub_leak.social_memory = Some(json!({
+            "visibility": "private",
+            "self_history": {"relationship_memories": 1}
+        }));
+        assert_eq!(
+            SocialPolicyGate::authorize_proposal(
+                &cfg,
+                &mut state,
+                &foreign_pub_leak,
+                "u3".into(),
+                now
+            )
+            .unwrap_err()
+            .code,
+            "SOCIAL_POLICY_PRIVATE_MEMORY_IN_PUBLIC_CHANNEL"
+        );
+
+        // Unauthorized user is still rejected even via user-app.
+        let mut bad_user = dm_app.clone();
+        bad_user.channel_id = 887;
+        bad_user.user_id = Some(999);
+        assert_eq!(
+            SocialPolicyGate::authorize_proposal(&cfg, &mut state, &bad_user, "u4".into(), now)
+                .unwrap_err()
+                .code,
+            "SOCIAL_POLICY_USER_NOT_ALLOWED"
+        );
+
+        // Proactive initiative can never bypass DM/channel guardrails via user_app.
+        let mut bad_init =
+            initiative_candidate("commitment:u1:done", "commitment_outcome", "done", "報告");
+        bad_init.guild_id = None;
+        bad_init.user_app = true;
+        assert_eq!(
+            SocialPolicyGate::authorize_proposal(&cfg, &mut state, &bad_init, "u5".into(), now)
+                .unwrap_err()
+                .code,
+            "SOCIAL_POLICY_DM_FORBIDDEN"
+        );
+
+        // Explicit opt-out disables user-app commands.
+        cfg.allow_user_app = false;
+        let mut disabled = dm_app;
+        disabled.channel_id = 886;
+        assert_eq!(
+            SocialPolicyGate::authorize_proposal(&cfg, &mut state, &disabled, "u6".into(), now)
+                .unwrap_err()
+                .code,
+            "SOCIAL_POLICY_USER_APP_DISABLED"
+        );
     }
 }

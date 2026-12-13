@@ -115,7 +115,13 @@ impl ProcessCommand {
         if started.elapsed() >= timeout {
             return Err(ConversationError::Timeout);
         }
-        let child = Command::new(&self.program)
+        // set_turn() changes the long-lived host's memory, not its environment.
+        // Forward the active turn explicitly when crossing the process boundary.
+        let mut command = Command::new(&self.program);
+        if let Some(turn) = kamimusuhi_resource_http::http::current_turn() {
+            command.env(kamimusuhi_resource_http::http::TURN_ENV, turn);
+        }
+        let child = command
             .args(&self.args)
             .process_group(0)
             .stdin(Stdio::from(OwnedFd::from(child_input)))
@@ -123,6 +129,9 @@ impl ProcessCommand {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| ConversationError::Transport)?;
+        // Command retains its Stdio handles after spawn. Close our copies
+        // now so the parent observes EOF as soon as the worker exits.
+        drop(command);
         // Declared after admission: it is dropped and reaped before admission
         // is released, including early errors and unwinding.
         let mut child = ChildGuard {

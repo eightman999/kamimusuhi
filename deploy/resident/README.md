@@ -56,9 +56,8 @@ Nightly Sleep / Replay と学習器官の本番昇格はまだ完了していま
 
 ## Routing
 
-自動 routing（`kamimusuhi` / `auto`）は、設定順をそのまま試すのではなく
-runtime と共通の `RouteGate` で候補を絞ってから実行する。判定順は
-**privacy → context/TPM → live health → billing class → latency**。
+自動 routing（`kamimusuhi` / `auto`）は runtime と共通の `RouteGate` でプライバシー、文脈長、稼働状況などを確認する。
+生成候補の用途別優先度、課金区分の順位、空き状況が同じときは、[評価済みの回答の採用率と実応答時間](../../docs/implementation/resident-generation-quality.md)を使う。
 persona / memory を含む通常の対話は既定で private とし、
 `privacy_ok_for_private_memory=true` を明示した tier だけに送る。
 
@@ -71,7 +70,7 @@ persona / memory を含む通常の対話は既定で private とし、
 - model 名で `hai` や `hai/glm-5.3` のようにtierを強制できるが、local-only / privacy wall / production cost guard は迂回できない。
 - `stream: true` は完成応答を SSE として返す（逐次生成ではない）。
 - lane は `kamimusuhi_route_lane` のヒントを使い、指定がなければ要求の形で決まる。tool 呼び出しが必須または最後が tool 結果なら `TOOL_TASK`、推定16kトークン以上なら `MEMORY_HEAVY`、最後の発言が既定200字を超えるなら `DEEP_REASONING`、それ以外は `FAST_CHAT`。`supports_tools: false` の tier は tool が必須の要求に使わず、必須の呼び出しを欠く実応答は次の候補へ回す。
-- 同じ優先度・費用区分では lane ごとの実応答時間で並べ、未計測または計測の古い候補にも試行機会を残す。非ストリーミングの応答時間は TTFT と分けて扱う。
+- 生成の評価が4件以上ある場合は用途別の未採用率を10ポイント単位で考慮し、同順位なら実応答時間で並べる。未計測または計測の古い候補にも試行機会を残す。非ストリーミングの応答時間は TTFT と分けて扱う。
 - tier の `prefer_lanes`（例 `["FAST_CHAT"]`）は、その lane で billing class より前に置く。privacy / health / cost guard はそのまま効く。
 - tier の `extra_body` はプロバイダ固有の項目を足し（例 gpt-oss の `reasoning_effort`）、`strip_fields` は未知の項目を拒否するAPI向けに項目を消す（例 `chat_template_kwargs`）。`model` / `stream` / `messages` は変えられない。
 
@@ -387,6 +386,10 @@ journalctl -u kamimusuhi-resident -f
 ```
 
 `status` は Pi / llm_master（peer の /health とGPU）/ routing tier / NAS（書込probe・spool backlog・最終同期）/ HAI（API疎通・残高）/ K-CORE / snapshot を表示する。
+
+## Android から使う
+
+[澪 for Android](../../android/README.md) は Web 版と同じ `subject` で履歴を開く。会話、音声入出力、テキスト共有、記憶の確認、フィード、承認、目標の再開と新着通知に対応する。運用者向けの端末で使用する。
 
 ## Dashboard（記憶・思考・タスクの閲覧）
 

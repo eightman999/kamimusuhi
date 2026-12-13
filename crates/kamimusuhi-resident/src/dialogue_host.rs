@@ -65,6 +65,8 @@ pub enum HostError {
     /// The child answered, but with a protocol `{"error": ...}` document —
     /// the second field is the child's stderr tail.
     Child(String, Vec<String>),
+    /// A validated gate refused the response; never retry as a dead host.
+    Refused(Value),
 }
 
 struct Host {
@@ -207,6 +209,9 @@ fn run_request(
                     continue;
                 };
                 if let Some(error) = doc.get("error").and_then(Value::as_str) {
+                    if error == "GATE_REFUSED" {
+                        return Err(HostError::Refused(doc));
+                    }
                     return Err(HostError::Child(error.to_owned(), host.stderr_tail()));
                 }
                 return Ok(doc);

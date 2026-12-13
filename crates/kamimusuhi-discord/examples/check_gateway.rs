@@ -1,6 +1,6 @@
 //! Read-only live probe: authenticate, receive READY, and disconnect.
 //! Uses the normal DISCORD_* environment; never runs the dialogue bridge.
-use kamimusuhi_discord::{Config, INTENTS};
+use kamimusuhi_discord::Config;
 use serenity::{
     async_trait,
     client::{Client, Context, EventHandler},
@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::Duration;
 
 struct Probe {
-    guild: u64,
+    guild: Option<u64>,
     ready: Arc<AtomicBool>,
     received: Arc<tokio::sync::Notify>,
 }
@@ -21,10 +21,11 @@ struct Probe {
 #[async_trait]
 impl EventHandler for Probe {
     async fn ready(&self, _: Context, event: Ready) {
-        self.ready.store(
-            event.guilds.iter().any(|guild| guild.id.get() == self.guild),
-            Ordering::SeqCst,
-        );
+        let ok = match self.guild {
+            Some(guild_id) => event.guilds.iter().any(|guild| guild.id.get() == guild_id),
+            None => event.application.id.get() > 0,
+        };
+        self.ready.store(ok, Ordering::SeqCst);
         self.received.notify_one();
     }
 }
@@ -37,7 +38,7 @@ async fn main() {
     });
     let ready = Arc::new(AtomicBool::new(false));
     let received = Arc::new(tokio::sync::Notify::new());
-    let mut client = Client::builder(&config.token, INTENTS)
+    let mut client = Client::builder(&config.token, config.intents())
         .event_handler(Probe {
             guild: config.guild,
             ready: ready.clone(),
@@ -56,8 +57,16 @@ async fn main() {
     }
     shards.shutdown_all().await;
     if !ready.load(Ordering::SeqCst) {
-        eprintln!("gateway probe failed: READY for the configured guild was not confirmed");
+        if config.guild.is_some() {
+            eprintln!("gateway probe failed: READY for the configured guild was not confirmed");
+        } else {
+            eprintln!("gateway probe failed: READY for user-app mode was not confirmed");
+        }
         std::process::exit(1);
     }
-    println!("Gateway READY and configured guild membership: PASS (no messages sent)");
+    if config.guild.is_some() {
+        println!("Gateway READY and configured guild membership: PASS (no messages sent)");
+    } else {
+        println!("Gateway READY (user-app mode): PASS (no messages sent)");
+    }
 }

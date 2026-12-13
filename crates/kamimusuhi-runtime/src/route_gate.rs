@@ -220,7 +220,7 @@ pub struct ProviderHealth {
     /// Per-lane observed outcomes. Chat outcomes are failures and successes;
     /// task lanes also carry deterministic quality samples (evaluation
     /// grades or verified completion) so executor and model choice can be
-    /// justified by measurement. Evidence only: selection never reads it.
+    /// justified by measurement. Resident chat ordering consumes only mature grades.
     pub lane_records: [LaneRecord; RouteLane::ALL.len()],
 }
 
@@ -228,14 +228,16 @@ pub struct ProviderHealth {
 ///
 /// Bounded to the most recent [`LANE_WINDOW`] samples by halving all counts
 /// when the window fills, so an old outage cannot dominate forever and a
-/// long-running node does not grow without limit. Purely a record: the
-/// route gate's ordering remains deterministic and does not consume it.
+/// long-running node does not grow without limit. Quality is a separate bounded sample: ungraded
+/// transport calls never dilute an evaluated response.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LaneRecord {
     pub samples: u32,
     pub successes: u32,
     pub quality_samples: u32,
     quality_sum: f64,
+    /// Only delayed chat grades age out. Task evaluation has its own cadence.
+    last_chat_grade: Option<Instant>,
 }
 
 /// Samples kept per provider × lane before the counts are halved.
@@ -266,14 +268,44 @@ impl LaneRecord {
         if self.samples >= LANE_WINDOW {
             self.samples /= 2;
             self.successes /= 2;
-            self.quality_samples /= 2;
-            self.quality_sum /= 2.0;
         }
         self.samples = self.samples.saturating_add(1);
         if ok {
             self.successes = self.successes.saturating_add(1);
         }
-        if let Some(quality) = quality.filter(|value| value.is_finite()) {
+        if let Some(quality) = quality {
+            self.observe_quality(quality);
+        }
+    }
+
+    /// A judge can arrive after the transport result. Do not count it as
+    /// another request or change health when the delivered answer needed work.
+    pub fn observe_chat_grade(&mut self, pass: bool, now: Instant) {
+        *self = self.fresh(now);
+        self.last_chat_grade = Some(now);
+        self.observe_quality(f64::from(pass));
+    }
+
+    fn fresh(mut self, now: Instant) -> Self {
+        // A tier demoted by a bad run must get another chance even if it
+        // receives no calls while healthy alternatives remain available.
+        if self
+            .last_chat_grade
+            .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(3600))
+        {
+            self.quality_sum = 0.0;
+            self.quality_samples = 0;
+            self.last_chat_grade = None;
+        }
+        self
+    }
+
+    fn observe_quality(&mut self, quality: f64) {
+        if quality.is_finite() {
+            if self.quality_samples >= LANE_WINDOW {
+                self.quality_samples /= 2;
+                self.quality_sum /= 2.0;
+            }
             self.quality_samples = self.quality_samples.saturating_add(1);
             self.quality_sum += quality.clamp(0.0, 1.0);
         }
@@ -318,7 +350,7 @@ impl ProviderHealth {
 
     /// The lane record for this provider, if anything was observed.
     pub fn lane_record(&self, lane: RouteLane) -> LaneRecord {
-        self.lane_records[lane.index()]
+        self.lane_records[lane.index()].fresh(Instant::now())
     }
 
     /// Record one outcome. `rate_limited` starts a cooldown; a success
@@ -411,10 +443,8 @@ impl RouteReason {
 /// The grounds behind one candidate's position: everything the gate used
 /// to place it, recorded so a route trace explains itself.
 ///
-/// This is evidence for the operator and for future learned routing; it is
-/// never an input to ordering. The ordering rules stay the fixed ones in
-/// [`RouteGate::select`], so replaying the same inputs yields the same
-/// order regardless of what the records say.
+/// The general gate ranks by constraints and latency. Resident chat can
+/// additionally rank comparable eligible tiers by the captured lane grades.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RouteGrounds {
     /// Why this candidate sits where it does.
@@ -472,6 +502,7 @@ pub struct LaneRecordGrounds {
     pub lane: Option<RouteLane>,
     pub samples: u32,
     pub success_rate_bps: Option<u16>,
+    pub quality_samples: u32,
     pub quality_bps: Option<u16>,
 }
 
@@ -670,7 +701,9 @@ impl RouteGate {
                 .map(|v| v as u64);
             let record = health
                 .get(spec.route_id())
-                .map_or_else(LaneRecord::default, |state| state.lane_record(lane));
+                .map_or_else(LaneRecord::default, |state| {
+                    state.lane_records[lane.index()].fresh(now)
+                });
             let health_grounds = health.get(spec.route_id()).map_or(
                 RouteHealthGrounds {
                     cooling_down: false,
@@ -708,6 +741,7 @@ impl RouteGate {
                         lane: Some(lane),
                         samples: record.samples,
                         success_rate_bps: record.success_rate_bps(),
+                        quality_samples: record.quality_samples,
                         quality_bps: record.quality_bps(),
                     },
                 },
@@ -1491,6 +1525,32 @@ mod tests {
                 .samples,
             0
         );
+    }
+
+    #[test]
+    fn delayed_grade_expiry_does_not_erase_transport_evidence() {
+        let now = Instant::now();
+        let mut record = LaneRecord::default();
+        for _ in 0..65 {
+            record.observe_chat_grade(false, now);
+        }
+        assert_eq!(record.quality_samples, 33);
+        for _ in 0..65 {
+            record.observe(true, None);
+        }
+        assert_eq!(record.quality_samples, 33);
+        assert_eq!(
+            record.fresh(now + Duration::from_secs(3599)).quality_bps(),
+            Some(0)
+        );
+        assert_eq!(
+            record.fresh(now + Duration::from_secs(3600)).quality_bps(),
+            None
+        );
+        record.observe_chat_grade(true, now + Duration::from_secs(3600));
+        assert_eq!(record.quality_samples, 1);
+        assert_eq!(record.quality_bps(), Some(10_000));
+        assert_eq!(record.samples, 33);
     }
 
     #[test]

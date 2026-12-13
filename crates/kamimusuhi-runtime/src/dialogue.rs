@@ -626,8 +626,56 @@ pub struct TurnC0 {
     pub metrics: kamimusuhi_core::c0::TurnMetrics,
 }
 
+/// Correlate an evaluated attempt with the local HTTP worker, even when two
+/// organs produce identical prose or a repair reuses the same provider.
+fn route_attempt(input: EvidenceId, provider: &str, attempt: u8) -> String {
+    json_digest(&serde_json::json!([input, provider, attempt]))
+}
+
+/// Only dimensions the evaluator actually judged contribute. The gate is
+/// a measure of first-pass suitability, not a claim of factual correctness.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteAssessment {
+    pub key: String,
+    pub digest: String,
+    pub selected: bool,
+    pub accepted: Option<bool>,
+}
+
+impl RouteAssessment {
+    fn new(input: EvidenceId, provider: &str, assessment: &ResponseAssessment) -> Self {
+        Self {
+            key: route_attempt(input, provider, assessment.attempt),
+            digest: assessment.candidate_digest.clone(),
+            selected: assessment.gate.decision == Decision::Accept,
+            accepted: assessed_outcome(assessment),
+        }
+    }
+}
+
+fn assessed_outcome(assessment: &ResponseAssessment) -> Option<bool> {
+    use crate::llm_jev::{AttributionAssessment, GroundingAssessment, TaskFitAssessment};
+    if assessment.gate.fallback
+        || assessment.selection.fallback
+        || assessment.task_fit == TaskFitAssessment::NotEvaluated
+        || assessment.grounding == GroundingAssessment::NotEvaluated
+        || assessment.attribution == AttributionAssessment::NotEvaluated
+    {
+        return None;
+    }
+    match assessment.gate.decision {
+        Decision::Accept => Some(true),
+        Decision::Retry | Decision::Reject => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct DialogueReply {
+    /// Private host protocol only. No raw candidates or judge payloads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route_assessments: Vec<RouteAssessment>,
     pub individual_id: IndividualId,
     pub session_id: SessionId,
     pub turn_id: TurnId,
@@ -882,6 +930,9 @@ pub struct DialogueSession {
     language_providers: BTreeMap<String, Arc<dyn LanguageProvider>>,
     language_candidates: Vec<LanguageProviderCandidate>,
     last_generated_candidates: Vec<GeneratedLanguageCandidate>,
+    // Kept until a successful reply takes them, or a refused turn reports
+    // them without any response through the private quiet protocol.
+    pub(crate) route_assessments: Vec<RouteAssessment>,
     last_generation_latency_ms: u64,
     /// The last assembled workspace, for `/context` inspection.
     last_context: Option<serde_json::Value>,
@@ -1100,6 +1151,7 @@ impl DialogueSession {
             language_providers,
             language_candidates,
             last_generated_candidates: Vec::new(),
+            route_assessments: Vec::new(),
             last_generation_latency_ms: 0,
             last_context: None,
             failure_cases: Vec::new(),
@@ -1372,6 +1424,11 @@ impl DialogueSession {
             let provider = Arc::clone(provider);
             let mut request = request.clone();
             request.cancellation = Some(cancellation.clone());
+            request.route_attempt = Some(route_attempt(
+                request.persona_input.input.evidence_id,
+                &provider_id,
+                0,
+            ));
             let failure_tx = tx.clone();
             let failure_id = provider_id.clone();
             let completed_id = provider_id.clone();
@@ -1515,7 +1572,12 @@ impl DialogueSession {
         })?;
         let provider = Arc::clone(provider);
         let id = provider_id.to_owned();
-        let request = request.clone();
+        let mut request = request.clone();
+        request.route_attempt = Some(route_attempt(
+            request.persona_input.input.evidence_id,
+            provider_id,
+            1,
+        ));
         let started = Instant::now();
         let attempt_result = if provider.is_process_isolated() {
             Ok(LanguageAttempt::generate(&id, provider.as_ref(), &request))
@@ -1709,6 +1771,7 @@ impl DialogueSession {
         social: crate::social::TurnSocialOptions,
         emit: impl FnOnce(&DialogueReply) -> std::io::Result<()>,
     ) -> Result<DialogueReply, RuntimeError> {
+        self.route_assessments.clear();
         let _identity_lease = runtime.lock_identity()?;
         self.ensure_session_identity(runtime)?;
         let manifest = runtime.identity_manifest()?;
@@ -2277,6 +2340,7 @@ impl DialogueSession {
             recent_turns: history.clone(),
             persona_input: input,
             cancellation: None,
+            route_attempt: None,
         };
         let generation_started = Instant::now();
         // One shared token per race: cancelled when the loop exits for any
@@ -2360,6 +2424,13 @@ impl DialogueSession {
                 &usage_candidates,
                 &mut decision_fallback,
             )?;
+            if kamimusuhi_resource_http::http::current_turn().is_some() {
+                self.route_assessments.push(RouteAssessment::new(
+                    input_evidence_id,
+                    &ready_results[selected_ready].provider_id,
+                    &candidate_assessment,
+                ));
+            }
             let base_index = language_results.len();
             language_results.extend(ready_results);
             let selected_index = base_index + selected_ready;
@@ -2496,6 +2567,13 @@ impl DialogueSession {
                     &usage_candidates,
                     &mut decision_fallback,
                 )?;
+            }
+            if attempt > 0 && kamimusuhi_resource_http::http::current_turn().is_some() {
+                self.route_assessments.push(RouteAssessment::new(
+                    input_evidence_id,
+                    &language_results[selected_index].provider_id,
+                    &assessment,
+                ));
             }
             if attempt > 0 || assessments.is_empty() {
                 assessments.push(assessment.clone());
@@ -2782,6 +2860,7 @@ impl DialogueSession {
         let include_social_fields =
             social.defer_delivery || social.social_context.is_some() || social.initiative.is_some();
         let reply = DialogueReply {
+            route_assessments: std::mem::take(&mut self.route_assessments),
             individual_id: self.individual_id,
             session_id: self.session_id,
             turn_id,

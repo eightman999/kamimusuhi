@@ -174,6 +174,7 @@ pub fn declaration(config: &Config) -> Result<Value, String> {
             "provider_capacity": capacity,
         },
         "router_implementation": hash(include_str!("router.rs")),
+        "turn_routes_implementation": hash(include_str!("turn_routes.rs")),
         "capacity_implementation": hash(include_str!("provider_capacity.rs")),
         "route_gate_implementation": hash(include_str!("../../kamimusuhi-runtime/src/route_gate.rs")),
     });

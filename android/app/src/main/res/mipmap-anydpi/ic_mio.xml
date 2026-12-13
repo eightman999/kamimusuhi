@@ -1,0 +1,9 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/portrait" />
+    <foreground>
+        <inset android:drawable="@drawable/mio_avatar" android:inset="12%" />
+    </foreground>
+    <monochrome>
+        <inset android:drawable="@drawable/ic_notice" android:inset="22%" />
+    </monochrome>
+</adaptive-icon>

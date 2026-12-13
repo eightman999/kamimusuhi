@@ -232,10 +232,8 @@ pub fn set_turn(turn: Option<&str>) {
     *TURN.write().unwrap_or_else(|p| p.into_inner()) = turn.map(str::to_owned);
 }
 
-fn turn_header(socket: &TcpStream) -> Option<String> {
-    if !socket.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
-        return None;
-    }
+/// Returns only validated ids suitable for forwarding into a one-shot provider worker.
+pub fn current_turn() -> Option<String> {
     let turn = TURN
         .read()
         .unwrap_or_else(|p| p.into_inner())
@@ -247,6 +245,24 @@ fn turn_header(socket: &TcpStream) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
     .then_some(turn)
+}
+
+/// Only a one-shot worker sets this. Like TURN_HEADER this is never sent to
+/// a remote or TLS peer. The opaque generation key contains no prompt text.
+pub const STAGE_HEADER: &str = "X-Kamimusuhi-Stage";
+static STAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn valid_stage(stage: &str) -> bool {
+    matches!(stage, "decision" | "evaluation")
+        || stage
+            .strip_prefix("generation:sha256:")
+            .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn set_worker_stage(stage: &str) {
+    if valid_stage(stage) {
+        let _ = STAGE.set(stage.to_owned());
+    }
 }
 
 /// Smallest socket timeout worth setting.
@@ -587,10 +603,10 @@ fn open_request_target(
         .set_read_timeout(Some(remaining("handshake")?))
         .map_err(|source| HttpError::Transport(format!("set_read_timeout: {source}")))?;
 
-    let turn = if endpoint.tls {
-        None
+    let turn = if !endpoint.tls && socket.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
+        current_turn()
     } else {
-        turn_header(&socket)
+        None
     };
     let mut stream = if endpoint.tls {
         let config = crate::tls::client_config(anchors)
@@ -632,6 +648,9 @@ fn open_request_target(
     }
     if let Some(turn) = turn {
         request.push_str(&format!("{TURN_HEADER}: {turn}\r\n"));
+        if let Some(stage) = STAGE.get() {
+            request.push_str(&format!("{STAGE_HEADER}: {stage}\r\n"));
+        }
     }
     request.push_str("\r\n");
     request.push_str(body);

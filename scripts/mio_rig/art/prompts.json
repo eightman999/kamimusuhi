@@ -1,0 +1,112 @@
+{
+  "body_clean": {
+    "prompt": "For a Live2D character art file, extract and restore only the isolated central sleeveless outfit of the adult character. EDIT target is the first cropped transparent image. The last two are support references only for the layout of separated garments. Produce a single transparent RGBA sprite in the exact pose of IMAGE ONE. Keep the exact costume of the first image, seamless high-res polished Japanese anime game art. Remove all hair, all head including chin, all arms and hands, the large hanging detached sleeves, choker, pendant, legs, thighs, props. Leave ONLY the neck, collarbones, bare rounded shoulder stubs ending at the arm holes, white crossover sleeveless robe edged in narrow crimson piping, black obi with fine silver crossed diagonal lines and red knot cord, then complete plain black pleated skirt with deep red inserts and silver edging. Reconstruct cleanly all the parts occluded by hair, sleeves and hands, especially uninterrupted belt/cord, and full skirt silhouette both sides. Keep the white wrap V neckline and modest coverage, exact skirt length, precise original proportions and folds. Do NOT add straps, buckles, other clothing, bust mannequin, designs, jewelry or any new details. A short section of neck at the top, dress ends cleanly at bottom hem. No person or other body parts outside the garment. Portrait composition, entire outfit centered, unclipped, transparent margins. No background, lettering, border or effects.",
+    "refs": [
+      "TorsoSource",
+      "Torso",
+      "Skirt"
+    ],
+    "transparent_background": true
+  },
+  "back_clean": {
+    "prompt": "Make just one isolated flowing BACK HAIR layer on transparent background for a Live2D game. The first small image shows a back-hair-only asset, use as a template to restore the entire mass of hair that is hidden BEHIND the body in the second image. The second reference is the target character; match her finely inked silky silver hair exactly; tapering strands with slight wavy curve near the bottom, a gradient to dark indigo blue tips, long gently fanned side locks. Preserve the original outer silhouette from around her head down on both sides to just below the waist. Smooth uninterrupted narrow rounded crown at the top with no face hole. Complete the whole middle with long layered silver back hair and blue tips flowing down, sharp elegant wisps, cool reflected light, high resolution anime art. The lower outline fans out and curls inward at waist level. Show just the back mass of hair from crown to tips, centered, whole, with a little transparent space all around. No ears, no clips or ribbons, no face, no head, no bangs, no body, no accessories, no text or other objects. No borders. RGBA.",
+    "refs": [
+      "artifacts/mio-rig/source/parts_variants/24_Hairstyles/Default_Long_Back_Hair.png",
+      "artifacts/mio-parallax/layers/mio.png"
+    ],
+    "transparent_background": true
+  },
+  "front_clean": {
+    "prompt": "Create a single isolated front hair asset for a Live2D avatar. Reference one is the EXACT hair to extract; reference two only demonstrates how the front hair is cut out. Keep reference one's exact fine Japanese anime game linework, gentle highlight on the crown, silver hair with blue-violet tips, identical asymmetric bangs and short cheek tufts. From reference ONE remove all background back hair, clips, barrettes, ears, ornaments, face, neck, skin, hands, glasses, body, clothing and accessories. Just a clean arched cap of bangs at the top, transparent hole where the entire face would be, with TWO long curved thin sidelocks dangling down to the chest on the left and right, both terminating in elegant deep blue tapered tips with a little outward sweep as in image one. Reconstruct hidden details behind the hand on the left. Keep the open space between the locks completely transparent. Clean simple isolated cel artwork, same front view, no extra details, no text, visually balanced, BOTH slender locks fully visible with margin around. One connected U shaped upside-down front hair asset, transparent RGBA.",
+    "refs": [
+      "locks",
+      "artifacts/mio-rig/source/parts_variants/24_Hairstyles/Default_Long_Front_Bangs.png"
+    ],
+    "transparent_background": true
+  },
+  "gestures": {
+    "prompt": "Create a single large square transparent PNG game asset sheet. Faithfully upscale the FIRST THREE isolated animated character arm poses in a 2 by 2 arrangement with one more neutral pose. The LAST image shows target cel-shading quality only. EXACTLY FOUR separate and non-overlapping, fully inked and fully colored isolated LEFT arms of the same adult woman, with a clear transparent gap between quadrants and around EVERY element. Each is viewed from the front; a short rounded pale upper-arm attachment at the upper LEFT, dark charcoal detached wide kimono sleeve with white piping, silver tab, small crimson cord bow with tassels on the outer arm, crimson lining inside cuff, bare forearm, delicate five-fingered hand with lightly painted nails on the RIGHT. No torso or head. Top left quadrant: WAVE with open palm facing camera and fingers spread showing exactly four fingers and one thumb in anatomy of first reference. Top right quadrant: PEACE SIGN raised V with just index and middle extended, other three curled naturally. Bottom left quadrant: POINTING straight to the right with index extended and thumb slightly up. Bottom right quadrant: RELAXED, entire arm hangs naturally down in its flared sleeve, fingertips pointing down. Uniform style, white fair skin, polished fine anime visual novel art exactly matching the references. Don't reuse the jagged edges or stray pixels in the tiny templates, make these clean and high resolution. Four arms ONLY. No other pieces, bodies, clothes, text, labels, shadows, no background. Pure alpha transparency.",
+    "refs": [
+      "artifacts/mio-rig/source/parts_variants/18_Arm_Poses/Waving_Arm_R.png",
+      "artifacts/mio-rig/source/parts_variants/18_Arm_Poses/Peace_Sign_Arm_R.png",
+      "artifacts/mio-rig/source/parts_variants/18_Arm_Poses/Pointing_Arm_R.png",
+      "RHandSource"
+    ],
+    "transparent_background": true
+  },
+  "heart_hips": {
+    "prompt": "Transparent RGBA sprite sheet for a Live2D model, EXACTLY two rows. Clean, crisp high resolution cel art like the final large style reference; the first two small sprites show the gestures. UPPER HALF: reconstruct image 1, both adult feminine arms at the sides of an IMAGINARY body forming the heart-shaped hand gesture together at the center exactly as reference 1, thumbs touch at bottom, fingers touch at top, gap through heart transparent. LOWER HALF: two SEPARATED mirrored arms with hands on hips based on image 2, elbows jutting to sides and fingers resting toward the center. Leave WIDE clear gap in middle of lower row. Keep natural delicate hands with five fingers each. Every arm starts at a small rounded bare shoulder on top, dark charcoal detached miko sleeve like reference 1, silver-white cuff trim, red lining, red cord bow and tiny tassels. All four arms painted at the same scale. Empty alpha space between the two rows. NOTHING besides arms and their attached sleeves. No head, torso, costume or body between the arms, no letters or labels, no body guides or cast shadows. Visible transparent margin on all sides.",
+    "refs": [
+      "artifacts/mio-rig/source/parts_variants/18_Arm_Poses/Heart_Hands.png",
+      "artifacts/mio-rig/source/parts_variants/18_Arm_Poses/Hand_on_Hip_Arm_L.png",
+      "TorsoSource"
+    ],
+    "transparent_background": true
+  },
+  "wardrobe": {
+    "prompt": "Create one LANDSCAPE 3:2 Live2D wardrobe sprite sheet with 3 columns by 2 rows on pure transparent RGBA. High resolution clothing in fine Japanese anime cel art with precise ink outlines and soft reflected light. Use references ONE and TWO as exact source designs, remove the white compression dust and holes in the cloth, preserve colors and details. Reference THREE shows the proportions, forward direction and shading only. In every column show separated MATCHING top and bottom items. ALL TOPS symmetrically facing the viewer straight ahead with the same shoulder width, same small neck coming from the open collar and small rounded skin-tone shoulder ends as in third image, at the same y position. Top row LEFT white summer short mandarin collar wrap top with diamond turquoise brooch and narrow silver sash, MIDDLE sleeveless white sailor blouse with dark navy sailor collar, red scarf and cyan brooch, RIGHT sleeveless black techwear hooded vest with two front cargo pockets and turquoise zip and details. In a SEPARATE lower row LEFT pale sky blue and white pleated summer skirt and white belt with silver clasps, MIDDLE navy pleated skirt with silver clasps, RIGHT black tech cargo shorts with black belt and cyan trim. All waistbands horizontal and centered, visible completely through the entire hem. No arms besides the shoulder nubs, no legs, no heads, no hair, no body, no mannequin, no labels or text. Exactly six separate garment sprites. Generous transparent gutter between all rows and columns; no contact. Every piece fully inside image. No additional items.",
+    "refs": [
+      "topsA",
+      "bottomsA",
+      "scripts/mio_rig/art/body_clean.png"
+    ],
+    "transparent_background": true
+  },
+  "other_tops": {
+    "prompt": "Make one transparent alpha game sprite atlas, LANDSCAPE 3:2, EXACTLY 3 columns times 2 rows. Adult woman character clothing assets. Use same straight-on orientation, scale, pale skin and cel shading as the last wardrobe sheet reference. Top row consists of THREE separate symmetrical top garments facing straight at the viewer, WITH SMALL NECK STUBS AND SHOULDER STUBS AS IN THE FINAL REFERENCE, no heads or arms. TOP LEFT: precise white gothic high-neck frilled sleeveless blouse with red bow and black corset with fine cyan line details of first reference. NO HAIR in front; reconstruct blouse. TOP CENTER: white off-shoulder wrap front blouse with burgundy straps and ribbons and black obi in the third reference, no choker. TOP RIGHT: white and turquoise halter athletic swimming top with gem detail matching fourth reference, same short neck, shoulders, waist, opaque fabric. BOTTOM ROW completely SEPARATE from the tops, LOWER LEFT: isolated black gothic skirt with silver chains and white lace trim of second reference; skirt only. LOWER CENTER: one detached billowing white gothic sleeve with black lace and red bow matching left blouse, opening to insert arm. LOWER RIGHT: a separate sporty high-waisted white pleated tennis skort with two turquoise stripes and small turquoise knot at belt matching swimming top. SIX clean separate clothing sprites of equal scale. No arms, head, legs, no additional people, no shadow. Perfectly clean isolated RGBA with empty transparent gaps all around each piece and between rows. No clipping. No text, guides or labels.",
+    "refs": [
+      "deploy/resident/dashboard/assets/layers/020_gothic_bodice.png",
+      "deploy/resident/dashboard/assets/layers/010_gothic_skirt.png",
+      "artifacts/mio-rig/source/parts_variants/21_Exposure/Torso_Off-Shoulder.png",
+      "artifacts/mio-rig/source/parts_variants/21_Exposure/Torso_Swim.png",
+      "scripts/mio_rig/art/wardrobe.png"
+    ],
+    "transparent_background": true
+  },
+  "arms_clean": {
+    "prompt": "Create a Live2D transparent sprite sheet of alternate poses for one adult woman's bare ARM as a separated layered model part. Exactly six clean detached arm sprites in a 3 columns x 2 rows landscape grid, each rendered in the same fine polished anime game art as the references. Each sprite begins with a normal small rounded shoulder end at the LEFT and curves naturally at the elbow to a graceful slim hand with five anatomically accurate fingers. First image shows the desired simple bare arm style, second shows gestures. No fabric, no sleeves, no lettering or ghost background, no accessories. Only complete standalone arms, no body. All must be oriented to be applied to the right side of the screen as the character's LEFT arm. TOP LEFT wave, bend elbow so palm is raised with five spread fingers like first gesture. TOP CENTRE peace sign, index and middle raised V. TOP RIGHT pointing to the right with one finger. LOWER LEFT relaxed arm as in first reference, gently angled down. LOWER CENTER arm with hand on hip, elbow out to the right, hand returning in towards the left to rest at waist level. LOWER RIGHT bent at the elbow across the chest so the hand points IN to the left, forming one half of the heart gesture per last reference. Well-spaced, including transparent gutters between all pieces. No clipping. Delicate line art and clean peachy fair skin. RGBA transparent background.",
+    "refs": [
+      "artifacts/mio-rig/source/parts_variants/21_Exposure/Bare_Arm_R.png",
+      "scripts/mio_rig/art/gestures.png",
+      "scripts/mio_rig/art/heart_hips.png"
+    ],
+    "transparent_background": true
+  },
+  "face_clean": {
+    "prompt": "Edit the supplied face crop to create ONE isolated face texture to go UNDER a set of Live2D hair and glasses layers, perfectly matched to the original. Keep the exact same feminine anime face — exact cyan viewer-left and ruby viewer-right iris details and reflections, dark lashes, delicate thin eyebrows, soft peach blush, small gentle closed mouth smile, tiny nose and subtle glossy highlight, chin line, same shape and perspective. DO NOT change the expression or overall art style. Remove all of the glasses/frame and hair, fringe, ears, accessories and neck, replacing the obscured forehead and temples with consistent smooth shaded peach skin. Just the face mask, a continuous rounded oval, forehead fully filled above the brows up to smooth round crown. Nothing below chin or beside cheeks. No external hair, ear, line marks, no background or shadow. A centered large sharp face mask isolated on pure alpha transparent PNG. Keep the positions of the original features relative to one another.",
+    "refs": [
+      "EyesSource"
+    ],
+    "transparent_background": true
+  },
+  "hair_set": {
+    "prompt": "Produce ONE clean sprite sheet for an anime Live2D layered character. Restore each of the FOUR different back-hair silhouettes exactly as in the first reference, keep the layout, scale and spacing. The second reference is the finish, coloring, shading and inking guide. 2x2 grid on a fully transparent background, NO borders. Top left only a short rounded silver bob, blue tips curved under. Top right one mass of back hair tied into two high long wavy twin tails, thin black ties. Bottom left a single high sweeping ponytail cascading to the right with indigo blue tips. Bottom right perfectly straight long hair with a straight horizontal blunt hem, silver fading to deep indigo tips. The four positions and shapes in the first reference must stay the same. Remove debris, white outline and holes from the reference. Back hair ONLY, continuous full mass of hair, no openings for the face, no bangs. Delicate sharply rendered strands with pearl-silver cool blue highlights. Each silhouette whole from top to bottom within its quadrant and comfortably spaced. Alpha PNG only, no body parts, faces, ears, text, backdrop or lines between cells.",
+    "refs": [
+      "HairOptions",
+      "scripts/mio_rig/art/back_clean.png"
+    ],
+    "transparent_background": true
+  },
+  "sleeves": {
+    "prompt": "Restore the first image as one single clean horizontal transparent PNG sprite sheet. It contains exactly THREE isolated short upper-arm sleeves in a row, dangling straight DOWN vertically, shoulder caps at the top and open cuff at the bottom. Preserve their three distinct individual designs, repair all the tiny defects on white fabric and erase white edge spill. Straighten each so its long axis is vertical with the cuff centered directly below the top for use as articulated game sprites. Fine elegant inked anime costume art. First sleeve is pure silver-white silk, open shoulder, with a white bow and turquoise jewel. Second is a short white sailor uniform sleeve with rounded shoulder and a dark navy and cyan striped band at the bottom. Third is a black sporty short hooded sweatshirt sleeve with single turquoise piped vertical line and ribbed dark cuff. The second image is a STYLE and color guide for the matching outfits only. Do not draw the outfits, draw only the three SHORT SLEEVES on a transparent background, no skin or limbs. Wide gaps, even scale, all whole without clipping, no text, no borders or background.",
+    "refs": [
+      "sleeveA",
+      "scripts/mio_rig/art/wardrobe.png"
+    ],
+    "transparent_background": true
+  },
+  "bare_rest": {
+    "prompt": "Repair ONLY the discontinuity at the two elbows and the wrist of the two isolated arms in this sprite sheet for an original adult anime character. Preserve the exact gestures, hand sizes, finger shapes, slim proportions, fair skin color, art style, transparent square canvas, placement, angles and scale. Keep the two arms as separate islands at their current locations, fully visible, with space between them. The viewer-left arm is bent back toward the shoulder, with palm turned down, four fingertips to the right and thumb mostly hidden above, and fingers gently extended. Keep it in place. Fix the sharp triangular cut on that forearm so it blends naturally into the elbow. The viewer-right arm hangs down and bends inward with a relaxed hand at the waist and fingers pointing diagonally down to the left. Restore an unbroken natural transition from its wrist to its forearm and correct the elbow. Each hand needs exactly five anatomically correct fingers including thumb. Round top of each shoulder. Clean, delicate anime ink lines, seamless smooth cel shading and pink warm bounce light, like the source art. STRICTLY two arms and nothing else. No white outline, no body, no torso, no clothing, no props, no words, no shadows cast on the background. Native transparent RGBA.",
+    "refs": [
+      "RestBare"
+    ],
+    "transparent_background": true
+  },
+  "off_sleeve": {
+    "prompt": "Create ONE new isolated, production-quality anime Live2D clothing sprite, on native transparent RGBA. The reference shows the character's existing white wrap blouse and wine red trim. Use only its drawing style, fine warm charcoal outlines, fabric and colour palette. Draw just one SHORT WHITE SLEEVE that would sit underneath the off-shoulder neckline on the upper arm. It is a small empty tube of cloth, freestanding and straight upright, perfectly front-facing with vertical axis down the middle and no lean. The image must ONLY contain the sleeve. No torso, no person, no skin, no limbs, no mannequin, no collar, no accessories, no ribbon bow, no text, no decorations or guide lines.\nThe white silky fabric has a very slight gathered puff in the middle and tapers gently to an elegant close-fitting cuff at the bottom. Silhouette about 1.16 times wider than tall, with the upper opening about 92 percent of the maximum width and the bottom opening about 75 percent of maximum width. The entire upper and lower edges must be visible from side to side. A shallow elliptical rim at the very top, simple, white, very thin. In the lower 15 percent, include one beautiful continuous narrow oxblood burgundy satin hem around the sleeve with a single hairline pale rose-silver inset piping and a dark line at its very bottom. The hem is curved gently from the cylinder, with clean side contours that turn under and round off. Drawn as if an arm will pass from above through the top and out of the bottom. Avoid a straight rectangular strip, flared cuffs, frills and bulky balloon costume. The fabric has 4 to 6 delicate, clearly dimensional, tasteful folds pinched near the bottom band, clean bright cool ivory-white broad planes, pale grey-violet cel shadows, gentle reflected light. Match the 2D Japanese anime gacha art reference; not photographic. Use crisp graceful line weight and broad clean shading that reads well even as a small sprite. The isolated sleeve fills 84% of the frame, centered with ample transparent margins on all four sides, no cut-offs or cast shadow outside the fabric. Real alpha with no background, no checkerboard.",
+    "refs": [
+      "top_off_normal"
+    ],
+    "transparent_background": true
+  }
+}

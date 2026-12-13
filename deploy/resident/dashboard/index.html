@@ -221,7 +221,10 @@ body[data-mode="admin"] #museShell { display: none; }
   user-select: none;
   animation: mioAvBreath 4.2s ease-in-out infinite;
 }
+.mio-custom-portrait .h-mio-av-img.base { content: var(--mio-portrait-base); }
+.mio-custom-portrait .h-mio-av-img.blink { content: var(--mio-portrait-blink); }
 .h-mio-av-img.blink { opacity: 0; }
+.mio-custom-portrait .h-mio-mark.blinking .h-mio-av-img.base { opacity: 0; }
 .h-mio-mark.blinking .h-mio-av-img.blink { opacity: 1; }
 @keyframes mioAvBreath {
   0%, 100% { transform: scale(1.08) translateY(0px); }
@@ -659,7 +662,8 @@ body[data-mode="admin"] #museShell { display: none; }
   background:
     radial-gradient(ellipse 85% 55% at 50% 34%, rgba(94, 215, 232, 0.11), transparent 68%),
     radial-gradient(ellipse 70% 45% at 52% 72%, rgba(164, 72, 108, 0.08), transparent 72%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(235, 233, 240, 0.92) 100%);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(235, 233, 240, 0.92) 100%),
+    var(--m-bg);
   transition: width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
   position: relative;
   z-index: 24;
@@ -694,6 +698,8 @@ body[data-theme="dark"] .h-mio-stage {
   position: relative;
   z-index: 6;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px 4px;
@@ -725,16 +731,18 @@ body[data-theme="dark"] .h-mio-stage {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  container-type: size;
   justify-content: center;
   perspective: 950px;
   overflow: hidden;
-  padding: 0 6px;
+  padding: 6px 12px;
 }
 .mio-rig-tilt {
   position: relative;
   width: min(100%, 326px);
-  aspect-ratio: 640 / 853;
+  width: min(100%, 75cqh);
+  aspect-ratio: 3 / 4;
   max-height: 100%;
   transform-style: preserve-3d;
   will-change: transform;
@@ -770,6 +778,26 @@ body[data-theme="dark"] .mio-puppet-canvas {
   transition: opacity 0.22s ease;
 }
 .mio-sprite-fallback.hidden { opacity: 0; }
+.mio-idle-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 18px;
+  box-shadow: 0 9px 24px rgba(23, 30, 67, 0.16);
+  z-index: 4;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.h-mio-stage.in-scene .mio-idle-video { opacity: 1; }
+.h-mio-stage.in-scene .mio-stage-canvas,
+.h-mio-stage.in-scene .mio-puppet-canvas,
+.h-mio-stage.in-scene .mio-sprite-fallback { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .mio-idle-video { transition: none; }
+}
 
 .mio-hit-head {
   position: absolute;
@@ -851,9 +879,25 @@ body[data-theme="dark"] .mio-puppet-canvas {
   padding: 0 2px;
 }
 .mio-rig-tools {
+  order: 1;
+  flex-basis: 100%;
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.mio-rig-tools .mio-tool-pill { flex: 1; white-space: nowrap; }
+.mio-rig-tools .mio-tool-pill[hidden] { display: none; }
+#hMioEditBtn { flex: 1.6; color: var(--m-ink); border-color: #56bfb5; }
+.h-mio-stage.live-art .mio-stage-canvas { visibility: hidden; }
+.h-mio-stage.live-art .mio-puppet-canvas { border-radius: 18px; }
+#hMioStudio {
+  border: 1px solid #40516a; padding: 0; border-radius: 15px; width: min(96vw, 1680px);
+  max-width: 100%; height: 94vh; height: 94dvh; max-height: 100dvh; background: #111723;
+}
+#hMioStudio::backdrop { background: #070e1dbd; backdrop-filter: blur(6px); }
+#hMioStudio iframe { display: block; width: 100%; height: 100%; border: none; }
+@media (max-width: 820px) {
+  #hMioStudio { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
 }
 .mio-tool-pill {
   border: 1px solid var(--m-border);
@@ -877,7 +921,7 @@ body[data-theme="dark"] .mio-puppet-canvas {
   position: absolute;
   left: 10px;
   right: 10px;
-  top: 48px;
+  top: 80px;
   max-height: 54%;
   overflow-y: auto;
   z-index: 14;
@@ -1510,8 +1554,8 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
     <div class="h-dock-avatar">
       <button class="h-mio-mark" id="hAvatarBtn" title="澪 Mio — キャラクターステージを開閉">
         <span class="h-mio-av-clip">
-          <img class="h-mio-av-img base" src="assets/mio-avatar.png" alt="澪 Mio">
-          <img class="h-mio-av-img blink" src="assets/mio-avatar-blink.png" alt="" aria-hidden="true">
+          <img class="h-mio-av-img base" src="/assets/mio-avatar.png?v=2" alt="澪 Mio">
+          <img class="h-mio-av-img blink" src="/assets/mio-avatar-blink.png?v=2" alt="" aria-hidden="true">
         </span>
         <span class="h-presence-dot" id="hPresenceDot"></span>
       </button>
@@ -1789,12 +1833,14 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
           <span class="m-badge" id="hMioExprBadge" style="font-size:10.5px;padding:1px 7px">待機中</span>
         </div>
         <div class="mio-rig-tools">
+          <button class="mio-tool-pill" id="hMioEditBtn" title="表情・ポーズ・衣装と各パーツを編集">組み立て</button>
           <button class="mio-tool-pill" id="hMioWardrobeBtn" title="衣装・アクセサリー着せ替え">衣装</button>
-          <button class="mio-tool-pill" id="hMioExplodeBtn" title="85レイヤー・13ユニットを分解表示">分解</button>
+          <button class="mio-tool-pill" id="hMioExplodeBtn" title="パーツを分解表示">分解</button>
           <button class="mio-tool-pill" id="hMioBonesBtn" title="ボーン・腕FK・物理チェーン表示">骨格</button>
-          <button class="mio-tool-pill" id="hMioLayersBtn" title="13ユニット・103層（指関節分割）の表示切替">103層</button>
-          <button class="m-btn sm" id="hCloseMioStage" title="ステージを閉じる" style="padding:3px 7px">✕</button>
+          <button class="mio-tool-pill" id="hMioLayersBtn" title="旧モデルの13ユニット・103層を表示" hidden>103層</button>
+          <button class="mio-tool-pill" id="hMioClassicBtn" aria-pressed="false">旧版</button>
         </div>
+        <button class="m-btn sm" id="hCloseMioStage" title="ステージを閉じる" style="padding:3px 7px">✕</button>
       </div>
 
       <div class="mio-layer-drawer" id="hMioWardrobeDrawer" aria-label="衣装・アクセサリー着せ替え">
@@ -1842,7 +1888,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
         </div>
       </div>
 
-      <div class="mio-layer-drawer" id="hMioLayerDrawer" aria-label="85レイヤー・13ユニット構成">
+      <div class="mio-layer-drawer" id="hMioLayerDrawer" aria-label="103レイヤー・13ユニット構成">
         <div class="mio-drawer-head">
           <span>Live2D レイヤー構成 (103層 / 13ユニット)</span>
           <button class="mio-tool-pill" id="hMioLayersReset" style="padding:1px 6px;font-size:10px">全表示</button>
@@ -1858,8 +1904,10 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
       <div class="mio-rig-viewport" id="hMioViewport">
         <div class="mio-rig-tilt" id="hMioTilt">
           <div class="mio-rig-breath" id="hMioBreath">
-            <img class="mio-sprite-fallback" id="hMioFallbackImg" src="assets/mio-neutral.png" alt="澪 Mio">
+            <img class="mio-sprite-fallback" id="hMioFallbackImg" src="/assets/mio-neutral.png?v=2" alt="澪 Mio">
             <canvas class="mio-puppet-canvas" id="hMioPuppetCanvas" aria-label="澪 ライブ2Dパペット"></canvas>
+            <video class="mio-idle-video" id="hMioIdleVideo" src="/assets/mio-parallax.mp4"
+                   muted loop playsinline preload="none" aria-label="澪と夕暮れの湖"></video>
             <button class="mio-hit-head" id="hMioHitHead" aria-label="澪の頭をなでる" title="頭・耳のあたりをなでる"></button>
             <button class="mio-hit-body" id="hMioHitBody" aria-label="澪に声をかける" title="クリックでリアクション"></button>
           </div>
@@ -1890,12 +1938,16 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
           <button class="mio-gesture-btn" data-mio-gesture="cast">霊符展開</button>
         </div>
         <div class="mio-stage-meta">
-          <span>103層・指関節FK・11表情・3衣装 · 透眉/透眼 · 物理チェーン</span>
+          <button type="button" class="mio-tool-pill" id="hMioIdleBtn" aria-pressed="false"
+                  title="待機中に元の衣装の動画を再生。組み立ての反映でライブ表示に戻ります">待機動画</button>
+          <span id="hMioStageMode">103層 · 11表情 · 3衣装</span>
           <span id="hMioPatCount"></span>
         </div>
       </div>
     </div>
   </aside>
+
+  <dialog id="hMioStudio" aria-label="澪の組み立てスタジオ"></dialog>
 
   <!-- Right 360px Live Status & Approvals Panel -->
   <aside class="h-status-panel" id="hStatusPanel" aria-label="進捗と承認パネル">
@@ -2135,6 +2187,9 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
   </div>
 </div></div>
 
+<script src="/assets/mio/rig.js"></script>
+<script src="/assets/mio/actor.js"></script>
+<script src="/assets/mio/dashboard.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -2317,6 +2372,10 @@ const MIO_EXPR_SPEECH = {
   alert:     "確認待ちの操作があります。目を逸らさず、承認カードをご確認ください。",
 };
 
+const MIO_DEFAULT_WARDROBE = {
+  outfit: "miko", glasses: "half_rim", headAcc: "mizuhiki",
+  foxEars: true, earCuff: true, chain: true, choker: true, cross: false, ofuda: true, sleeves: true,
+};
 const mioRig = {
   atlas: null,
   atlasReady: false,
@@ -2354,18 +2413,7 @@ const mioRig = {
   tempGesture: null,
   tempGestureUntil: 0,
   wardrobe: (() => {
-    const def = {
-      outfit: "miko",        // miko | gothic | casual
-      glasses: "half_rim",   // half_rim | round_gold | cyber_visor | none
-      headAcc: "mizuhiki",   // mizuhiki | gothic_bow | crescent | none
-      foxEars: true,
-      earCuff: true,
-      chain: true,
-      choker: true,
-      cross: false,
-      ofuda: true,
-      sleeves: true,
-    };
+    const def = { ...MIO_DEFAULT_WARDROBE };
     try {
       const saved = JSON.parse(localStorage.getItem("km.mioWardrobe") || "null");
       if (saved && typeof saved === "object") return { ...def, ...saved };
@@ -3281,7 +3329,7 @@ function renderMuseChat() {
     col.innerHTML = `
       <div class="h-welcome">
         <div class="h-mio-mark" style="width:74px;height:74px;margin:0 auto;cursor:pointer" id="hWelcomeMioAv" title="澪ステージを開閉">
-          <span class="h-mio-av-clip"><img class="h-mio-av-img base" src="assets/mio-avatar.png" alt="澪 Mio"></span>
+          <span class="h-mio-av-clip"><img class="h-mio-av-img base" src="/assets/mio-avatar.png?v=2" alt="澪 Mio"></span>
         </div>
         <h1>${esc(greet)}、澪です</h1>
         <p>話しかけたり、調べものや継続タスクをそのまま頼めます。</p>
@@ -5892,17 +5940,86 @@ function renderMioPuppetCanvas() {
   ctx.restore();
 }
 
+// Only the default idle pose is pre-rendered. Never cover custom clothing,
+// expressions, inspections or reactive motion with the film.
+function initMioIdleVideo(stage) {
+  const video = $("hMioIdleVideo");
+  const btn = $("hMioIdleBtn");
+  const defaults = Object.entries(MIO_DEFAULT_WARDROBE);
+  let preference = localStorage.getItem("km.mioIdle");
+  let enabled = false;
+  let requested = false;
+  let playing = false;
+  function show(on) {
+    playing = on;
+    stage.classList.toggle("in-scene", on);
+    $("hMioStageMode").textContent = on ? "夕暮れの湖 · 2.5D" : "103層 · 11表情 · 3衣装";
+  }
+  function updateButton() {
+    enabled = !btn.disabled && preference === "1";
+    btn.classList.toggle("active", enabled);
+    btn.setAttribute("aria-pressed", String(enabled));
+  }
+  function failed() {
+    requested = false;
+    show(false);
+    btn.disabled = true;
+    updateButton();
+    btn.title = "待機動画を再生できないため、ライブ表示を使用中";
+  }
+  function sync(ts) {
+    const want = enabled && !document.hidden && state.mode === "muse" && state.mioStageOpen &&
+      state.mioExprOverride === "auto" && mioRig.expr === "neutral" &&
+      mioRig.gesture === "auto" && ts >= mioRig.tempGestureUntil && ts >= mioRig.speakUntil &&
+      !mioRig.wardrobeOpen && !mioRig.layerDrawerOpen && !mioRig.showBones &&
+      !mioRig.explodeTarget && mioRig.explodeVal < 0.01 && !mioRig.studio?.editing &&
+      (mioRig.studio && !mioRig.studio.legacy || (!mioRig.hiddenUnits.size &&
+      defaults.every(([key, value]) => mioRig.wardrobe[key] === value)));
+    if (want !== requested) {
+      requested = want;
+      if (want) {
+        video.play().catch(err => {
+          if (!requested || err.name === "AbortError") return;
+          if (err.name === "NotAllowedError") {
+            // Some browsers require a user gesture. Leave the toggle available for retry.
+            requested = false;
+            preference = "0";
+            updateButton();
+          } else failed();
+        });
+      } else {
+        video.pause();
+        show(false);
+      }
+    }
+    return playing;
+  }
+  video.onplaying = () => { if (requested) show(true); };
+  video.onerror = failed;
+  btn.onclick = () => {
+    preference = enabled ? "0" : "1";
+    localStorage.setItem("km.mioIdle", preference);
+    updateButton();
+    sync(performance.now());
+  };
+  document.addEventListener("visibilitychange", () => sync(performance.now()));
+  updateButton();
+  return sync;
+}
+
 function drawMioFxFrame(now) {
   mioRig.rafId = requestAnimationFrame(drawMioFxFrame);
   const ts = now || performance.now();
   const dt = mioRig.lastTs ? Math.min(0.05, (ts - mioRig.lastTs) / 1000) : 0.016;
   mioRig.lastTs = ts;
 
+  const playing = mioRig.syncIdleVideo(ts);
   if (document.hidden || state.mode !== "muse") return;
   stepMioSimulation(ts, dt);
-  if (!state.mioStageOpen) return;
+  if (!state.mioStageOpen || playing) return;
 
-  // Render the multi-part Live2D puppet onto the foreground canvas
+  if (mioRig.studio?.draw(ts)) return;
+  // Keep the original 103-layer rig and inspector available as a separate mode.
   renderMioPuppetCanvas();
 
   // Render the sacred geometric rotating halo & reaction particles on the background FX canvas
@@ -6033,7 +6150,10 @@ function initMioCharacterStage() {
   if (!stage) return;
   stage.classList.toggle("open", Boolean(state.mioStageOpen));
 
-  // Load packed multi-part texture atlas (1 HTTP request for all 21 layered parts!)
+  mioRig.studio = window.attachMioStudio?.(stage, state, mioRig);
+  mioRig.syncIdleVideo = initMioIdleVideo(stage);
+
+  // Keep the interactive rig ready for gestures, expressions and the inspector.
   const img = new Image();
   img.decoding = "async";
   img.onload = () => {
@@ -6043,7 +6163,7 @@ function initMioCharacterStage() {
     if (fb) fb.classList.add("hidden");
     resizeMioFxCanvas();
   };
-  img.src = "assets/mio-atlas.png";
+  img.src = "/assets/mio-atlas.png";
 
   document.querySelectorAll("#hMioExprBar [data-mio-mode]").forEach(btn => {
     btn.onclick = () => {
@@ -6107,6 +6227,10 @@ function initMioCharacterStage() {
 
   if (wardrobeBtn) {
     wardrobeBtn.onclick = () => {
+      if (mioRig.studio && !mioRig.studio.legacy) {
+        mioRig.studio.open("outfit");
+        return;
+      }
       mioRig.wardrobeOpen = !mioRig.wardrobeOpen;
       if (mioRig.wardrobeOpen) mioRig.layerDrawerOpen = false;
       syncInspectorUi();
@@ -6153,10 +6277,7 @@ function initMioCharacterStage() {
   });
   if (wardrobeReset) {
     wardrobeReset.onclick = () => {
-      Object.assign(mioRig.wardrobe, {
-        outfit: "miko", glasses: "half_rim", headAcc: "mizuhiki",
-        foxEars: true, earCuff: true, chain: true, choker: true, cross: false, ofuda: true, sleeves: true,
-      });
+      Object.assign(mioRig.wardrobe, MIO_DEFAULT_WARDROBE);
       saveWardrobe();
       syncWardrobeUi();
     };

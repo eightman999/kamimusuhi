@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>澪の組み立てガイド · MIO STUDIO</title>
+<style>
+:root{font:15px/1.8 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif;color:#172842;background:#f5f7fa;--teal:#127573;--line:#d8e1e8;--gray:#54627b}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,figure{margin:0}
+body{min-width:290px}
+a{color:#125e70;text-decoration-thickness:1px;text-underline-offset:.28em}
+a:hover{color:#008984}
+:focus-visible{outline:3px solid #fe9975;outline-offset:4px}
+.wrap{width:min(1170px,91%);margin-inline:auto}
+header{background:#0f1e34;color:#fff}
+header .wrap,.heading,nav,.buttons,.files a,footer .wrap,.logotype{display:flex;align-items:center}
+header .wrap,.heading,footer .wrap,.files a{justify-content:space-between}
+header .wrap{height:66px}
+.logotype{font:600 13px/1.2 system-ui;letter-spacing:.18em;gap:12px}
+nav{gap:32px}
+nav a{font-weight:500;color:#dae6f6;text-decoration:none;font-size:13px}
+nav a:hover{color:#8df5e2}
+.cover{position:relative;isolation:isolate;overflow:hidden;color:#fff;background:linear-gradient(90deg,#0e203cf7 0%,#12284ae6 20%,#1f335a84 49%,#20376108 72%),url("parts/stage_lake.png") center 39%/cover}
+.cover .wrap{position:relative;padding:clamp(64px,6vw,95px) 0;min-height:470px;display:flex;align-items:center}
+.copy{max-width:53%;position:relative;z-index:2}
+.overline{font:650 11.5px/1.4 system-ui;letter-spacing:.18em;color:var(--teal)}
+.cover .overline{color:#94f0e6}
+h1,h2{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;font-weight:600}
+h1{font-size:clamp(38px,4.6vw,70px);letter-spacing:.04em;line-height:1.4;margin:12px 0 17px}
+.copy p:not(.overline){max-width:31em;color:#e4efff;line-height:2.05;font-size:clamp(14px,1.2vw,17px)}
+.buttons{gap:12px;flex-wrap:wrap;margin-top:33px}
+.buttons a{font-weight:600;display:inline-flex;align-items:center;text-decoration:none;min-height:52px;padding:11px 24px;background:#89ede2;color:#122b3c;gap:1.1em;border-radius:8px;border:1px solid transparent}
+.buttons a:last-child{background:#101f3880;color:#fff;border-color:#dce9ff78}
+.buttons a:hover{background:white;color:#10213b}
+.art{position:absolute;width:min(76%,897px);top:-1.5%;right:-11.7%;aspect-ratio:3/4;pointer-events:none}
+.art img{position:absolute;width:100%;inset:0}
+.art .halo{width:34%;left:33%;top:4%;filter:drop-shadow(0 0 13px #afffff99)}
+.art .petal{width:2.5%;left:23%;top:13%;rotate:-20deg}
+.art .petal.end{width:2%;left:79%;top:32%;rotate:29deg}
+.art .gleam{width:2.9%;left:70%;top:10%}
+main>section{margin:54px auto 65px}
+.heading{align-items:flex-end;gap:15px;margin-bottom:22px}
+h2{font-size:clamp(23px,2.55vw,34px);letter-spacing:.04em;line-height:1.5;margin-top:5px}
+.heading>a{font-size:14px;font-weight:600;margin-bottom:5px;white-space:nowrap}
+.samples{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:21px}
+.samples a{display:block;text-decoration:none;color:inherit}
+.samples img{border-radius:12px;display:block;aspect-ratio:5/4;width:100%;object-fit:cover;box-shadow:0 5px 15px #1029470a}
+.samples a:hover img{outline:3px solid #22a596;outline-offset:3px}
+.samples h3{font-size:16px;margin:11px 0 1px}
+.samples p{font-size:13px;color:var(--gray)}
+.instruction{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,37%);gap:8%;align-items:start;padding-top:48px;border-top:1px solid var(--line)}
+video{width:100%;display:block;background:#162648;border-radius:14px;aspect-ratio:3/4;object-fit:cover}
+figcaption{color:var(--gray);display:flex;justify-content:space-between;gap:12px;margin-top:8px;font-size:12px}
+ol{list-style:none;counter-reset:guide;margin:24px 0;padding:0}
+li{position:relative;padding:0 0 21px 46px;counter-increment:guide}
+li:before{content:counter(guide,decimal-leading-zero);position:absolute;left:0;top:3px;color:var(--teal);font:550 16px/1.6 system-ui}
+li h3{font-size:17px;margin-bottom:3px}
+li p,details p{font-size:14px;color:var(--gray);line-height:1.95}
+details{border-top:1px solid var(--line);padding-block:13px}
+summary{cursor:pointer;font-size:14px;font-weight:600}
+details p{padding:10px 0 3px}
+.files{display:grid;grid-template-columns:1fr 1fr;gap:0 50px}
+.files a{padding:18px 2px;gap:14px;text-decoration:none;border-top:1px solid var(--line);font-weight:600;color:#172842;min-width:0}
+.files a:hover{color:var(--teal)}
+.files small{display:block;color:var(--gray);font-weight:400;margin-top:3px;font-size:13px}
+.files em{flex:none;color:var(--teal);font:600 11px/1.5 system-ui;letter-spacing:.05em}
+.sheets{display:flex;gap:8px 22px;flex-wrap:wrap;font-size:14px}
+footer{border-top:1px solid var(--line);color:var(--gray);font-size:12px;padding:22px 0 40px}
+footer .wrap{gap:16px;flex-wrap:wrap}
+@media(max-width:1020px){
+ .cover .wrap{min-height:390px}
+ .buttons a{font-size:13px;padding:9px 15px;min-height:44px}
+ .instruction{gap:5%}
+ .samples{gap:14px}
+}
+@media(max-width:760px){
+ header .wrap{height:55px}
+ .logotype{font-size:11px;letter-spacing:.13em;gap:7px}
+ nav{gap:15px}
+ nav a{font-size:12px}
+ nav a:first-child{display:none}
+ .cover{background:linear-gradient(0deg,#0d1d34fa 0%,#12294bee 32%,transparent 64%),url("parts/stage_lake.png") center 37%/cover}
+ .cover .wrap{display:block;padding:clamp(247px,68vw,345px) 0 27px}
+ .art{width:min(160%,830px);top:-1%;right:50%;transform:translateX(50%)}
+ .art:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#11223b 42%,#11223bfa 58%,#132744f2 63%,transparent 78%)}
+ .copy{max-width:none;text-align:center}
+ .copy p{margin-inline:auto}
+ h1{font-size:clamp(31px,7vw,46px);margin:8px auto 9px}
+ .buttons{justify-content:center;gap:9px;margin-top:22px}
+ .buttons a{font-size:12px;padding:8px 12px;gap:6px}
+ main>section{margin:34px auto 42px}
+ .heading{margin-bottom:16px;align-items:flex-start;flex-direction:column;gap:6px}
+ .heading>a{font-size:13px;margin:0}
+ .samples{grid-template-columns:1fr 1fr;gap:22px 14px}
+ .samples h3{font-size:14px;margin-top:6px}
+ .samples p{font-size:12px}
+ .instruction,.files{grid-template-columns:1fr;gap:0}
+ .instruction{padding-top:29px}
+ li{padding-left:33px}
+ figure{max-width:405px;margin:21px auto;width:100%}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="logotype"><svg width="26" height="30" viewBox="0 0 36 40" aria-hidden="true">
+    <path fill="#b6fff2" d="M18 1 34 17 19 38 26 17Z"/><path fill="#51d6cd" d="M18 1 10 17 17 38 2 17Z"/>
+    <path fill="#e7f8ff" d="m18 8 5 9-5 16-5-16Z"/><path fill="#619ba7" d="M18 23 23 17 18 33 13 17Z"/>
+  </svg>MIO STUDIO</div>
+  <nav><a href="#try">差分を試す</a><a href="#guide">使い方</a><a href="#data">素材</a><a href="source/index.html">原画帳 ↗</a></nav>
+</div></header>
+<div class="cover"><div class="wrap">
+  <div class="art" aria-hidden="true">
+    <img class="halo" src="parts/stage_ring.png" alt="">
+    <img src="output/Mio.png" alt="">
+    <img class="petal" src="parts/stage_petal_1.png" alt="">
+    <img class="petal end" src="parts/stage_petal_6.png" alt="">
+    <img class="gleam" src="parts/stage_fx_cyan_1.png" alt="">
+  </div>
+  <div class="copy">
+    <p class="overline">MIO　 /　 CHARACTER GUIDE</p>
+    <h1>澪を組み立てる</h1>
+    <p>左右の瞳も、指先も、髪飾りの揺れも。<br>1191層を組み合わせて澪を動かせます。</p>
+    <div class="buttons">
+      <a href="output/Mio.html">スタジオを開く <span>→</span></a>
+      <a href="output/Mio-live.html">透過で再生 <span>↗</span></a>
+    </div>
+  </div>
+</div></div>
+<main class="wrap">
+  <section id="try">
+    <div class="heading">
+      <div><p class="overline">01　 /　 VARIATIONS</p><h2>差分を試す</h2></div>
+      <a href="source/index.html">原画帳で全135点を見る ↗</a>
+    </div>
+    <div class="samples">
+      <a href="output/Mio.html#try=16_Expr_Wink"><img src="qa/wink.webp" alt="日焼け肌で片目を閉じた澪"><h3>ウィンクと日焼け肌</h3><p>左右の目、眉、口形を別々に。</p></a>
+      <a href="output/Mio.html#try=18_Heart_Hands"><img src="qa/heart.webp" alt="両手でハートを作った澪"><h3>両手でハート</h3><p>左右のポーズが連動します。</p></a>
+      <a href="output/Mio.html#try=19_Torso"><img src="qa/school.webp" alt="紺のセーラー襟とリボンの制服"><h3>制服に着替える</h3><p>上着、袖、スカートの組み替え。</p></a>
+      <a href="output/Mio.html#try=24_Twin_Tails_Back_Hair"><img src="qa/twin.webp" alt="左右をリボンで結んだツインテール"><h3>ツインテール</h3><p>毛束ごとに揺れる後ろ髪。</p></a>
+    </div>
+  </section>
+  <section id="guide" class="instruction">
+    <div>
+      <p class="overline">02　 /　 QUICK START</p><h2>好きな姿を作って保存する</h2>
+      <ol>
+        <li><h3>コーデを選ぶ</h3><p><a href="output/Mio.html">スタジオ</a>をブラウザで開きます。上部の5つのコーデから選び、表情や衣装を変えてみてください。スマートフォンでは「衣装」にコーデがあります。左右は澪自身から見た向きです。</p></li>
+        <li><h3>パーツを動かす</h3><p>「分解」で絵をクリックし、ドラッグして位置を調整します。「関節」なら腕の先まで一緒に動きます。「全 1191 層から探す」で、今は見えていない差分も選べます。</p></li>
+        <li><h3>動きをつける</h3><p>画面右上の調整ボタンで呼吸、まばたき、首の傾き、髪の揺れを設定します。波形ボタンで「あいうえお」の口パクを確認できます。</p></li>
+        <li><h3>用途に合わせて書き出す</h3><p>再編集には設定 JSON、立ち絵には透過 PNG、レイヤー編集には PSD を選びます。「動くアバター HTML」は、操作パネルを外した透過表示です。舞台を含めることもできます。</p></li>
+      </ol>
+      <details><summary>袖と腕の肌色を調整する</summary>
+        <p>「衣装」で肌色を変えると、首元、肩、腕、手首、指も連動します。振袖では「分解」で「振袖の内側の手首」を選ぶと、手首の飾りと袖の間にのぞく肌を個別に調整できます。</p>
+        <p>袖口は腕の奥の裏地と、手前の布や縁取りに分かれています。腕全体を動かすには「関節」で上腕を選びます。<a href="output/Mio-wardrobe.mp4">8種類の袖を動画で確認</a>できます。</p>
+      </details>
+      <details><summary>オフショルダーの袖を調整する</summary>
+        <p><a href="output/Mio.html#try=21_Torso_Off-Shoulder">オフショルダーを試着</a>し、「ポーズ」で腕を切り替えます。「追加袖なし」で上着に縫い付けた半袖が出ます。腕ごと動かすときは「関節」で上腕を選びます。</p>
+        <p>「分解」では袖口の奥、肌への落ち影、袖の前布、白い袖帯を別々に調整できます。<a href="output/Mio-sleeves.mp4">4ポーズの動画</a>で動きを確認できます。</p>
+      </details>
+      <details><summary>自分で描いた PNG に差し替える</summary>
+        <p>単独版スタジオの「分解」で対象を選び、名前の横の「素材」から PNG を保存します。寸法を変えずに編集し、同じ画面から透過 RGBA PNG を選びます。複数選ぶ場合は parts フォルダと同じファイル名にします。湖の背景だけは完全に不透明にしてください。</p>
+        <p>「新しいスタジオを保存」で作った Mio-custom.html を開きます。差し替え画像はこのファイルに含まれます。JSON は組み合わせと調整値を記録します。選択ボタンの見本は標準画像です。</p>
+      </details>
+      <details><summary>表示、取り消し、下書きの操作</summary>
+        <p>ホイールで拡大縮小、Shift＋ドラッグで画面を移動、倍率の数字で画角を戻します。⌘Z または Ctrl＋Z で取り消し、Shift を加えてやり直せます。静止画と PSD では画角、左右反転、分解表示、自動の動きを外します。</p>
+        <p>通常の編集はブラウザに下書きを保存します。原画帳やこのページの見本から開いた試着では下書きを変えません。残したいときは「書き出し」で設定 JSON を保存し、「開く」で読み込みます。</p>
+      </details>
+      <details><summary>動く澪を背景に重ねる</summary>
+        <p><a href="output/Mio-live.html">透過ライブ版</a>をローカル HTML に対応するブラウザソースで開きます。F キーかダブルクリックで上半身と全身を切り替え、スペースで動きを止めたり再開したりできます。端末の「動きを減らす」が有効な場合は静止状態で始まります。</p>
+      </details>
+    </div>
+    <figure>
+      <video poster="qa/movie.webp" preload="metadata" controls playsinline muted loop src="output/Mio-demo.mp4" aria-label="澪の分解と着せ替えの動作見本"></video>
+      <figcaption><span>動作見本　24秒・音声なし</span><a href="output/Mio-demo.mp4">動画を開く ↗</a></figcaption>
+    </figure>
+  </section>
+  <section id="data">
+    <div class="heading"><div><p class="overline">03　 /　 FILES</p><h2>素材と設計データ</h2></div></div>
+    <div class="files">
+      <a href="output/Mio.psd" download><span>全差分の PSD<small>48グループ・1191層。非表示の差分も収録。</small></span><em>PSD ↓</em></a>
+      <a href="output/Mio-base.psd" download><span>基本姿勢の PSD<small>白巫女の澪を構成する86層。透明背景。</small></span><em>PSD ↓</em></a>
+      <a href="output/Mio-wardrobe.mp4"><span>袖と肌色の動作見本<small>8種類の袖と4肌色を順番に表示。16秒。</small></span><em>MP4 ↗</em></a>
+      <a href="output/Mio-off.png"><span>オフショルダーの立ち絵<small>1920 × 2560 px の透過 PNG。</small></span><em>PNG ↗</em></a>
+      <a href="output/Mio-off.html"><span>オフショルダーで再生<small>右腕を下ろし、左手を腰に当てた澪。</small></span><em>HTML ↗</em></a>
+      <a href="output/Mio-off.psd" download><span>オフショルダーの PSD<small>着用中のパーツを重ねた編集用データ。</small></span><em>PSD ↓</em></a>
+      <a href="output/Mio.png"><span>基本の立ち絵<small>1920 × 2560 px の透過 PNG。</small></span><em>PNG ↗</em></a>
+      <a href="source/index.html"><span>原画帳<small>添付の PNG 123点と PSD 内の表情・口形12点。</small></span><em>HTML ↗</em></a>
+      <a href="parts.tsv" download><span>パーツ一覧<small>個別 PNG の名前、座標、支点、透過率、出典。</small></span><em>TSV ↓</em></a>
+      <a href="rig.json" download><span>組み立ての設計データ<small>表示条件、重なり順、22個の支点と親子関係。</small></span><em>JSON ↓</em></a>
+    </div>
+    <details><summary>原画、組み立て用パーツ、Live2D との関係</summary>
+      <p>原画帳では元の名前と分類を残しています。試着では動画版の澪に合わせ、輪郭や隠れた部分を補った組み立て用パーツで同じ種類の差分を表示します。前髪は流しとぱっつんを共用します。基本姿勢の指は左右各5本に分かれ、ほかの手のポーズでは指の形を手首ごと切り替えます。</p>
+      <p>このモデルはブラウザで動く独自の2Dリグです。Live2D Cubism の編集データや実行形式は含みません。PSD と個別 PNG は別の制作ツールでも利用できます。詳しい仕様は<a href="README.md">同梱の説明書</a>にあります。</p>
+    </details>
+  </section>
+  <section>
+    <div class="heading"><div><p class="overline">04　 /　 CONTACT SHEETS</p><h2>仕上がりを見比べる</h2></div></div>
+    <div class="sheets">
+      <a href="qa/registration.png">動画版との重ね合わせ</a><a href="qa/expressions.png">表情13種と着用例</a>
+      <a href="qa/face-grid.png">左右の目49通り</a><a href="qa/vowels.png">母音</a>
+      <a href="qa/tones.png">肌色</a><a href="qa/styles.png">髪型</a>
+      <a href="qa/looks.png">9種類の衣装</a><a href="qa/combinations.png">組み替え例</a>
+      <a href="qa/poses.png">腕</a><a href="qa/legs_poses.png">脚</a><a href="qa/fingers.png">指先</a>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap"><span>MIO STUDIO　/　オフライン版</span><span><a href="qa/qa.json">検証結果</a>　 <a href="SHA256SUMS" download>ファイル一覧と SHA-256</a></span></div></footer>
+</body>
+</html>

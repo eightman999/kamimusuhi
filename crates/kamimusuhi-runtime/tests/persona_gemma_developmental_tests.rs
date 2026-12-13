@@ -197,6 +197,7 @@ fn test_gemma_language_organ_smoke_offline() {
         recent_turns: Vec::new(),
         persona_input: turn_input,
         cancellation: None,
+        route_attempt: None,
     };
 
     let result = gemma_organ.generate(&request).expect("Gemma turn generate");

@@ -186,6 +186,9 @@ pub fn run_social_host_action(
             504,
             json!({"error": "social host timed out or unavailable"}),
         )),
+        Err(crate::dialogue_host::HostError::Refused(_)) => {
+            Err((502, json!({"error":"response refused"})))
+        }
         Err(crate::dialogue_host::HostError::Dead(err, _))
         | Err(crate::dialogue_host::HostError::Child(err, _)) => Err((502, json!({"error": err}))),
     }
@@ -298,8 +301,7 @@ fn talk_inner(
             Some(&identity_context),
         ),
     };
-    // This turn's own routing event, not whichever turn routed last.
-    let turn_route = shared.end_turn(&task_id);
+    let turn_routes = shared.take_turn_routes(&task_id);
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let reply = match outcome {
         Ok(outcome) => Some((outcome.reply, outcome.turns_on_host)),
@@ -322,6 +324,22 @@ fn talk_inner(
                        "detail": error, "latency_ms": latency_ms}),
             );
             return (504, json!({"error": "talk timed out or could not start"}));
+        }
+        Err(crate::dialogue_host::HostError::Refused(refusal)) => {
+            finish(crate::tasks::TaskStatus::Failed, "応答評価で却下");
+            let (_, routes, routes_truncated) = turn_routes.finish(shared, &refusal);
+            let _ = shared.spool.append_sync(
+                "conversations/dialogue",
+                json!({
+                    "kind":"failed", "subject":subject, "task_id":task_id, "message":message,
+                    "error":"gate_refused", "latency_ms":latency_ms,
+                    "routes":routes, "routes_truncated":routes_truncated,
+                }),
+            );
+            return (
+                502,
+                json!({"error":"gate_refused","routes":routes,"routes_truncated":routes_truncated}),
+            );
         }
         Err(crate::dialogue_host::HostError::Dead(_, tail))
         | Err(crate::dialogue_host::HostError::Child(_, tail)) => {
@@ -370,24 +388,7 @@ fn talk_inner(
                     &tool_calls,
                 )
             };
-            // The routing event the router recorded while serving this
-            // turn's upstream call(s): tier, model, tokens, and the cost
-            // basis. `cost_usd` is absent when the plan's price is unknown —
-            // never rendered as zero.
-            let route = turn_route.as_ref().map(|r| {
-                json!({
-                    "tier": r.tier,
-                    "model": r.model,
-                    "billing": r.billing,
-                    "latency_ms": r.latency_ms,
-                    "prompt_tokens": r.prompt_tokens,
-                    "completion_tokens": r.completion_tokens,
-                    "cached_tokens": r.cached_tokens,
-                    "cache_write_tokens": r.cache_write_tokens,
-                    "cost_usd": r.cost_usd,
-                    "cost_kind": r.cost_kind,
-                })
-            });
+            let (route, routes, routes_truncated) = turn_routes.finish(shared, &reply);
             let journal_kind = if social.is_some() {
                 "proposed"
             } else {
@@ -408,6 +409,7 @@ fn talk_inner(
                     "tool_calls": tool_calls,
                     "background": background,
                     "route": route,
+                    "routes": routes, "routes_truncated": routes_truncated,
                 }),
             );
             (
@@ -421,8 +423,9 @@ fn talk_inner(
                     "turn_id": reply.get("turn_id"),
                     "subject": subject,
                     "latency_ms": latency_ms,
-                    "tier": route.as_ref().and_then(|r| r["tier"].as_str().map(str::to_owned)),
+                    "tier": route["tier"],
                     "route": route,
+                    "routes": routes, "routes_truncated": routes_truncated,
                     "tool_calls": tool_calls,
                     "background": background,
                     "reference_lookups": reply.get("reference_lookups"),
@@ -599,7 +602,8 @@ pub fn history(shared: &Shared, request: &Value) -> (u16, Value) {
                    "task_id": t["task_id"], "message": t["message"],
                    "response": t["response"], "error": t["error"],
                    "latency_ms": t["latency_ms"], "tool_calls": t["tool_calls"],
-                   "background": t["background"], "route": t["route"]})
+                   "background": t["background"], "route": t["route"],
+                   "routes": t["routes"], "routes_truncated": t["routes_truncated"]})
         })
         .collect();
     (

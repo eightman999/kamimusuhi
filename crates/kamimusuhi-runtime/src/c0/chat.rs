@@ -267,28 +267,37 @@ pub fn run_repl(
                     // this turn, so the model/tool calls the session makes
                     // back to the resident are attributed per turn even
                     // though the process env is fixed at spawn.
-                    if let Some(turn) = request
+                    let turn = request
                         .as_ref()
                         .ok()
                         .and_then(|v| v.get("turn"))
-                        .and_then(serde_json::Value::as_str)
-                    {
-                        // One turn at a time on this thread: the slot is
-                        // read only by this process's own HTTP calls during
-                        // the turn below.
-                        kamimusuhi_resource_http::http::set_turn(Some(turn));
-                    }
+                        .and_then(serde_json::Value::as_str);
+                    kamimusuhi_resource_http::http::set_turn(turn);
                     let social_opts = match &request {
                         Ok(req) => parse_social_options(req)?,
                         Err(_) => crate::social::TurnSocialOptions::default(),
                     };
                     let defer_delivery = social_opts.defer_delivery;
-                    let reply =
-                        session.turn_with_social(runtime, message, social_opts, |reply| {
-                            serde_json::to_writer(&mut *output, reply)?;
-                            writeln!(output)?;
-                            output.flush()
-                        })?;
+                    let reply = session.turn_with_social(runtime, message, social_opts, |reply| {
+                        serde_json::to_writer(&mut *output, reply)?;
+                        writeln!(output)?;
+                        output.flush()
+                    });
+                    if let Err(RuntimeError::Conversation(
+                        crate::llm_jev::ConversationError::GateRefused(_),
+                    )) = &reply
+                        && turn.is_some()
+                        && !session.route_assessments.is_empty()
+                    {
+                        // Tell the resident this was an explicit refusal. An
+                        // unexplained EOF would invite a second host attempt.
+                        let refusal = serde_json::json!({"error":"GATE_REFUSED",
+                            "route_assessments":session.route_assessments});
+                        serde_json::to_writer(&mut *output, &refusal).map_err(json_error)?;
+                        writeln!(output).map_err(io_error)?;
+                        output.flush().map_err(io_error)?;
+                    }
+                    let reply = reply?;
                     if debug_context && let Some(context) = session.last_context() {
                         serde_json::to_writer_pretty(std::io::stderr(), context)
                             .map_err(json_error)?;
