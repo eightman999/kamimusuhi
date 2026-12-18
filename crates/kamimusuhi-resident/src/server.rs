@@ -291,6 +291,42 @@ fn token_presented(shared: &Shared, request: &Request) -> bool {
     })
 }
 
+/// A browser on the same machine can be running a page from another site.
+/// Restrict its implicit local access to this listener and a loopback host.
+/// Native clients without browser headers continue to work as before.
+fn mio_local_context(request: &Request, stream: &TcpStream) -> bool {
+    let origin = request.header("origin");
+    let site = request.header("sec-fetch-site");
+    if origin.is_none() && site.is_none() && request.header("referer").is_none() {
+        return true;
+    }
+    if site.is_some_and(|v| !matches!(v, "same-origin" | "none")) {
+        return false;
+    }
+    let (Ok(local), Some(host)) = (stream.local_addr(), request.header("host")) else {
+        return false;
+    };
+    let port = local.port();
+    let is_local = [
+        local.ip().to_string(),
+        "localhost".to_owned(),
+        "[::1]".to_owned(),
+    ]
+    .iter()
+    .any(|name| {
+        host.eq_ignore_ascii_case(&format!("{name}:{port}"))
+            || (port == 80 && host.eq_ignore_ascii_case(name))
+    });
+    if !is_local {
+        return false;
+    }
+    let expected = format!("http://{host}");
+    origin.is_none_or(|v| v.eq_ignore_ascii_case(&expected))
+        && request
+            .header("referer")
+            .is_none_or(|v| v.starts_with(&format!("{expected}/")))
+}
+
 fn handle(shared: &Shared, stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
@@ -340,7 +376,8 @@ fn handle(shared: &Shared, stream: TcpStream) {
                 &[("Cache-Control", "no-store".into())],
             );
         }
-        ("GET", p) if static_asset(p).is_some() => {
+        // Keep optional local 3D data out of the public asset handler.
+        ("GET", p) if p != "/assets/mio/sculpt.gz" && static_asset(p).is_some() => {
             let (content_type, bytes) = static_asset(p).expect("checked is_some");
             // Studio scripts and their numbered atlases must update together.
             let cache = if p.starts_with("/assets/mio/") {
@@ -390,6 +427,16 @@ fn handle(shared: &Shared, stream: TcpStream) {
             &json!({"error": {"message": "bearer token required", "type": "unauthorized"}}),
             &[],
         ),
+        ("GET", "/assets/mio/sculpt.gz") => {
+            let headers = [("Cache-Control", "private, no-store".into())];
+            if !token_presented(shared, &request) && !mio_local_context(&request, &stream) {
+                let _ = respond(stream, 401, "application/octet-stream", &[], &headers);
+            } else if let Some((mime, data)) = static_asset("/assets/mio/sculpt.gz") {
+                let _ = respond(stream, 200, mime, data, &headers);
+            } else {
+                let _ = respond(stream, 404, "application/octet-stream", &[], &headers);
+            }
+        }
         ("GET", "/v1/identity-context") => match crate::identity::context(shared) {
             Ok(context) => json_response(
                 stream,
@@ -1044,6 +1091,24 @@ mod usage_tests {
     }
 
     #[test]
+    fn mio_sculpt_requires_authorization_for_proxied_requests() {
+        let path = "/assets/mio/sculpt.gz";
+        let (head, body) = get_asset(path, "");
+        assert!(head.starts_with("HTTP/1.1 401 "));
+        assert!(!body.starts_with(&[0x1f, 0x8b]));
+        let (head, body) = get_asset(path, "Authorization: Bearer tok\r\n");
+        if let Some((mime, data)) = static_asset(path) {
+            assert_eq!(mime, "application/gzip");
+            assert!(head.starts_with("HTTP/1.1 200 "));
+            assert!(head.contains("Cache-Control: private, no-store"));
+            assert!(body.starts_with(&[0x1f, 0x8b]));
+            assert_eq!(body, data);
+        } else {
+            assert!(head.starts_with("HTTP/1.1 404 "));
+        }
+    }
+
+    #[test]
     fn mio_studio_rejects_unknown_and_nested_paths() {
         for path in [
             "/assets/mio/",
@@ -1063,6 +1128,9 @@ mod usage_tests {
     #[test]
     fn mio_studio_serves_scripts_and_atlases_before_auth() {
         for (name, mime) in [
+            ("humanoit.js", "text/javascript"),
+            ("humanoit.css", "text/css"),
+            ("portrait.webp", "image/webp"),
             ("studio.html", "text/html"),
             ("studio.css", "text/css"),
             ("studio.js", "text/javascript"),

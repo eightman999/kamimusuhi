@@ -2,6 +2,8 @@
 
 # かみむすび / Kamimusuhi
 
+[澪の3Dステージと制作ツール](./scripts/mio_humanoit/README.md)
+
 **日本語（本ページ）** | [English](./README.en.md)
 
 ## 30 秒でわかるかみむすび / 30-second overview

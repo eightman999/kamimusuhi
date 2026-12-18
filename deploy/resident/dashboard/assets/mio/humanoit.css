@@ -1,0 +1,224 @@
+/* Mio's single resident stage. The editor has its own separate styles. */
+#hMioStage {
+  --sea: #7ee8df;
+  --snow: #f3f6ff;
+  width: 0;
+  height: 100%;
+  overflow: hidden;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 24;
+  color: var(--snow);
+  background: #111a2d;
+  transition: width .24s cubic-bezier(.2,.8,.2,1);
+}
+#hMioStage.open {width: 348px;}
+#hMioStage [hidden] {display: none !important;}
+#hMioStage .mio-stage-inner {
+  width: 348px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  position: relative;
+  overflow: auto;
+  background: linear-gradient(#111933,#30365c 42%,#243153 58%,#111a2d 85%);
+}
+#hMioStage button, #hMioStage .mio-file {
+  background: none;
+  appearance: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  padding: 7px 4px;
+  min-height: 31px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+#hMioStage button:hover, #hMioStage .mio-file:hover {background: #ffffff1c;}
+#hMioStage :focus-visible, #hMioStage .mio-file:focus-within {outline: 2px solid var(--sea);outline-offset: 1px;}
+#hMioStage button[aria-pressed=true], #hMioStage button[aria-expanded=true] {
+  background: #91ece222;
+  color: #a1fff6;
+  border-color: #97eee638;
+}
+.mio-stage-heading, .mio-utilities, .mio-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mio-stage-heading {
+  padding: 14px 14px 3px 18px;
+  letter-spacing: .055em;
+  font-size: 14px;
+}
+.mio-stage-heading strong {font-weight: 650;}
+.mio-stage-heading strong small {margin-left: 3px; font-size: 10px; letter-spacing: .16em; color: #b4c3dd;}
+.mio-stage-heading svg {color: var(--sea);}
+#hMioExprBadge {font-size: 11px; color: var(--sea);margin-left: auto;}
+#hCloseMioStage {width: 31px;}
+#hMioStage .mio-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 240px;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  background:
+    radial-gradient(ellipse 58% 54% at 52% 40%,#6a8fbf88,transparent),
+    linear-gradient(transparent 38%, #94689944 58%, #ec8fa430 68%,transparent 81%);
+}
+#hMioStage .mio-viewport.dragging, #hMioStage .mio-viewport.dragging .mio-hit {cursor:grabbing;}
+.mio-viewport .mio-sky, #hMio3d, #hMioFallbackImg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+  pointer-events: none;
+}
+#hMioFallbackImg {object-fit: contain;}
+#hMioStage .mio-viewport .mio-hit {
+  position: absolute;
+  width: 56%;
+  left: 22%;
+  top: 7%;
+  height: 35%;
+  border: 0;
+  background: transparent;
+}
+#hMioStage .mio-viewport #hMioHitBody {top: 44%;height: 48%;}
+#hMioStage .mio-viewport::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 16%;
+  pointer-events: none;
+  background: linear-gradient(transparent,#111a2dc9 97%);
+}
+#hMioStage .mio-hud {
+  position: relative;
+  padding: 0 14px max(14px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 10px;
+  background: #111a2dc9;
+}
+#hMioSpeech {
+  font-size: 13px;
+  line-height: 1.6;
+  letter-spacing: .012em;
+  max-height: 6.8em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  background: #24324b;
+  border: 1px solid #c5daff22;
+  border-radius: 4px 16px 16px 16px;
+  padding: 11px 13px;
+  margin-top: -12px;
+}
+#hMioStage .mio-utilities {
+  gap: 4px;
+  justify-content: space-between;
+}
+#hMioStageMode, #hMioPatCount, #hMioVoiceNote {font-size: 11px;color: #9de1d9;}
+#hMioPatCount {margin-left:auto;color:#f6b8c7;}
+#hMioStage .mio-utilities button, #hMioStage .mio-file, .mio-row button {
+  border: 1px solid #d6dbff26;
+  border-radius: 999px;
+  flex: 1;
+  padding-inline: 6px;
+  text-align: center;
+}
+#museShell .mio-choices {display:grid;grid-template-columns: repeat(6,1fr);gap: 3px;}
+#museShell .mio-choices button {font-size:11.5px;padding-inline:1px;color:#d4dcee;}
+#museShell .mio-choices button[aria-pressed=true] {color:var(--sea);}
+#museShell #hMioGestureBar {grid-template-columns: repeat(5,1fr);padding-top: 7px;border-top: 1px solid #c5daff20;}
+#hMioSettings {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  background: #15233cf7;
+  border: 1px solid #c5daff3d;
+  border-radius: 16px;
+  font-size: 13px;
+  box-shadow: 0 14px 30px #080f235c;
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 165px;
+  z-index: 5;
+  overflow: auto;
+  max-height: calc(100% - 215px);
+}
+#hMioSettings input {accent-color: var(--sea);}
+#hMioSettings .mio-parts, #hMioSettings .mio-glasses {justify-content:space-between; flex-wrap:wrap; font-size:12px;}
+#hMioSettings label {white-space:nowrap;}
+#hMioSettings select {
+  background-color:#233250;
+  border:1px solid #c5daff40;
+  color:var(--snow);
+  padding:5px 1px;
+  font:inherit;
+  border-radius:7px;
+}
+#hMioStage #hMioFront {flex: 0 0 48px;}
+#hMioSettings input[type=checkbox] {vertical-align:middle;}
+#hMioSettings .mio-file {position:relative;overflow:hidden;}
+#hMioWav {position: absolute;inset: 0;opacity: 0;cursor: pointer;width:100%;}
+#hMioVoiceNote:empty {display:none;}
+#hMioAudioBar:empty, #hMioAudioDrawer:empty,
+#hMioAudioBar:has(#hMioVoiceNote:empty), #hMioAudioDrawer:has(#hMioVoiceNote:empty) {display:none;}
+#hMioAudioStatus #hMioStopVoice {flex: 0 0 76px; margin-left:auto;}
+#hMioStage .mio-note {color:#bdc9df;font-size:11px;line-height:1.6;margin:0;}
+#hMioTurn {flex: 1; min-width: 60px;width:100px;}
+#hMioStage #hMioDone {color:var(--sea);margin-left:auto;flex:0 0 58px;}
+#hMioStage #hMioReset {flex:0 0 72px;}
+#hMioStage [data-mio-palette]::before {
+  content:"";
+  display:inline-block;
+  height:9px;
+  width:9px;
+  background: var(--dye);
+  border-radius:50%;
+  margin-right:4px;
+}
+@media (max-width:1120px) {
+  #hMioStage.open {
+    position:fixed;inset:0 0 0 auto;
+    z-index:54;
+    width:min(100vw,360px);
+    box-shadow:var(--m-shadow-float);
+  }
+  #hMioStage .mio-stage-inner {width:min(100vw,360px);}
+}
+@media (max-height:710px) {
+  #hMioStage .mio-hud {gap:6px;padding-bottom:8px;}
+  #hMioStage button {padding-block:3px;min-height:28px;}
+  #hMioSpeech {max-height:5em;}
+  .mio-stage-heading {padding-top:5px;}
+}
+@media (prefers-reduced-motion:reduce) {
+  #hMioStage, .h-mio-av-img {animation: none !important;transition: none !important;}
+}
+#hMioStage #hMioHands{font-size:13px;line-height:1.6;width:100%;border-block:1px solid #a7c5eb42;padding:7px 0}
+#hMioHands summary{font-weight:600;cursor:pointer;padding:3px 5px}
+#hMioHands .mio-row{display:flex;align-items:center;gap:5px;margin-top:7px;flex-wrap:wrap}
+#hMioHands .mio-row button{min-width:48px;flex:1;min-height:31px;padding:2px 5px;font-size:12px}
+#hMioHands .mio-handside label{font-size:12px;margin-left:5px;white-space:nowrap}
+#hMioHands .mio-row span{font-size:12px;opacity:.86}
+#hMioHands .mio-digits{display:grid;gap:2px;margin:8px 0}
+#hMioHands .mio-digits label{display:flex;align-items:center;gap:9px;min-height:31px;cursor:pointer}
+#hMioHands .mio-digits span{display:flex;align-items:center;width:78px;gap:8px}
+#hMioHands .mio-digits span:before{content:"";width:10px;height:10px;border-radius:50%;background:var(--finger)}
+#hMioHands .mio-digits input{min-width:0;flex:1}
+#hMioStage[data-inspection="L"] .mio-hit,#hMioStage[data-inspection="R"] .mio-hit{display:none}
+#hMioStage [data-fitted][hidden],#hMioHands[hidden]{display:none!important}
+#hMioStage .mio-fit-note{font-size:12px;opacity:.77;margin:0}
+#hMioStage[data-inspection="L"] #hMioSpeech,#hMioStage[data-inspection="R"] #hMioSpeech{visibility:hidden}

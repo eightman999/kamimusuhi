@@ -50,6 +50,11 @@ __pycache__/
 
 # Site-specific resident configuration (hosts, NAS, private repos): local only
 /deploy/resident/local/
+# Rig built locally from the user-supplied Mio sculpt
+/deploy/resident/dashboard/assets/mio/sculpt.gz
 
 # Local-only research notes (not for publication)
 /docs/research/fio-code-verified-comparison-2026-11-27.md
+
+# Separate local build of the optional 3D authoring tool
+/scripts/mio_humanoit/native/target/

@@ -1,5 +1,7 @@
 # Kamimusuhi / かみむすび
 
+[Mio's 3D stage and authoring tools (Japanese)](./scripts/mio_humanoit/README.md)
+
 [日本語](./README.md) | **English (this page)**
 
 **Kamimusuhi** is an experimental architecture for a **persistent, developing artificial cognitive individual / information-space artificial lifeform** that is not confined to one model and may place bounded sensory organs, cognitive organs, and compute resources on multiple computers.

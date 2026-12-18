@@ -1,0 +1,23 @@
+[package]
+name = "mio-avatar"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+description = "Offline assembly, rig validation and viewer checks for Mio"
+
+# Keep optional authoring tools independent from the resident build.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+tempfile = "3"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+
+[lints.rust]
+unsafe_code = "forbid"

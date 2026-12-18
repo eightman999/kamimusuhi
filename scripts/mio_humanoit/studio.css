@@ -1,0 +1,138 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--night:#111d36;--iris:#9be6df;--line:#9fbcdf2d;--cloud:#f2f6ff;--gold:#f4d59e;--moon:#bfd0e8;
+  font:14px/1.55 "Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;color:var(--cloud);background:var(--night)}
+body,h1,h2,h3,p{margin:0}
+button,select,input,.mio-file{font:inherit;accent-color:var(--iris);color:inherit}
+button,label,select,input[type=range]{cursor:pointer}
+button,.mio-file{border:1px solid transparent;appearance:none;background:none;padding:0;min-height:36px;border-radius:10px;transition:background-color .16s}
+button,.mio-file,.head,.orbit,.orbit label,.divider,.voice,.camera,.mio-row,.mio-row label{display:flex;align-items:center;justify-content:center;gap:7px}
+button:hover,.mio-file:hover{background-color:#cee7ff18}
+button[aria-pressed=true]{color:var(--iris);border-color:#8cedde55;background:#549c9b2c}
+button:focus-visible,select:focus-visible,input:focus-visible,.mio-file:focus-within{outline:2px solid var(--gold);outline-offset:2px}
+[hidden]{display:none!important}
+#hMioStage{height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(0,1fr) clamp(370px,31vw,470px)}
+.night{position:relative;overflow:hidden;isolation:isolate;min-width:0;background:#283457}
+.mio-viewport,.mio-viewport>svg,#hMioFallbackImg,#hMio3d{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none}
+.mio-viewport{cursor:grab;touch-action:pan-y;pointer-events:auto}
+.mio-viewport.dragging,.mio-viewport.dragging .mio-hit{cursor:grabbing}
+.mio-viewport:after,.mio-viewport:before{content:"";position:absolute;inset:0;pointer-events:none}
+.mio-viewport:before{box-shadow:inset 0 0 140px #05102080;z-index:1}
+.mio-viewport:after{background:linear-gradient(transparent 70%,#13254111 77%,#0d1a33cf 100%);z-index:2}
+.mio-hit{position:absolute;top:7%;height:36%;width:36%;left:32%;background:transparent!important}
+#hMioHitBody{top:44%;height:41%}
+.signature,.camera{position:absolute;top:clamp(22px,3.85vh,52px);z-index:3}
+.signature{left:clamp(20px,3.2vw,55px);display:grid;justify-items:center;gap:10px;color:var(--gold);text-shadow:0 2px 12px #18214778;pointer-events:none}
+.signature svg{width:38px}
+.signature h1,.signature span,.head h2,#hMioSpeech{font-family:"Hiragino Mincho ProN","Yu Mincho","Songti SC",Georgia,serif}
+.signature h1{font-weight:500;color:white;font-size:clamp(32px,4vw,55px);line-height:1.2}
+.signature span{font-size:19px;letter-spacing:.21em;text-indent:.21em}
+.camera{right:2.8vw;border:1px solid #cee7ff30;background:#122242ba;backdrop-filter:blur(12px);border-radius:30px;padding:4px;gap:2px}
+.camera button{font-size:13px;min-height:33px;padding:0 13px;border-radius:25px;color:#e3eafa}
+.camera button[aria-pressed=true]{background:var(--cloud);color:#203053;font-weight:600}
+#hMioPause{font-size:12px;padding-inline:11px}
+#hMioPause:before{content:"";width:4px;height:10px;border-inline:2px solid}
+#hMioPause[aria-pressed=true]:before{width:0;height:0;border:5px solid transparent;border-left:7px solid;margin-right:-4px}
+.night-footer{position:absolute;z-index:4;bottom:max(2.5vh,env(safe-area-inset-bottom));width:min(87%,580px);left:50%;transform:translateX(-50%);display:grid;gap:14px}
+#hMioSpeech{font-size:clamp(16px,1.39vw,21px);line-height:1.7;font-weight:500;text-align:center;
+  max-height:6.2em;overflow:auto;overflow-wrap:anywhere;letter-spacing:.032em;white-space:pre-line;
+  background:#102245db;border:1px solid #f4d69d6b;border-radius:14px;padding:16px 25px;color:#fff8ed;
+  box-shadow:0 7px 45px #11172d38;backdrop-filter:blur(12px)}
+.orbit{color:var(--cloud);font-size:12px;gap:15px;text-shadow:0 2px 4px #121c35}
+.orbit button{min-height:28px;padding-inline:10px;border-color:#d7e2ff55;border-radius:20px;background:#1c2f50bd}
+.orbit input{min-width:45px;width:33%;height:4px}
+.sep{height:15px;border-right:1px solid #ffffff4a}
+#hMioStageMode{color:var(--iris);max-width:180px}
+.console{padding:clamp(24px,4.2vh,56px) clamp(20px,2.25vw,38px) max(24px,env(safe-area-inset-bottom));background:linear-gradient(157deg,#1a2c4a,#111d35 52%);overflow:auto;border-left:1px solid var(--line);scrollbar-width:thin}
+.head,.divider,.mio-row{justify-content:space-between}
+.head h2{font-size:clamp(25px,2vw,31px);font-weight:500;letter-spacing:.09em}
+.head button{color:var(--moon);font-size:12px;padding-inline:6px}
+.settings{display:grid;gap:clamp(10px,1.5vh,18px);margin-top:clamp(13px,2.1vh,32px)}
+.settings .mio-row>button,.voice>*{flex:1;min-width:0}
+[data-mio-outfit]{flex-flow:column;padding:11px 1px 9px;min-height:90px;border-color:var(--line);font-size:13px}
+[data-mio-outfit] svg{width:54px;height:51px}
+[data-mio-outfit][aria-pressed=true]{border-color:var(--iris)}
+[data-mio-palette]{font-size:13px;border-radius:21px}
+[data-mio-palette]:before{content:"";height:15px;width:15px;border-radius:50%;background:var(--dye);box-shadow:inset 0 0 0 1px #fffded52}
+.mio-glasses,.mio-parts{font-size:13px;color:var(--moon)}
+.mio-parts{gap:4px;flex-wrap:wrap}
+.mio-row label{white-space:nowrap;gap:5px;padding-block:3px}
+input[type=checkbox]{margin:0;width:15px;height:15px}
+select,#lineForm{border:1px solid #a8c4ec4a;background:#0e1d36;color:var(--cloud);min-height:38px;min-width:0;border-radius:10px}
+select{font-size:12px;padding:5px 3px;max-width:30%}
+.divider{margin:clamp(16px,2.9vh,34px) 1px 12px;border-top:1px solid var(--line);padding-top:clamp(11px,1.55vh,18px)}
+h3{font-weight:560;font-size:15px;letter-spacing:.04em}
+#hMioExprBadge,#hMioPatCount,#hMioVoiceNote{color:var(--iris);font-size:12px}
+#hMioPatCount{margin-left:auto;color:#f2b1be}
+.mio-choices{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px}
+.mio-choices button{font-size:12px;min-height:35px;color:#d8e3f8}
+.mio-choices button[aria-pressed=true]{color:var(--iris)}
+#hMioGestureBar{grid-template-columns:repeat(6,minmax(0,1fr))}
+#hMioGestureBar button{flex-direction:column;gap:4px;padding:8px 0}
+#hMioGestureBar svg{width:27px;height:27px}
+#lineForm{display:flex;gap:5px;padding:4px}
+#lineForm button{padding:0 13px;color:#16364a;background:var(--iris);min-height:34px;font-size:13px;font-weight:600}
+#lineForm input{flex:1;border:0;background:transparent;font-size:13px;min-width:0;padding:0 9px}
+#lineForm input::placeholder{color:#9fb4d1}
+.voice{margin:11px 0;gap:10px}
+.voice>*,#hMioStopVoice{border-color:#adcaed47;font-size:13px;min-height:41px}
+#hMioStopVoice{padding-inline:10px}
+.mio-file{position:relative;overflow:hidden}
+#hMioWav{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.note{font-size:12px;line-height:1.7;color:#a5bbd9}
+#hMioAudioStatus:has(#hMioVoiceNote:not(:empty)){margin-bottom:9px}
+@media(min-width:851px) and (max-height:810px){
+ .console{padding-block:19px}
+ .divider{margin-top:15px;padding-top:10px;margin-bottom:7px}
+ .settings{gap:8px;margin-top:12px}
+ .mio-choices button{min-height:32px}
+ [data-mio-outfit]{min-height:72px;gap:3px;padding:7px 0}
+ [data-mio-outfit] svg{height:43px}
+ .head h2{font-size:24px}
+}
+@media(max-width:1100px){
+ .camera{top:auto;bottom:145px;right:auto;left:50%;transform:translateX(-50%);min-width:max-content}
+ .orbit{gap:9px}
+ .night-footer{bottom:15px;gap:11px}
+ .orbit input{width:25%}
+ #hMioSpeech{padding:12px 16px;max-height:5em}
+ .signature{gap:7px}
+ .signature svg{width:28px}
+ .signature span{font-size:14px}
+}
+@media(max-width:850px){
+ #hMioStage{height:auto;display:block}
+ .night{height:clamp(490px,65svh,790px)}
+ .console{border:0;padding:23px max(20px,calc((100% - 560px)/2)) max(36px,env(safe-area-inset-bottom))}
+ .signature{left:15px;top:20px}
+ .signature h1{font-size:29px}
+ .signature svg{width:23px}
+ .night-footer{width:94%;gap:7px;bottom:10px}
+ .camera{top:auto;bottom:116px;right:auto;padding:3px;gap:0}
+ .camera button{font-size:12px;min-height:32px;padding:0 11px}
+ #hMioSpeech{font-size:14px;padding:9px 11px;max-height:5em}
+ .orbit{font-size:11px;gap:7px}
+ .orbit label{gap:4px}
+ .mio-viewport,#hMio3d,#hMioFallbackImg{height:100%}
+ #hMio3d,#hMioFallbackImg{height:calc(100% - 66px)}
+ .mio-hit{height:33%}
+ #hMioHitBody{height:25%}
+ .mio-choices button{min-height:40px}
+ #lineForm input{font-size:16px}
+ .head button{padding:0}
+}
+@media(max-width:360px){
+ .console{padding-inline:13px}
+ .mio-row{gap:4px}
+ .mio-glasses,.mio-parts,select{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:850px) {
+  #museShell #hMioStage:has(#hMioHands[open]) .night{
+    position:sticky;top:0;z-index:4;height:clamp(250px,47svh,416px);
+    box-shadow:0 9px 18px #0f193659;
+  }
+  #museShell #hMioStage:has(#hMioHands[open]) :is(.camera,#hMioSpeech){display:none}
+  #museShell #hMioStage:has(#hMioHands[open]) #hMio3d{height:calc(100% - 32px)}
+  #museShell #hMioStage:has(#hMioHands[open]) .signature{display:none}
+  #museShell #hMioHands{scroll-margin-top:clamp(265px,49svh,430px)}
+}

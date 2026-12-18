@@ -221,10 +221,8 @@ body[data-mode="admin"] #museShell { display: none; }
   user-select: none;
   animation: mioAvBreath 4.2s ease-in-out infinite;
 }
-.mio-custom-portrait .h-mio-av-img.base { content: var(--mio-portrait-base); }
-.mio-custom-portrait .h-mio-av-img.blink { content: var(--mio-portrait-blink); }
 .h-mio-av-img.blink { opacity: 0; }
-.mio-custom-portrait .h-mio-mark.blinking .h-mio-av-img.base { opacity: 0; }
+.h-mio-mark.blinking .h-mio-av-img.base { opacity: 0; }
 .h-mio-mark.blinking .h-mio-av-img.blink { opacity: 1; }
 @keyframes mioAvBreath {
   0%, 100% { transform: scale(1.08) translateY(0px); }
@@ -651,419 +649,6 @@ body[data-mode="admin"] #museShell { display: none; }
 }
 .h-send-circle:hover { opacity: 0.88; }
 .h-send-circle:disabled { opacity: 0.35; cursor: not-allowed; }
-
-/* Right Live2D-style Mio Character Stage (Collapsible) */
-.h-mio-stage {
-  width: 0;
-  flex-shrink: 0;
-  height: 100%;
-  overflow: hidden;
-  border-left: 0 solid var(--m-divider);
-  background:
-    radial-gradient(ellipse 85% 55% at 50% 34%, rgba(94, 215, 232, 0.11), transparent 68%),
-    radial-gradient(ellipse 70% 45% at 52% 72%, rgba(164, 72, 108, 0.08), transparent 72%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(235, 233, 240, 0.92) 100%),
-    var(--m-bg);
-  transition: width 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
-  position: relative;
-  z-index: 24;
-}
-body[data-theme="dark"] .h-mio-stage {
-  background:
-    radial-gradient(ellipse 85% 55% at 50% 34%, rgba(64, 214, 232, 0.14), transparent 68%),
-    radial-gradient(ellipse 75% 45% at 52% 74%, rgba(196, 58, 92, 0.12), transparent 74%),
-    linear-gradient(180deg, #171620 0%, #101017 100%);
-}
-.h-mio-stage.open {
-  width: 332px;
-  border-left-width: 1px;
-}
-.mio-stage-inner {
-  width: 332px;
-  height: 100%;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.mio-stage-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 1;
-}
-.mio-stage-top {
-  position: relative;
-  z-index: 6;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px 4px;
-}
-.mio-stage-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--m-ink-2);
-}
-.mio-stage-sigil {
-  width: 8px; height: 8px;
-  transform: rotate(45deg);
-  background: #3bc9db;
-  box-shadow: 0 0 8px rgba(59, 201, 219, 0.7);
-  display: inline-block;
-  transition: background 0.25s ease, box-shadow 0.25s ease;
-}
-.h-mio-stage.expr-thinking .mio-stage-sigil { background: #a68aff; box-shadow: 0 0 10px rgba(166, 138, 255, 0.8); }
-.h-mio-stage.expr-alert .mio-stage-sigil { background: #e84c68; box-shadow: 0 0 10px rgba(232, 76, 104, 0.85); }
-.h-mio-stage.expr-smile .mio-stage-sigil { background: #f28db2; box-shadow: 0 0 10px rgba(242, 141, 178, 0.8); }
-
-.mio-rig-viewport {
-  position: relative;
-  z-index: 3;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  container-type: size;
-  justify-content: center;
-  perspective: 950px;
-  overflow: hidden;
-  padding: 6px 12px;
-}
-.mio-rig-tilt {
-  position: relative;
-  width: min(100%, 326px);
-  width: min(100%, 75cqh);
-  aspect-ratio: 3 / 4;
-  max-height: 100%;
-  transform-style: preserve-3d;
-  will-change: transform;
-}
-.mio-rig-breath {
-  position: relative;
-  width: 100%;
-  height: 100%;
-}
-.mio-puppet-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  pointer-events: none;
-  z-index: 3;
-  filter: drop-shadow(0 14px 22px rgba(17, 17, 26, 0.22));
-}
-body[data-theme="dark"] .mio-puppet-canvas {
-  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.58));
-}
-.mio-sprite-fallback {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  object-position: center bottom;
-  pointer-events: none;
-  user-select: none;
-  z-index: 2;
-  transition: opacity 0.22s ease;
-}
-.mio-sprite-fallback.hidden { opacity: 0; }
-.mio-idle-video {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  border-radius: 18px;
-  box-shadow: 0 9px 24px rgba(23, 30, 67, 0.16);
-  z-index: 4;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.18s ease;
-}
-.h-mio-stage.in-scene .mio-idle-video { opacity: 1; }
-.h-mio-stage.in-scene .mio-stage-canvas,
-.h-mio-stage.in-scene .mio-puppet-canvas,
-.h-mio-stage.in-scene .mio-sprite-fallback { visibility: hidden; }
-@media (prefers-reduced-motion: reduce) {
-  .mio-idle-video { transition: none; }
-}
-
-.mio-hit-head {
-  position: absolute;
-  left: 22%; top: 5%; width: 56%; height: 34%;
-  z-index: 8;
-  cursor: grab;
-  background: transparent;
-  border: none;
-  padding: 0;
-}
-.mio-hit-head:active { cursor: grabbing; }
-.mio-hit-body {
-  position: absolute;
-  left: 16%; top: 40%; width: 68%; height: 55%;
-  z-index: 7;
-  cursor: pointer;
-  background: transparent;
-  border: none;
-  padding: 0;
-}
-
-.mio-stage-hud {
-  position: relative;
-  z-index: 6;
-  padding: 10px 14px 14px;
-  background: linear-gradient(180deg, transparent 0%, var(--m-bg) 24%);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.mio-speech-bubble {
-  background: var(--m-surface-blur);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--m-border);
-  border-radius: 16px;
-  padding: 10px 13px;
-  font-size: 12.8px;
-  line-height: 1.55;
-  color: var(--m-ink);
-  box-shadow: var(--m-shadow-card);
-  min-height: 54px;
-  display: flex;
-  align-items: center;
-}
-.mio-expr-bar {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 3px;
-  background: var(--m-fill-sec);
-  padding: 4px;
-  border-radius: 14px;
-}
-.mio-expr-btn {
-  border: none;
-  background: transparent;
-  color: var(--m-muted);
-  font: inherit;
-  font-size: 10.2px;
-  font-weight: 600;
-  padding: 4px 2px;
-  border-radius: 9px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.mio-expr-btn:hover { color: var(--m-ink); }
-.mio-expr-btn.active {
-  background: var(--m-surface);
-  color: var(--m-ink);
-  box-shadow: var(--m-shadow-card);
-}
-.mio-stage-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--m-muted);
-  padding: 0 2px;
-}
-.mio-rig-tools {
-  order: 1;
-  flex-basis: 100%;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.mio-rig-tools .mio-tool-pill { flex: 1; white-space: nowrap; }
-.mio-rig-tools .mio-tool-pill[hidden] { display: none; }
-#hMioEditBtn { flex: 1.6; color: var(--m-ink); border-color: #56bfb5; }
-.h-mio-stage.live-art .mio-stage-canvas { visibility: hidden; }
-.h-mio-stage.live-art .mio-puppet-canvas { border-radius: 18px; }
-#hMioStudio {
-  border: 1px solid #40516a; padding: 0; border-radius: 15px; width: min(96vw, 1680px);
-  max-width: 100%; height: 94vh; height: 94dvh; max-height: 100dvh; background: #111723;
-}
-#hMioStudio::backdrop { background: #070e1dbd; backdrop-filter: blur(6px); }
-#hMioStudio iframe { display: block; width: 100%; height: 100%; border: none; }
-@media (max-width: 820px) {
-  #hMioStudio { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
-}
-.mio-tool-pill {
-  border: 1px solid var(--m-border);
-  background: var(--m-surface-blur);
-  color: var(--m-muted);
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 3px 7px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-.mio-tool-pill:hover { color: var(--m-ink); border-color: var(--m-ink); }
-.mio-tool-pill.active {
-  background: var(--m-ink);
-  color: var(--m-bg);
-  border-color: var(--m-ink);
-}
-.mio-layer-drawer {
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 80px;
-  max-height: 54%;
-  overflow-y: auto;
-  z-index: 14;
-  background: var(--m-surface-blur);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--m-border);
-  border-radius: 14px;
-  padding: 10px;
-  box-shadow: var(--m-shadow-float);
-  display: none;
-  flex-direction: column;
-  gap: 6px;
-}
-.mio-layer-drawer.open { display: flex; }
-.mio-drawer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--m-ink);
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--m-border);
-}
-.mio-explode-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--m-muted);
-}
-.mio-explode-row input[type="range"] {
-  flex: 1;
-  accent-color: #22d3ee;
-  height: 4px;
-}
-.mio-unit-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-}
-.mio-unit-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--m-border);
-  background: var(--m-surface);
-  color: var(--m-ink);
-  font: inherit;
-  font-size: 10.5px;
-  padding: 4px 7px;
-  border-radius: 8px;
-  cursor: pointer;
-  text-align: left;
-  transition: opacity 0.14s ease, border-color 0.14s ease;
-}
-.mio-unit-btn.off { opacity: 0.38; text-decoration: line-through; }
-.mio-unit-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-.mio-unit-cnt {
-  margin-left: auto;
-  font-size: 9.5px;
-  color: var(--m-muted);
-  font-variant-numeric: tabular-nums;
-}
-.mio-wardrobe-section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.mio-wardrobe-lbl {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--m-muted);
-  letter-spacing: 0.04em;
-}
-.mio-chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.mio-chip {
-  border: 1px solid var(--m-border);
-  background: var(--m-surface);
-  color: var(--m-muted);
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-.mio-chip:hover { color: var(--m-ink); border-color: var(--m-ink); }
-.mio-chip.active {
-  background: var(--m-ink);
-  color: var(--m-bg);
-  border-color: var(--m-ink);
-}
-.mio-gesture-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--m-fill-sec);
-  padding: 3px;
-  border-radius: 999px;
-}
-.mio-gesture-btn {
-  flex: 1;
-  border: none;
-  background: transparent;
-  color: var(--m-muted);
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 3px 5px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.mio-gesture-btn:hover { color: var(--m-ink); }
-.mio-gesture-btn.active {
-  background: var(--m-surface);
-  color: var(--m-ink);
-  box-shadow: var(--m-shadow-card);
-}
-
-@media (max-width: 1120px) {
-  .h-mio-stage.open {
-    position: fixed;
-    right: 0; top: 0; bottom: 0;
-    z-index: 54;
-    width: min(88vw, 332px);
-    box-shadow: var(--m-shadow-float);
-  }
-  .mio-stage-inner { width: 100%; }
-}
 
 /* Right 360px Status & Activity Panel (Muse --hatch-status-panel-inset: 360px) */
 .h-status-panel {
@@ -1542,6 +1127,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
 #setup .actions { display: flex; gap: 8px; margin-top: 16px; }
 #setup .actions button { flex: 1; padding: 9px; }
 </style>
+<link rel="stylesheet" href="/assets/mio/humanoit.css">
 </head>
 <body data-mode="muse" data-theme="light">
 
@@ -1554,8 +1140,8 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
     <div class="h-dock-avatar">
       <button class="h-mio-mark" id="hAvatarBtn" title="澪 Mio — キャラクターステージを開閉">
         <span class="h-mio-av-clip">
-          <img class="h-mio-av-img base" src="/assets/mio-avatar.png?v=2" alt="澪 Mio">
-          <img class="h-mio-av-img blink" src="/assets/mio-avatar-blink.png?v=2" alt="" aria-hidden="true">
+          <img class="h-mio-av-img base" src="/assets/mio/icon.webp" alt="澪 Mio">
+          <img class="h-mio-av-img blink" src="/assets/mio/blink.webp" alt="" aria-hidden="true">
         </span>
         <span class="h-presence-dot" id="hPresenceDot"></span>
       </button>
@@ -1821,133 +1407,154 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
     </div>
   </div>
 
-  <!-- Right Live2D-style Mio Character Stage -->
-  <aside class="h-mio-stage" id="hMioStage" aria-label="澪 ライブキャラクター">
+  <!-- The live stage only loads the three-dimensional Mio renderer. -->
+  <aside class="h-mio-stage" id="hMioStage" aria-label="澪の3Dステージ" data-renderer="still">
     <div class="mio-stage-inner">
-      <canvas class="mio-stage-canvas" id="hMioFxCanvas"></canvas>
-
-      <div class="mio-stage-top">
-        <div class="mio-stage-title">
-          <span class="mio-stage-sigil" id="hMioSigil"></span>
-          <span>澪 · MIO</span>
-          <span class="m-badge" id="hMioExprBadge" style="font-size:10.5px;padding:1px 7px">待機中</span>
-        </div>
-        <div class="mio-rig-tools">
-          <button class="mio-tool-pill" id="hMioEditBtn" title="表情・ポーズ・衣装と各パーツを編集">組み立て</button>
-          <button class="mio-tool-pill" id="hMioWardrobeBtn" title="衣装・アクセサリー着せ替え">衣装</button>
-          <button class="mio-tool-pill" id="hMioExplodeBtn" title="パーツを分解表示">分解</button>
-          <button class="mio-tool-pill" id="hMioBonesBtn" title="ボーン・腕FK・物理チェーン表示">骨格</button>
-          <button class="mio-tool-pill" id="hMioLayersBtn" title="旧モデルの13ユニット・103層を表示" hidden>103層</button>
-          <button class="mio-tool-pill" id="hMioClassicBtn" aria-pressed="false">旧版</button>
-        </div>
-        <button class="m-btn sm" id="hCloseMioStage" title="ステージを閉じる" style="padding:3px 7px">✕</button>
+      <div class="mio-stage-heading">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M12 1 15 9 23 12 15 15 12 23 9 15 1 12 9 9Z"/><circle cx="12" cy="12" r="7"/>
+        </svg>
+        <strong>澪 <small>MIO</small></strong>
+        <span id="hMioExprBadge">待機中</span>
+        <button id="hCloseMioStage" aria-label="ステージを閉じる">✕</button>
       </div>
-
-      <div class="mio-layer-drawer" id="hMioWardrobeDrawer" aria-label="衣装・アクセサリー着せ替え">
-        <div class="mio-drawer-head">
-          <span>ワードローブ＆アクセサリー</span>
-          <button class="mio-tool-pill" id="hMioWardrobeReset" style="padding:1px 6px;font-size:10px">初期に戻す</button>
-        </div>
-        <div class="mio-wardrobe-section">
-          <div class="mio-wardrobe-lbl">衣装 (3種)</div>
-          <div class="mio-chip-row" data-wardrobe-group="outfit">
-            <button type="button" class="mio-chip active" data-val="miko">サイバー巫女</button>
-            <button type="button" class="mio-chip" data-val="gothic">ゴシックテック</button>
-            <button type="button" class="mio-chip" data-val="casual">ストリート</button>
-          </div>
-        </div>
-        <div class="mio-wardrobe-section">
-          <div class="mio-wardrobe-lbl">眼鏡・アイウェア (4種)</div>
-          <div class="mio-chip-row" data-wardrobe-group="glasses">
-            <button type="button" class="mio-chip active" data-val="half_rim">銀アンダーリム</button>
-            <button type="button" class="mio-chip" data-val="round_gold">金縁丸眼鏡</button>
-            <button type="button" class="mio-chip" data-val="cyber_visor">ARバイザー</button>
-            <button type="button" class="mio-chip" data-val="none">裸眼</button>
-          </div>
-        </div>
-        <div class="mio-wardrobe-section">
-          <div class="mio-wardrobe-lbl">髪飾り (4種)</div>
-          <div class="mio-chip-row" data-wardrobe-group="headAcc">
-            <button type="button" class="mio-chip active" data-val="mizuhiki">水引＋Xピン</button>
-            <button type="button" class="mio-chip" data-val="gothic_bow">紅玉ゴシックリボン</button>
-            <button type="button" class="mio-chip" data-val="crescent">三日月ピン</button>
-            <button type="button" class="mio-chip" data-val="none">なし</button>
-          </div>
-        </div>
-        <div class="mio-wardrobe-section">
-          <div class="mio-wardrobe-lbl">アクセサリ個別 ON/OFF</div>
-          <div class="mio-chip-row" id="hMioAccToggles">
-            <button type="button" class="mio-chip active" data-acc="foxEars">狐耳</button>
-            <button type="button" class="mio-chip active" data-acc="earCuff">耳カフ</button>
-            <button type="button" class="mio-chip active" data-acc="chain">眼鏡鎖</button>
-            <button type="button" class="mio-chip active" data-acc="choker">チョーカー</button>
-            <button type="button" class="mio-chip" data-acc="cross">銀クロス</button>
-            <button type="button" class="mio-chip active" data-acc="ofuda">電脳霊符</button>
-            <button type="button" class="mio-chip active" data-acc="sleeves">巫女外袖</button>
-          </div>
-        </div>
+      <div class="mio-viewport" id="hMioViewport">
+        <svg class="mio-sky" viewBox="0 0 360 540" fill="none" aria-hidden="true" preserveAspectRatio="none">
+          <defs>
+            <pattern id="mio-constellation" width="168" height="171" patternUnits="userSpaceOnUse">
+              <path d="M22 29v8m-4-4h8m89 42v6m-3-3h6" stroke="#f2c88f" opacity=".9"/>
+              <path d="M4 114h2m52-99h1m93 23h2m-32 75h2M20 90h2m58 34h1m-8 34h2m59-8h1m-82-61h1" stroke="#defaff" stroke-width="1.35"/>
+            </pattern>
+            <linearGradient id="mio-water" x2="0" y2="1">
+              <stop stop-color="#9aa4c4" stop-opacity=".63"/><stop offset="1" stop-color="#202947"/>
+            </linearGradient>
+          </defs>
+          <path d="M0 0h360v374H0z" fill="url(#mio-constellation)"/>
+          <path fill="#454570" d="M0 364v-32l21-8 30-27 14 12 26-14 21 18 69-12 47 29 30-14 36 5 39-30 27 23v50z"/>
+          <path fill="#313959" d="M0 308l25 23 15 1 26 11 21-8 86 19 93-17 32 6 30-19 32-5v65H0z"/>
+          <path fill="url(#mio-water)" d="M0 364h360v176H0z"/>
+          <path d="M2 364h356M0 381h43m-11 31h52m-53-38h27m-45 25h15m225-18h42m32 13h26m-10 30h17m-65-22h23m-9-31h21" stroke="#f6d0b1" opacity=".47"/>
+        </svg>
+        <img id="hMioFallbackImg" src="/assets/mio/portrait.webp" alt="銀髪に狐耳と眼鏡の澪">
+        <canvas id="hMio3d" aria-label="澪の3Dモデル。左右にドラッグで回転。設定の向きでも変更できます。"></canvas>
+        <button class="mio-hit" id="hMioHitHead" aria-label="澪の頭をなでる"></button>
+        <button class="mio-hit" id="hMioHitBody" aria-label="澪に声をかける"></button>
       </div>
-
-      <div class="mio-layer-drawer" id="hMioLayerDrawer" aria-label="103レイヤー・13ユニット構成">
-        <div class="mio-drawer-head">
-          <span>Live2D レイヤー構成 (103層 / 13ユニット)</span>
-          <button class="mio-tool-pill" id="hMioLayersReset" style="padding:1px 6px;font-size:10px">全表示</button>
+      <section id="hMioSettings" aria-label="澪の外観と音声" hidden>
+        <div class="mio-row">
+          <strong>外観と音声</strong><button id="hMioDone">閉じる</button>
         </div>
-        <div class="mio-explode-row">
-          <span>分解度</span>
-          <input type="range" id="hMioExplodeSlider" min="0" max="100" value="0" aria-label="レイヤー分解度">
-          <span id="hMioExplodePct" style="min-width:28px;text-align:right;font-variant-numeric:tabular-nums">0%</span>
+        <div class="mio-row" role="group" aria-label="衣装">
+          <button data-mio-outfit="sculpt">澪</button>
+          <button data-mio-outfit="miko">巫女</button>
+          <button data-mio-outfit="gothic">ゴシック</button>
+          <button data-mio-outfit="casual">ストリート</button>
         </div>
-        <div class="mio-unit-grid" id="hMioUnitGrid"></div>
-      </div>
-
-      <div class="mio-rig-viewport" id="hMioViewport">
-        <div class="mio-rig-tilt" id="hMioTilt">
-          <div class="mio-rig-breath" id="hMioBreath">
-            <img class="mio-sprite-fallback" id="hMioFallbackImg" src="/assets/mio-neutral.png?v=2" alt="澪 Mio">
-            <canvas class="mio-puppet-canvas" id="hMioPuppetCanvas" aria-label="澪 ライブ2Dパペット"></canvas>
-            <video class="mio-idle-video" id="hMioIdleVideo" src="/assets/mio-parallax.mp4"
-                   muted loop playsinline preload="none" aria-label="澪と夕暮れの湖"></video>
-            <button class="mio-hit-head" id="hMioHitHead" aria-label="澪の頭をなでる" title="頭・耳のあたりをなでる"></button>
-            <button class="mio-hit-body" id="hMioHitBody" aria-label="澪に声をかける" title="クリックでリアクション"></button>
+        <p class="mio-fit-note">「澪」は新しい造形です。ほかの衣装は従来のモデルで表示します。</p>
+        <div class="mio-row" role="group" aria-label="衣装の色">
+          <button data-mio-palette="indigo" style="--dye:#819af4">藍</button>
+          <button data-mio-palette="miko" style="--dye:#f9e7de">白</button>
+          <button data-mio-palette="crimson" style="--dye:#e96575">紅</button>
+          <button data-mio-palette="moon" style="--dye:#b792f6">藤</button>
+        </div>
+        <div class="mio-row mio-glasses">
+          <label><input id="hMioGlasses" type="checkbox" checked> 眼鏡</label>
+          <select id="hMioEyewear" aria-label="眼鏡の形">
+            <option value="half_rim">銀縁</option>
+            <option value="round_gold">金縁</option>
+            <option value="cyber_visor">バイザー</option>
+          </select>
+          <label data-fitted for="hMioPin">髪飾り</label>
+          <select data-fitted id="hMioPin">
+            <option value="crystal">水晶と房飾り</option>
+            <option value="crescent">三日月</option>
+            <option value="mizuhiki">水引とXピン</option>
+            <option value="gothic_bow">リボン</option>
+            <option value="none">なし</option>
+          </select>
+        </div>
+        <div class="mio-row mio-parts" data-fitted>
+          <label><input id="hMioEars" type="checkbox" checked> 狐耳</label>
+          <label><input id="hMioEarCuff" type="checkbox" checked> イヤーカフ</label>
+          <label><input id="hMioDrape" type="checkbox" checked> 振袖</label>
+        </div>
+        <div class="mio-row mio-parts">
+          <label><input id="hMioChain" type="checkbox"> 眼鏡鎖</label>
+          <label><input id="hMioChoker" type="checkbox" checked> 首飾り</label>
+          <label data-fitted><input id="hMioCross" type="checkbox"> 銀クロス</label>
+          <label><input id="hMioOfuda" type="checkbox" checked> 霊符</label>
+        </div>
+        <details id="hMioHands">
+          <summary>手指の調整</summary>
+          <div class="mio-row mio-study" role="group" aria-label="手の拡大">
+            <button data-mio-hand="" aria-pressed="true">通常表示</button>
+            <button data-mio-hand="R" aria-pressed="false">右手を拡大</button>
+            <button data-mio-hand="L" aria-pressed="false">左手を拡大</button>
+          </div>
+          <div class="mio-row mio-handside" role="group" aria-label="操作する手">
+            <button data-mio-side="r" aria-pressed="true">右手</button>
+            <button data-mio-side="l" aria-pressed="false">左手</button>
+            <label><input type="checkbox" id="hMioTint" checked>拡大時に色分け</label>
+          </div>
+          <div class="mio-digits"></div>
+          <div class="mio-row"><span>ドラッグで回転</span><button id="hMioRelease">両手を戻す</button></div>
+        </details>
+        <div class="mio-row">
+          <label for="hMioTurn">向き</label>
+          <input id="hMioTurn" type="range" min="-180" max="180" value="0">
+          <button id="hMioFront">正面</button>
+          <button id="hMioReset">初期設定</button>
+        </div>
+        <div class="mio-row">
+          <label class="mio-file">WAVで口パク<input type="file" id="hMioWav" accept=".wav,audio/wav" aria-label="音声ファイルを再生"></label>
+        </div>
+        <p class="mio-note">60秒・12 MB以内のPCM WAVを端末内で再生します。音声ファイルの保存や送信は行いません。</p>
+        <div id="hMioAudioDrawer"></div>
+      </section>
+      <div class="mio-hud">
+        <div id="hMioSpeech">ごきげんよう。今日は何から始めましょうか。</div>
+        <div class="mio-utilities">
+          <button id="hMioWardrobeBtn" aria-expanded="false" aria-controls="hMioSettings">設定</button>
+          <button id="hMioZoom" title="顔・全身・上半身を切り替え">上半身</button>
+          <button id="hMioPause" aria-pressed="false">一時停止</button>
+          <button id="hMioSpeak" title="端末の日本語音声で吹き出しを読み上げる">読み上げ</button>
+        </div>
+        <div id="hMioAudioBar">
+          <div class="mio-row" id="hMioAudioStatus">
+            <span id="hMioVoiceNote" role="status"></span>
+            <button id="hMioStopVoice" hidden>音声停止</button>
           </div>
         </div>
-      </div>
-
-      <div class="mio-stage-hud">
-        <div class="mio-speech-bubble" id="hMioSpeech">ごきげんよう。神産巣日ノードは静穏です。何か御用があればそのままどうぞ。</div>
-        <div class="mio-expr-bar" id="hMioExprBar" role="group" aria-label="表情差分パレット">
-          <button class="mio-expr-btn active" data-mio-mode="auto">AUTO</button>
-          <button class="mio-expr-btn" data-mio-mode="neutral">通常</button>
-          <button class="mio-expr-btn" data-mio-mode="smile">微笑</button>
-          <button class="mio-expr-btn" data-mio-mode="happy">笑顔^^</button>
-          <button class="mio-expr-btn" data-mio-mode="blush">照れ</button>
-          <button class="mio-expr-btn" data-mio-mode="jitome">ジト目</button>
-          <button class="mio-expr-btn" data-mio-mode="thinking">思考</button>
-          <button class="mio-expr-btn" data-mio-mode="surprised">驚き</button>
-          <button class="mio-expr-btn" data-mio-mode="angry">怒り</button>
-          <button class="mio-expr-btn" data-mio-mode="sad">悲しみ</button>
-          <button class="mio-expr-btn" data-mio-mode="wink">ｳｨﾝｸ</button>
-          <button class="mio-expr-btn" data-mio-mode="alert">警戒</button>
+        <div class="mio-choices" role="group" aria-label="表情">
+          <button data-mio-mode="auto" aria-pressed="true">自動</button>
+          <button data-mio-mode="neutral">通常</button>
+          <button data-mio-mode="smile">微笑</button>
+          <button data-mio-mode="happy">笑顔</button>
+          <button data-mio-mode="blush">照れ</button>
+          <button data-mio-mode="jitome">ジト目</button>
+          <button data-mio-mode="thinking">思案</button>
+          <button data-mio-mode="surprised">驚き</button>
+          <button data-mio-mode="angry">怒り</button>
+          <button data-mio-mode="sad">悲しい</button>
+          <button data-mio-mode="wink">片目</button>
+          <button data-mio-mode="alert">警戒</button>
         </div>
-        <div class="mio-gesture-bar" id="hMioGestureBar" role="group" aria-label="手のモーション">
-          <button class="mio-gesture-btn active" data-mio-gesture="auto">手:連動</button>
-          <button class="mio-gesture-btn" data-mio-gesture="wave">手振り</button>
-          <button class="mio-gesture-btn" data-mio-gesture="glasses">眼鏡クイ</button>
-          <button class="mio-gesture-btn" data-mio-gesture="welcome">案内</button>
-          <button class="mio-gesture-btn" data-mio-gesture="cast">霊符展開</button>
+        <div class="mio-choices" id="hMioGestureBar" role="group" aria-label="しぐさ">
+          <button data-mio-gesture="auto" aria-pressed="true">自動</button>
+          <button data-mio-gesture="grace">胸元</button>
+          <button data-mio-gesture="wave">手振り</button>
+          <button data-mio-gesture="glasses">眼鏡</button>
+          <button data-mio-gesture="welcome">案内</button>
+          <button data-mio-gesture="cast">霊符</button>
         </div>
-        <div class="mio-stage-meta">
-          <button type="button" class="mio-tool-pill" id="hMioIdleBtn" aria-pressed="false"
-                  title="待機中に元の衣装の動画を再生。組み立ての反映でライブ表示に戻ります">待機動画</button>
-          <span id="hMioStageMode">103層 · 11表情 · 3衣装</span>
+        <div class="mio-row">
+          <span id="hMioStageMode">3Dを準備中</span>
+          <button id="hMioRetry" hidden>再試行</button>
           <span id="hMioPatCount"></span>
         </div>
       </div>
     </div>
   </aside>
-
-  <dialog id="hMioStudio" aria-label="澪の組み立てスタジオ"></dialog>
 
   <!-- Right 360px Live Status & Approvals Panel -->
   <aside class="h-status-panel" id="hStatusPanel" aria-label="進捗と承認パネル">
@@ -2187,9 +1794,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
   </div>
 </div></div>
 
-<script src="/assets/mio/rig.js"></script>
-<script src="/assets/mio/actor.js"></script>
-<script src="/assets/mio/dashboard.js"></script>
+<script src="/assets/mio/humanoit.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -2311,55 +1916,19 @@ const state = {
 
 const MIO_LINES = {
   pat: [
-    "……っ、耳と角のあたりはセンサーが繊細なのですが。……まあ、少しだけなら許します。",
+    "……っ、耳のあたりはくすぐったいのですが。……まあ、少しだけなら許します。",
     "撫でれば御札の演算速度が上がるとでも？ ……いえ、嫌ではありませんけれど。",
     "眼鏡がずれてしまいます。……まったく、子ども扱いしないでください。",
     "……ふふ。あなたが落ち着くのなら、もう少しだけこのままでいてあげます。",
   ],
-  body: [
-    "システム正常、回線も澄んでいます。御用があれば何なりとお申し付けください。",
-    "電子御札の同期は良好です。フィードの更新も、静かに進めていますよ。",
-    "次の調べものですか？ 思考リソースは十分に空けてあります。",
-    "和袖のサーキットが気になりますか？ 機能美というものです。",
-  ],
-  reply: [
-    "お待たせしました。整理しておきましたよ。",
-    "回答をまとめました。続きがあればそのままどうぞ。",
-    "確認いたしました。次の手もいつでも打てます。",
-  ],
   thinking: "思考回路を回しています……少々お待ちください。",
   alert: "確認待ちの操作があります。目を逸らさず、承認カードをご確認ください。",
-  idle: "ごきげんよう。神産巣日ノードは静穏です。何か御用があればそのままどうぞ。",
+  idle: "ごきげんよう。今日は何から始めましょうか。",
 };
 
-const MIO_ATLAS_META = {"version":4,"layerCount":103,"unitCount":13,"baseW":622,"baseH":829,"headPivot":[316.8,299.52],"spine":{"root":[305.28,734.4],"pelvis":[305.28,554.4],"waist":[305.28,493.2],"chest":[306.72,388.8],"neck":[316.8,299.52],"head":[312.48,194.4]},"eyes":{"r":{"cx":272.88,"cy":228.6,"topY":219.96,"botY":237.24,"closedY":231.12,"leftX":255.6,"rightX":288.36,"lens":[271.4,234.7,22.3,14.4]},"l":{"cx":339.84,"cy":219.96,"topY":211.32,"botY":228.6,"closedY":223.2,"leftX":321.48,"rightX":357.48,"lens":[339.1,229.7,22.3,13.7]}},"fingerTips":{"r":{"idx":[290.88,339.84],"mid":[290.88,367.92],"rng":[284.4,373.68],"pnk":[273.6,381.6]},"l":{"idx":[209.52,528.48],"mid":[227.52,540.0],"rng":[234.0,552.24],"pnk":[243.36,548.64]}},"units":[{"id":"back_hair","ja":"01 後髪","en":"Back Hair","color":"#60a5fa"},{"id":"lower_garment","ja":"02 下装","en":"Lower Garment","color":"#a78bfa"},{"id":"neck_chest","ja":"03 頸・胸","en":"Neck & Chest","color":"#f472b6"},{"id":"bodice","ja":"04 上衣","en":"Bodice","color":"#fb923c"},{"id":"obi_waist","ja":"05 腰封・ベルト","en":"Waist & Belt","color":"#f87171"},{"id":"right_arm","ja":"06 右腕・指関節","en":"Right Arm+Hand","color":"#facc15"},{"id":"outer_sleeves","ja":"07 外袖","en":"Outer Sleeves","color":"#4ade80"},{"id":"left_arm","ja":"08 左腕・指関節","en":"Left Arm+Hand","color":"#fbbf24"},{"id":"head_face","ja":"09 頭・顔土台","en":"Head & Face","color":"#f9a8d4"},{"id":"facial_features","ja":"10 五官・目眉口","en":"Eyes/Brows/Mouth","color":"#22d3ee"},{"id":"front_hair","ja":"11 前髪・横髪","en":"Front Hair","color":"#38bdf8"},{"id":"headgear","ja":"12 頭飾・狐耳","en":"Headgear","color":"#c084fc"},{"id":"accessories","ja":"13 眼鏡・霊符","en":"Accessories","color":"#34d399"}],"drawOrder":["backhair_center","backhair_l_outer","backhair_l_inner","backhair_r_inner","backhair_r_outer","legs_base","skirt_pleats","skirt_strap_l","skirt_strap_r","gothic_skirt","casual_skirt","neck_chest_skin","choker_band","choker_core","cross_pendant","kimono_lace_l","kimono_lace_r","kimono_bodice","kimono_collar_trim","gothic_bodice","casual_top","obi_base","obi_cord_bow","gothic_corset","casual_belt","chest_hair_l","chest_hair_r","arm_r_upper","arm_r_forearm","hand_r_palm","hand_r_idx1","hand_r_idx2","hand_r_mid1","hand_r_mid2","hand_r_rng1","hand_r_rng2","hand_r_pnk1","hand_r_pnk2","sleeve_r_body","sleeve_r_tassel","sleeve_l_body","sleeve_l_ribbon","sleeve_l_tassel","arm_l_upper","arm_l_forearm","hand_l_palm","hand_l_idx1","hand_l_idx2","hand_l_mid1","hand_l_mid2","hand_l_rng1","hand_l_rng2","hand_l_pnk1","hand_l_pnk2","head_skull_hair","face_skin","face_blush","eye_r_sclera","eye_r_iris","eye_lid_skin_r","eye_r_lash_upper","eye_r_lash_lower","eye_l_sclera","eye_l_iris","eye_lid_skin_l","eye_l_lash_upper","eye_l_lash_lower","eye_blink_lids","eye_happy_arc_r","eye_happy_arc_l","brow_r","brow_l","mouth_neutral","mouth_open","mouth_smile","mouth_happy_open","mouth_wavy","mouth_flat","mouth_pout","mouth_surprised","mouth_frown","mouth_cat","mouth_sad","hime_l","hime_r","bangs_l","bangs_center","bangs_r","ear_l_base","ear_l_cuff","ear_r_base","ear_r_cuff","hairpin_x","crescent_pin","ribbon_l","ribbon_r","gothic_bow_r","glasses_frame","glasses_chain","glasses_round_gold","glasses_visor","ofuda_l","ofuda_r"],"parts":{"backhair_center":{"idx":1,"unit":"back_hair","ja":"後髪・中央土台","role":"hair_back_c","ax":6,"ay":6,"sw":649,"sh":786,"w":373.82,"h":452.74,"ox":126.72,"oy":176.4,"px":311.04,"py":244.8},"sleeve_l_body":{"idx":41,"unit":"outer_sleeves","ja":"外袖・左（画面右）","role":"outfit_miko","ax":661,"ay":6,"sw":374,"sh":780,"w":215.42,"h":449.28,"ox":316.8,"oy":363.6,"px":411.84,"py":378.72},"backhair_r_inner":{"idx":4,"unit":"back_hair","ja":"後髪・右内房","role":"hair_back_ri","ax":1041,"ay":6,"sw":224,"sh":668,"w":129.02,"h":384.77,"ox":383.04,"oy":234.0,"px":408.96,"py":290.88},"sleeve_r_body":{"idx":39,"unit":"outer_sleeves","ja":"外袖・右（画面左）","role":"outfit_miko","ax":1271,"ay":6,"sw":225,"sh":668,"w":129.6,"h":384.77,"ox":81.36,"oy":373.68,"px":195.84,"py":374.4},"backhair_l_inner":{"idx":3,"unit":"back_hair","ja":"後髪・左内房","role":"hair_back_li","ax":1502,"ay":6,"sw":200,"sh":562,"w":115.2,"h":323.71,"ox":123.12,"oy":261.36,"px":210.24,"py":296.64},"gothic_skirt":{"idx":10,"unit":"lower_garment","ja":"ゴシックスカート","role":"outfit_gothic","ax":1708,"ay":6,"sw":630,"sh":458,"w":362.88,"h":263.81,"ox":119.52,"oy":540.0,"px":305.28,"py":560.16},"backhair_r_outer":{"idx":5,"unit":"back_hair","ja":"後髪・右外房","role":"hair_back_ro","ax":2344,"ay":6,"sw":176,"sh":449,"w":101.38,"h":258.62,"ox":468.0,"oy":345.6,"px":476.64,"py":328.32},"skirt_pleats":{"idx":7,"unit":"lower_garment","ja":"巫女スカート","role":"outfit_miko","ax":6,"ay":798,"sw":565,"sh":445,"w":325.44,"h":256.32,"ox":138.96,"oy":529.92,"px":305.28,"py":554.4},"casual_top":{"idx":21,"unit":"bodice","ja":"サイバーパーカーベスト","role":"outfit_casual","ax":577,"ay":798,"sw":408,"sh":436,"w":235.01,"h":251.14,"ox":191.52,"oy":292.32,"px":305.28,"py":414.0},"casual_skirt":{"idx":11,"unit":"lower_garment","ja":"テックミニスカート","role":"outfit_casual","ax":991,"ay":798,"sw":568,"sh":405,"w":327.17,"h":233.28,"ox":138.24,"oy":558.72,"px":305.28,"py":573.12},"backhair_l_outer":{"idx":2,"unit":"back_hair","ja":"後髪・左外房","role":"hair_back_lo","ax":1565,"ay":798,"sw":195,"sh":386,"w":112.32,"h":222.34,"ox":57.6,"oy":362.16,"px":148.32,"py":336.96},"head_skull_hair":{"idx":55,"unit":"head_face","ja":"頭部髪土台","role":"head_root","ax":1766,"ay":798,"sw":356,"sh":369,"w":205.06,"h":212.54,"ox":213.84,"oy":89.28,"px":316.8,"py":299.52},"arm_l_upper":{"idx":44,"unit":"left_arm","ja":"左腕・二の腕","role":"arm_l_upper","ax":2128,"ay":798,"sw":101,"sh":335,"w":58.18,"h":192.96,"ox":364.32,"oy":332.64,"px":398.88,"py":355.68},"casual_belt":{"idx":25,"unit":"obi_waist","ja":"タクティカルベルト","role":"outfit_casual","ax":2235,"ay":798,"sw":425,"sh":322,"w":244.8,"h":185.47,"ox":180.0,"oy":521.28,"px":305.28,"py":554.4},"gothic_bodice":{"idx":20,"unit":"bodice","ja":"ゴシック白フリル襟","role":"outfit_gothic","ax":2666,"ay":798,"sw":394,"sh":320,"w":226.94,"h":184.32,"ox":197.28,"oy":301.68,"px":305.28,"py":403.2},"kimono_bodice":{"idx":18,"unit":"bodice","ja":"着物見頃","role":"outfit_miko","ax":6,"ay":1249,"sw":339,"sh":305,"w":195.26,"h":175.68,"ox":200.16,"oy":313.2,"px":305.28,"py":417.6},"ribbon_r":{"idx":96,"unit":"headgear","ja":"水引髪飾・右","role":"ribbon_r","ax":351,"ay":1249,"sw":126,"sh":292,"w":72.58,"h":168.19,"ox":403.92,"oy":170.64,"px":410.4,"py":198.72},"face_skin":{"idx":56,"unit":"head_face","ja":"素顔・額輪郭","role":"head_face","ax":483,"ay":1249,"sw":241,"sh":289,"w":138.82,"h":166.46,"ox":236.88,"oy":135.36,"px":316.8,"py":299.52},"hime_l":{"idx":84,"unit":"front_hair","ja":"姫カット・左","role":"hair_hime_l","ax":730,"ay":1249,"sw":116,"sh":289,"w":66.82,"h":166.46,"ox":207.36,"oy":157.68,"px":241.92,"py":167.04},"hime_r":{"idx":85,"unit":"front_hair","ja":"姫カット・右","role":"hair_hime_r","ax":852,"ay":1249,"sw":116,"sh":286,"w":66.82,"h":164.74,"ox":352.8,"oy":156.24,"px":377.28,"py":165.6},"kimono_collar_trim":{"idx":19,"unit":"bodice","ja":"緋襟・紋章","role":"outfit_miko","ax":974,"ay":1249,"sw":198,"sh":284,"w":114.05,"h":163.58,"ox":244.08,"oy":312.48,"px":305.28,"py":388.8},"ear_r_base":{"idx":91,"unit":"headgear","ja":"狐耳・右","role":"ear_r","ax":1178,"ay":1249,"sw":150,"sh":256,"w":86.4,"h":147.46,"ox":324.0,"oy":29.52,"px":361.44,"py":116.64},"chest_hair_r":{"idx":27,"unit":"front_hair","ja":"胸髪・右","role":"hair_chest_r","ax":1334,"ay":1249,"sw":106,"sh":255,"w":61.06,"h":146.88,"ox":329.76,"oy":292.32,"px":364.32,"py":296.64},"arm_r_upper":{"idx":28,"unit":"right_arm","ja":"右腕・二の腕","role":"arm_r_upper","ax":1446,"ay":1249,"sw":134,"sh":254,"w":77.18,"h":146.3,"ox":167.76,"oy":329.04,"px":221.76,"py":351.36},"gothic_corset":{"idx":24,"unit":"obi_waist","ja":"ゴシック回路コルセット","role":"outfit_gothic","ax":1586,"ay":1249,"sw":349,"sh":240,"w":201.02,"h":138.24,"ox":203.76,"oy":453.6,"px":305.28,"py":512.64},"kimono_lace_r":{"idx":17,"unit":"bodice","ja":"肩レース・右","role":"outfit_miko","ax":1941,"ay":1249,"sw":119,"sh":239,"w":68.54,"h":137.66,"ox":354.96,"oy":313.92,"px":385.92,"py":357.12},"chest_hair_l":{"idx":26,"unit":"front_hair","ja":"胸髪・左","role":"hair_chest_l","ax":2066,"ay":1249,"sw":99,"sh":232,"w":57.02,"h":133.63,"ox":210.24,"oy":292.32,"px":244.8,"py":296.64},"neck_chest_skin":{"idx":12,"unit":"neck_chest","ja":"首・デコルテ","role":"spine_neck","ax":2171,"ay":1249,"sw":175,"sh":228,"w":100.8,"h":131.33,"ox":267.84,"oy":263.52,"px":315.36,"py":324.0},"ear_l_base":{"idx":89,"unit":"headgear","ja":"狐耳・左","role":"ear_l","ax":2352,"ay":1249,"sw":140,"sh":224,"w":80.64,"h":129.02,"ox":196.56,"oy":55.44,"px":246.24,"py":125.28},"ribbon_l":{"idx":95,"unit":"headgear","ja":"水引髪飾・左","role":"ribbon_l","ax":2498,"ay":1249,"sw":98,"sh":224,"w":56.45,"h":129.02,"ox":181.44,"oy":203.04,"px":228.96,"py":220.32},"bangs_center":{"idx":87,"unit":"front_hair","ja":"前髪・中央房","role":"hair_bangs_c","ax":2602,"ay":1249,"sw":110,"sh":221,"w":63.36,"h":127.3,"ox":269.28,"oy":92.16,"px":300.96,"py":105.12},"bangs_l":{"idx":86,"unit":"front_hair","ja":"前髪・左房","role":"hair_bangs_l","ax":2718,"ay":1249,"sw":99,"sh":215,"w":57.02,"h":123.84,"ox":232.56,"oy":96.48,"px":262.08,"py":109.44},"bangs_r":{"idx":88,"unit":"front_hair","ja":"前髪・右房","role":"hair_bangs_r","ax":2823,"ay":1249,"sw":94,"sh":210,"w":54.14,"h":120.96,"ox":315.36,"oy":95.04,"px":341.28,"py":109.44},"legs_base":{"idx":6,"unit":"lower_garment","ja":"脚部","role":"spine_root","ax":6,"ay":1560,"sw":481,"sh":205,"w":277.06,"h":118.08,"ox":167.76,"oy":711.36,"px":305.28,"py":734.4},"obi_base":{"idx":22,"unit":"obi_waist","ja":"巫女コルセット帯","role":"outfit_miko","ax":493,"ay":1560,"sw":329,"sh":202,"w":189.5,"h":116.35,"ox":209.52,"oy":460.8,"px":305.28,"py":512.64},"arm_r_forearm":{"idx":29,"unit":"right_arm","ja":"右腕・前腕","role":"arm_r_forearm","ax":828,"ay":1560,"sw":79,"sh":199,"w":45.5,"h":114.62,"ox":167.04,"oy":360.72,"px":185.76,"py":456.48},"ear_r_cuff":{"idx":92,"unit":"headgear","ja":"右耳カフ・通信線","role":"ear_r_cuff","ax":913,"ay":1560,"sw":66,"sh":181,"w":38.02,"h":104.26,"ox":372.24,"oy":68.4,"px":394.56,"py":106.56},"sleeve_l_ribbon":{"idx":42,"unit":"outer_sleeves","ja":"左袖・水引リボン","role":"outfit_miko","ax":985,"ay":1560,"sw":138,"sh":159,"w":79.49,"h":91.58,"ox":414.72,"oy":433.44,"px":437.76,"py":437.76},"kimono_lace_l":{"idx":16,"unit":"bodice","ja":"肩レース・左","role":"outfit_miko","ax":1129,"ay":1560,"sw":102,"sh":155,"w":58.75,"h":89.28,"ox":204.48,"oy":308.88,"px":234.72,"py":342.72},"skirt_strap_r":{"idx":9,"unit":"lower_garment","ja":"腰ベルト・右","role":"outfit_miko","ax":1237,"ay":1560,"sw":200,"sh":150,"w":115.2,"h":86.4,"ox":319.68,"oy":574.56,"px":344.16,"py":583.2},"skirt_strap_l":{"idx":8,"unit":"lower_garment","ja":"腰ベルト・左","role":"outfit_miko","ax":1443,"ay":1560,"sw":111,"sh":148,"w":63.94,"h":85.25,"ox":169.92,"oy":568.8,"px":220.32,"py":578.88},"ofuda_r":{"idx":103,"unit":"accessories","ja":"浮遊電脳霊符・右","role":"ofuda_r","ax":1560,"ay":1560,"sw":105,"sh":144,"w":60.48,"h":82.94,"ox":481.68,"oy":400.32,"px":514.08,"py":439.2},"sleeve_l_tassel":{"idx":43,"unit":"outer_sleeves","ja":"左袖・緋房","role":"outfit_miko","ax":1671,"ay":1560,"sw":95,"sh":141,"w":54.72,"h":81.22,"ox":455.04,"oy":748.08,"px":485.28,"py":760.32},"ofuda_l":{"idx":102,"unit":"accessories","ja":"浮遊電脳霊符・左","role":"ofuda_l","ax":1772,"ay":1560,"sw":85,"sh":141,"w":48.96,"h":81.22,"ox":123.12,"oy":300.96,"px":145.44,"py":341.28},"glasses_chain":{"idx":99,"unit":"accessories","ja":"眼鏡チェーン（振子）","role":"glasses_chain","ax":1863,"ay":1560,"sw":54,"sh":136,"w":31.1,"h":78.34,"ox":247.68,"oy":243.36,"px":254.88,"py":247.68},"choker_band":{"idx":13,"unit":"neck_chest","ja":"チョーカー帯","role":"acc_choker","ax":1923,"ay":1560,"sw":152,"sh":134,"w":87.55,"h":77.18,"ox":277.92,"oy":281.52,"px":316.8,"py":309.6},"sleeve_r_tassel":{"idx":40,"unit":"outer_sleeves","ja":"右袖・緋房","role":"outfit_miko","ax":2081,"ay":1560,"sw":82,"sh":134,"w":47.23,"h":77.18,"ox":69.84,"oy":720.72,"px":89.28,"py":734.4},"gothic_bow_r":{"idx":97,"unit":"headgear","ja":"ゴシック紅玉リボン","role":"ribbon_gothic","ax":2169,"ay":1560,"sw":91,"sh":128,"w":52.42,"h":73.73,"ox":354.24,"oy":158.4,"px":380.16,"py":177.12},"hand_r_palm":{"idx":30,"unit":"right_arm","ja":"右手・手首＆掌","role":"hand_r_palm","ax":2266,"ay":1560,"sw":119,"sh":112,"w":68.54,"h":64.51,"ox":184.32,"oy":326.16,"px":198.72,"py":374.4},"ear_l_cuff":{"idx":90,"unit":"headgear","ja":"左耳カフ・通信線","role":"ear_l_cuff","ax":2391,"ay":1560,"sw":35,"sh":96,"w":20.16,"h":55.3,"ox":205.92,"oy":126.0,"px":214.56,"py":132.48},"glasses_round_gold":{"idx":100,"unit":"accessories","ja":"金縁丸眼鏡","role":"glasses_gold","ax":2432,"ay":1560,"sw":220,"sh":89,"w":126.72,"h":51.26,"ox":242.64,"oy":203.04,"px":305.28,"py":228.96},"glasses_visor":{"idx":101,"unit":"accessories","ja":"シアンARホロバイザー","role":"glasses_visor","ax":2658,"ay":1560,"sw":228,"sh":88,"w":131.33,"h":50.69,"ox":240.48,"oy":201.6,"px":305.28,"py":226.08},"hand_l_palm":{"idx":46,"unit":"left_arm","ja":"左手・手首＆掌","role":"hand_l_palm","ax":2892,"ay":1560,"sw":132,"sh":86,"w":76.03,"h":49.54,"ox":237.6,"oy":483.84,"px":299.52,"py":506.88},"eye_blink_lids":{"idx":68,"unit":"facial_features","ja":"閉瞼（眼鏡除去済）","role":"eye_blink","ax":6,"ay":1771,"sw":219,"sh":84,"w":126.14,"h":48.38,"ox":244.08,"oy":198.72,"px":308.16,"py":224.64},"glasses_frame":{"idx":98,"unit":"accessories","ja":"銀縁アンダーリム眼鏡","role":"glasses_half","ax":231,"ay":1771,"sw":216,"sh":80,"w":124.42,"h":46.08,"ox":241.92,"oy":210.24,"px":306.72,"py":234.72},"hairpin_x":{"idx":93,"unit":"headgear","ja":"銀Xヘアピン","role":"pin_x","ax":453,"ay":1771,"sw":80,"sh":79,"w":46.08,"h":45.5,"ox":344.88,"oy":150.48,"px":367.2,"py":172.8},"cross_pendant":{"idx":15,"unit":"neck_chest","ja":"銀クロスペンダント","role":"acc_cross","ax":539,"ay":1771,"sw":40,"sh":70,"w":23.04,"h":40.32,"ox":304.56,"oy":316.8,"px":316.08,"py":319.68},"arm_l_forearm":{"idx":45,"unit":"left_arm","ja":"左腕・前腕","role":"arm_l_forearm","ax":585,"ay":1771,"sw":201,"sh":70,"w":115.78,"h":40.32,"ox":285.84,"oy":487.44,"px":383.04,"py":506.88},"eye_lid_skin_l":{"idx":65,"unit":"facial_features","ja":"左目・実肌まぶた","role":"eye_lid_l","ax":792,"ay":1771,"sw":96,"sh":70,"w":55.3,"h":40.32,"ox":314.64,"oy":198.72,"px":341.28,"py":217.44},"eye_happy_arc_l":{"idx":70,"unit":"facial_features","ja":"左目・笑顔/ウィンク","role":"eye_happy_l","ax":894,"ay":1771,"sw":96,"sh":70,"w":55.3,"h":40.32,"ox":314.64,"oy":198.72,"px":339.84,"py":219.96},"crescent_pin":{"idx":94,"unit":"headgear","ja":"三日月＆星ヘアピン","role":"pin_crescent","ax":996,"ay":1771,"sw":64,"sh":69,"w":36.86,"h":39.74,"ox":344.88,"oy":149.04,"px":365.76,"py":169.92},"eye_lid_skin_r":{"idx":60,"unit":"facial_features","ja":"右目・実肌まぶた","role":"eye_lid_r","ax":1066,"ay":1771,"sw":91,"sh":68,"w":52.42,"h":39.17,"ox":244.08,"oy":208.08,"px":270.72,"py":226.08},"eye_happy_arc_r":{"idx":69,"unit":"facial_features","ja":"右目・笑顔アーチ","role":"eye_happy_r","ax":1163,"ay":1771,"sw":91,"sh":68,"w":52.42,"h":39.17,"ox":244.08,"oy":208.08,"px":272.88,"py":228.6},"hand_l_idx2":{"idx":48,"unit":"left_arm","ja":"左手・人差指 末節","role":"finger_l","ax":1260,"ay":1771,"sw":50,"sh":66,"w":28.8,"h":38.02,"ox":204.48,"oy":496.08,"px":224.64,"py":503.28},"hand_l_mid2":{"idx":50,"unit":"left_arm","ja":"左手・中指 末節","role":"finger_l","ax":1316,"ay":1771,"sw":31,"sh":66,"w":17.86,"h":38.02,"ox":220.32,"oy":509.04,"px":229.68,"py":517.68},"hand_l_rng2":{"idx":52,"unit":"left_arm","ja":"左手・薬指 末節","role":"finger_l","ax":1353,"ay":1771,"sw":34,"sh":64,"w":19.58,"h":36.86,"ox":227.52,"oy":522.0,"px":238.32,"py":529.92},"hand_l_rng1":{"idx":51,"unit":"left_arm","ja":"左手・薬指 基節","role":"finger_l","ax":1393,"ay":1771,"sw":61,"sh":61,"w":35.14,"h":35.14,"ox":230.4,"oy":503.28,"px":256.32,"py":512.64},"hand_r_mid2":{"idx":34,"unit":"right_arm","ja":"右手・中指 末節","role":"finger_r","ax":1460,"ay":1771,"sw":68,"sh":55,"w":39.17,"h":31.68,"ox":258.48,"oy":342.72,"px":266.4,"py":350.64},"hand_l_pnk1":{"idx":53,"unit":"left_arm","ja":"左手・小指 基節","role":"finger_l","ax":1534,"ay":1771,"sw":56,"sh":55,"w":32.26,"h":31.68,"ox":240.48,"oy":511.2,"px":263.52,"py":519.84},"hand_l_mid1":{"idx":49,"unit":"left_arm","ja":"左手・中指 基節","role":"finger_l","ax":1596,"ay":1771,"sw":68,"sh":54,"w":39.17,"h":31.1,"ox":221.04,"oy":495.36,"px":250.56,"py":504.72},"hand_l_pnk2":{"idx":54,"unit":"left_arm","ja":"左手・小指 末節","role":"finger_l","ax":1670,"ay":1771,"sw":34,"sh":50,"w":19.58,"h":28.8,"ox":236.88,"oy":527.04,"px":248.4,"py":534.96},"obi_cord_bow":{"idx":23,"unit":"obi_waist","ja":"緋帯締め・蝶結","role":"outfit_miko","ax":1710,"ay":1771,"sw":264,"sh":49,"w":152.06,"h":28.22,"ox":222.48,"oy":504.0,"px":299.52,"py":512.64},"face_blush":{"idx":57,"unit":"head_face","ja":"頬紅レイヤー","role":"head_blush","ax":1980,"ay":1771,"sw":206,"sh":49,"w":118.66,"h":28.22,"ox":246.24,"oy":229.68,"px":305.28,"py":243.36},"hand_r_rng2":{"idx":36,"unit":"right_arm","ja":"右手・薬指 末節","role":"finger_r","ax":2192,"ay":1771,"sw":64,"sh":46,"w":36.86,"h":26.5,"ox":254.16,"oy":353.52,"px":262.08,"py":361.44},"hand_l_idx1":{"idx":47,"unit":"left_arm","ja":"左手・人差指 基節","role":"finger_l","ax":2262,"ay":1771,"sw":69,"sh":45,"w":39.74,"h":25.92,"ox":216.72,"oy":486.0,"px":246.24,"py":495.36},"mouth_neutral":{"idx":73,"unit":"facial_features","ja":"口・閉","role":"mouth","ax":2337,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"mouth_open":{"idx":74,"unit":"facial_features","ja":"口・開（発話）","role":"mouth","ax":2414,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"mouth_smile":{"idx":75,"unit":"facial_features","ja":"口・微笑","role":"mouth","ax":2491,"ay":1771,"sw":71,"sh":44,"w":40.9,"h":25.34,"ox":292.32,"oy":257.04,"px":312.48,"py":269.28},"hand_r_pnk2":{"idx":38,"unit":"right_arm","ja":"右手・小指 末節","role":"finger_r","ax":2568,"ay":1771,"sw":64,"sh":42,"w":36.86,"h":24.19,"ox":244.08,"oy":363.6,"px":252.0,"py":371.52},"eye_r_sclera":{"idx":58,"unit":"facial_features","ja":"右目・白目","role":"eye_r_sclera","ax":2638,"ay":1771,"sw":69,"sh":42,"w":39.74,"h":24.19,"ox":252.72,"oy":216.72,"px":272.88,"py":228.6},"eye_r_iris":{"idx":59,"unit":"facial_features","ja":"右目・蒼氷HUD虹彩","role":"eye_r_iris","ax":2713,"ay":1771,"sw":48,"sh":42,"w":27.65,"h":24.19,"ox":262.8,"oy":216.72,"px":276.12,"py":228.6},"eye_l_sclera":{"idx":63,"unit":"facial_features","ja":"左目・白目","role":"eye_l_sclera","ax":2767,"ay":1771,"sw":75,"sh":42,"w":43.2,"h":24.19,"ox":318.24,"oy":208.08,"px":339.84,"py":219.96},"eye_l_iris":{"idx":64,"unit":"facial_features","ja":"左目・紅玉虹彩","role":"eye_l_iris","ax":2848,"ay":1771,"sw":48,"sh":42,"w":27.65,"h":24.19,"ox":326.16,"oy":207.36,"px":339.48,"py":219.24},"brow_l":{"idx":72,"unit":"facial_features","ja":"左眉（独立可動）","role":"brow_l","ax":2902,"ay":1771,"sw":79,"sh":40,"w":45.5,"h":23.04,"ox":317.52,"oy":181.44,"px":341.28,"py":194.4},"choker_core":{"idx":14,"unit":"neck_chest","ja":"チョーカー蒼核","role":"acc_choker","ax":2987,"ay":1771,"sw":46,"sh":39,"w":26.5,"h":22.46,"ox":303.12,"oy":299.52,"px":316.08,"py":310.32},"hand_r_mid1":{"idx":33,"unit":"right_arm","ja":"右手・中指 基節","role":"finger_r","ax":6,"ay":1861,"sw":76,"sh":38,"w":43.78,"h":21.89,"ox":232.56,"oy":337.68,"px":241.92,"py":346.32},"eye_l_lash_upper":{"idx":66,"unit":"facial_features","ja":"左目・上睫毛","role":"eye_l_lash_u","ax":88,"ay":1861,"sw":85,"sh":38,"w":48.96,"h":21.89,"ox":318.24,"oy":202.32,"px":341.28,"py":211.68},"hand_r_rng1":{"idx":35,"unit":"right_arm","ja":"右手・薬指 基節","role":"finger_r","ax":179,"ay":1861,"sw":74,"sh":36,"w":42.62,"h":20.74,"ox":228.96,"oy":348.48,"px":237.6,"py":357.12},"hand_r_pnk1":{"idx":37,"unit":"right_arm","ja":"右手・小指 基節","role":"finger_r","ax":259,"ay":1861,"sw":69,"sh":34,"w":39.74,"h":19.58,"ox":221.76,"oy":360.0,"px":230.4,"py":368.64},"hand_r_idx1":{"idx":31,"unit":"right_arm","ja":"右手・人差指 基節","role":"finger_r","ax":334,"ay":1861,"sw":71,"sh":32,"w":40.9,"h":18.43,"ox":231.84,"oy":327.6,"px":240.48,"py":336.96},"hand_r_idx2":{"idx":32,"unit":"right_arm","ja":"右手・人差指 末節","role":"finger_r","ax":411,"ay":1861,"sw":72,"sh":32,"w":41.47,"h":18.43,"ox":255.6,"oy":327.6,"px":263.52,"py":335.52},"eye_r_lash_upper":{"idx":61,"unit":"facial_features","ja":"右目・上睫毛","role":"eye_r_lash_u","ax":489,"ay":1861,"sw":78,"sh":30,"w":44.93,"h":17.28,"ox":245.52,"oy":214.56,"px":270.72,"py":220.32},"mouth_happy_open":{"idx":76,"unit":"facial_features","ja":"口・笑顔開","role":"mouth","ax":573,"ay":1861,"sw":39,"sh":24,"w":22.46,"h":13.82,"ox":301.68,"oy":264.24,"px":312.48,"py":269.28},"mouth_surprised":{"idx":80,"unit":"facial_features","ja":"口・驚き丸口","role":"mouth","ax":618,"ay":1861,"sw":20,"sh":21,"w":11.52,"h":12.1,"ox":306.72,"oy":263.52,"px":312.48,"py":269.28},"eye_r_lash_lower":{"idx":62,"unit":"facial_features","ja":"右目・下睫毛","role":"eye_r_lash_l","ax":644,"ay":1861,"sw":60,"sh":19,"w":34.56,"h":10.94,"ox":252.0,"oy":231.12,"px":270.72,"py":236.88},"mouth_pout":{"idx":79,"unit":"facial_features","ja":"口・思案すぼめ","role":"mouth","ax":710,"ay":1861,"sw":22,"sh":18,"w":12.67,"h":10.37,"ox":306.0,"oy":264.96,"px":312.48,"py":269.28},"mouth_frown":{"idx":81,"unit":"facial_features","ja":"口・怒りへの字","role":"mouth","ax":738,"ay":1861,"sw":31,"sh":18,"w":17.86,"h":10.37,"ox":303.84,"oy":264.96,"px":312.48,"py":269.28},"mouth_wavy":{"idx":77,"unit":"facial_features","ja":"口・照れ波口","role":"mouth","ax":775,"ay":1861,"sw":34,"sh":16,"w":19.58,"h":9.22,"ox":303.12,"oy":264.96,"px":312.48,"py":269.28},"brow_r":{"idx":71,"unit":"facial_features","ja":"右眉（独立可動）","role":"brow_r","ax":815,"ay":1861,"sw":62,"sh":15,"w":35.71,"h":8.64,"ox":249.12,"oy":201.6,"px":270.72,"py":204.48},"mouth_flat":{"idx":78,"unit":"facial_features","ja":"口・ジト一文字","role":"mouth","ax":883,"ay":1861,"sw":30,"sh":15,"w":17.28,"h":8.64,"ox":303.84,"oy":266.4,"px":312.48,"py":269.28},"mouth_cat":{"idx":82,"unit":"facial_features","ja":"口・猫口 (:3)","role":"mouth","ax":919,"ay":1861,"sw":36,"sh":15,"w":20.74,"h":8.64,"ox":302.4,"oy":265.68,"px":312.48,"py":269.28},"mouth_sad":{"idx":83,"unit":"facial_features","ja":"口・しょんぼり","role":"mouth","ax":961,"ay":1861,"sw":25,"sh":14,"w":14.4,"h":8.06,"ox":305.28,"oy":265.68,"px":312.48,"py":269.28},"eye_l_lash_lower":{"idx":67,"unit":"facial_features","ja":"左目・下睫毛","role":"eye_l_lash_l","ax":992,"ay":1861,"sw":29,"sh":11,"w":16.7,"h":6.34,"ox":332.64,"oy":223.92,"px":341.28,"py":228.24}}};
-
-function makeSpring(stiffness, damping) {
-  return { val: 0, vel: 0, k: stiffness, d: damping };
-}
-function stepSpring(sp, target, dt) {
-  const force = (target - sp.val) * sp.k;
-  sp.vel = (sp.vel + force * dt) * Math.exp(-sp.d * dt);
-  sp.val += sp.vel * dt;
-  return sp.val;
-}
-
-const MIO_EXPR_PRESETS = {
-  neutral:   { label: "待機中", badge: "",       mouth: "mouth_neutral",    openR: 1.00, openL: 1.00, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 0.0, pupil: 1.00, browR_dy:  0.0, browL_dy:  0.0, browR_deg:  0.0, browL_deg:  0.0, blush: 0.08, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod:  0.0, headTilt:  0.0, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "" },
-  smile:     { label: "微笑",   badge: "ok",     mouth: "mouth_smile",      openR: 0.94, openL: 0.94, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 1.6, pupil: 1.02, browR_dy: -1.6, browL_dy: -1.7, browR_deg: -3.8, browL_deg:  3.8, blush: 0.62, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.3, ruby: 0.1, earMod: -3.5, headTilt: -1.2, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "" },
-  happy:     { label: "大喜び", badge: "ok",     mouth: "mouth_happy_open", openR: 0.00, openL: 0.00, happyR: 1, happyL: 1, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 2.0, pupil: 1.04, browR_dy: -2.8, browL_dy: -2.8, browR_deg: -5.5, browL_deg:  5.5, blush: 0.85, hatch: 0.6, gloom: 0.0, tear: 0.0, sparkle: 1.0, ruby: 0.2, earMod:  5.0, headTilt: -2.6, headDrop:-1.5, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "sparkle" },
-  blush:     { label: "照れ",   badge: "ok",     mouth: "mouth_wavy",       openR: 0.86, openL: 0.86, happyR: 0, happyL: 0, lidSlant: -1.5, lidFlat: 0.0, lowerLift: 1.1, pupil: 1.06, browR_dy:  0.8, browL_dy:  0.8, browR_deg: -7.5, browL_deg:  7.5, blush: 1.00, hatch: 1.0, gloom: 0.0, tear: 0.18, sparkle: 0.5, ruby: 0.1, earMod: -7.5, headTilt:  3.5, headDrop: 1.4, eyeOffX:  0.42, eyeOffY:  0.22, emote: "heart" },
-  jitome:    { label: "ジト目", badge: "",       mouth: "mouth_flat",       openR: 0.58, openL: 0.58, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 1.0, lowerLift: 0.0, pupil: 0.96, browR_dy:  2.2, browL_dy:  2.2, browR_deg:  1.2, browL_deg: -1.2, blush: 0.04, hatch: 0.0, gloom: 0.38,tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod: -4.5, headTilt:  1.8, headDrop: 0.8, eyeOffX: -0.25, eyeOffY: -0.14, emote: "" },
-  thinking:  { label: "演算中", badge: "accent", mouth: "mouth_pout",       openR: 0.86, openL: 0.90, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.2, lowerLift: 0.0, pupil: 0.98, browR_dy:  1.2, browL_dy: -1.1, browR_deg:  5.2, browL_deg:  3.0, blush: 0.06, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.0, ruby: 0.0, earMod:  1.5, headTilt: -2.4, headDrop: 0.0, eyeOffX: -0.52, eyeOffY: -0.34, emote: "question" },
-  surprised: { label: "驚き",   badge: "accent", mouth: "mouth_surprised",  openR: 1.03, openL: 1.03, happyR: 0, happyL: 0, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 0.0, pupil: 0.78, browR_dy: -4.2, browL_dy: -4.2, browR_deg: -4.2, browL_deg:  4.2, blush: 0.25, hatch: 0.0, gloom: 0.0, tear: 0.0, sparkle: 0.3, ruby: 0.2, earMod: 10.0, headTilt:  0.8, headDrop:-2.4, eyeOffX:  0.0,  eyeOffY: -0.06, emote: "exclaim" },
-  angry:     { label: "おこ",   badge: "bad",    mouth: "mouth_frown",      openR: 0.84, openL: 0.84, happyR: 0, happyL: 0, lidSlant:  6.0, lidFlat: 0.35, lowerLift: 0.4, pupil: 0.90, browR_dy:  2.2, browL_dy:  2.2, browR_deg: 10.5, browL_deg:-10.5, blush: 0.22, hatch: 0.0, gloom: 0.48,tear: 0.0, sparkle: 0.0, ruby: 0.8, earMod: -6.5, headTilt: -1.5, headDrop: 1.0, eyeOffX:  0.0,  eyeOffY: -0.08, emote: "anger" },
-  sad:       { label: "しょんぼり", badge: "",   mouth: "mouth_sad",        openR: 0.80, openL: 0.80, happyR: 0, happyL: 0, lidSlant: -5.2, lidFlat: 0.15, lowerLift: 0.8, pupil: 1.05, browR_dy:  1.4, browL_dy:  1.4, browR_deg:-10.5, browL_deg: 10.5, blush: 0.16, hatch: 0.0, gloom: 0.56,tear: 1.0, sparkle: 0.2, ruby: 0.0, earMod:-14.5, headTilt:  4.0, headDrop: 3.0, eyeOffX:  0.0,  eyeOffY:  0.30, emote: "drop" },
-  wink:      { label: "ｳｨﾝｸ",   badge: "ok",     mouth: "mouth_cat",        openR: 1.02, openL: 0.00, happyR: 0, happyL: 1, lidSlant:  0.0, lidFlat: 0.0, lowerLift: 1.1, pupil: 1.03, browR_dy: -2.2, browL_dy:  0.8, browR_deg: -4.5, browL_deg:  2.2, blush: 0.58, hatch: 0.25,gloom: 0.0, tear: 0.0, sparkle: 0.9, ruby: 0.1, earMod:  2.5, headTilt: -5.2, headDrop:-0.6, eyeOffX:  0.08, eyeOffY: -0.04, emote: "sparkle" },
-  alert:     { label: "承認待ち", badge: "bad",  mouth: "mouth_frown",      openR: 1.02, openL: 1.02, happyR: 0, happyL: 0, lidSlant:  3.5, lidFlat: 0.1, lowerLift: 0.0, pupil: 0.92, browR_dy:  1.8, browL_dy:  1.8, browR_deg:  8.0, browL_deg: -8.0, blush: 0.06, hatch: 0.0, gloom: 0.25,tear: 0.0, sparkle: 0.0, ruby: 0.6, earMod:  6.0, headTilt:  0.0, headDrop: 0.0, eyeOffX:  0.0,  eyeOffY:  0.0,  emote: "exclaim" },
-};
-
+const MIO_EXPR_LABELS = {"neutral": "待機中", "smile": "微笑", "happy": "大喜び", "blush": "照れ", "jitome": "ジト目", "thinking": "演算中", "surprised": "驚き", "angry": "おこ", "sad": "しょんぼり", "wink": "ｳｨﾝｸ", "alert": "承認待ち"};
 const MIO_EXPR_SPEECH = {
-  neutral:   "ごきげんよう。神産巣日ノードは静穏です。何か御用があればそのままどうぞ。",
+  neutral:   "ごきげんよう。今日は何から始めましょうか。",
   smile:     "……微笑んで見せろ、と？ これでよろしいですか。",
   happy:     "ふふっ、上出来ですね！ 今日はすごく調子がいいです。",
   blush:     "な、なんですかいきなり……そんなにじっと見ないでくださいっ。",
@@ -2372,117 +1941,9 @@ const MIO_EXPR_SPEECH = {
   alert:     "確認待ちの操作があります。目を逸らさず、承認カードをご確認ください。",
 };
 
-const MIO_DEFAULT_WARDROBE = {
-  outfit: "miko", glasses: "half_rim", headAcc: "mizuhiki",
-  foxEars: true, earCuff: true, chain: true, choker: true, cross: false, ofuda: true, sleeves: true,
-};
-const mioRig = {
-  atlas: null,
-  atlasReady: false,
-  targetX: 0,
-  targetY: 0,
-  curX: 0,
-  curY: 0,
-  eyeX: 0,
-  eyeY: 0,
-  saccadeX: 0,
-  saccadeY: 0,
-  nextSaccadeAt: performance.now() + 900,
-  hudAngle: 0,
-  prevHeadRot: 0,
-  expr: "neutral",
-  eyeOpen: 1,
-  blinkState: "open", // open | closing | opening
-  blinkT: 0,
-  nextBlinkAt: performance.now() + 2600,
-  doubleBlinkQueued: false,
-  nextEarTwitchAt: performance.now() + 2200,
-  speakUntil: 0,
-  mouthOpen: 0,
-  smileBlend: 0,
-  alertBlend: 0,
-  thinkBlend: 0,
-  ep: { ...MIO_EXPR_PRESETS.neutral },
-  explodeTarget: 0,
-  explodeVal: 0,
-  showBones: false,
-  layerDrawerOpen: false,
-  wardrobeOpen: false,
-  hiddenUnits: new Set(),
-  gesture: "auto", // auto | wave | glasses | welcome | cast
-  tempGesture: null,
-  tempGestureUntil: 0,
-  wardrobe: (() => {
-    const def = { ...MIO_DEFAULT_WARDROBE };
-    try {
-      const saved = JSON.parse(localStorage.getItem("km.mioWardrobe") || "null");
-      if (saved && typeof saved === "object") return { ...def, ...saved };
-    } catch {}
-    return def;
-  })(),
-  springs: {
-    headRot: makeSpring(68, 7.8),
-    headY: makeSpring(95, 9.5),
-    earL: makeSpring(140, 8.2),
-    earR: makeSpring(140, 8.2),
-    cuffL: makeSpring(95, 4.6),
-    cuffR: makeSpring(95, 4.6),
-    ribbonL: makeSpring(42, 4.4),
-    ribbonR: makeSpring(42, 4.4),
-    gothicBow: makeSpring(48, 4.4),
-    hairL: makeSpring(28, 3.8),
-    hairLIn: makeSpring(34, 4.2),
-    hairRIn: makeSpring(34, 4.2),
-    hairR: makeSpring(28, 3.8),
-    chestHairL: makeSpring(48, 4.8),
-    chestHairR: makeSpring(48, 4.8),
-    himeL: makeSpring(60, 5.0),
-    himeR: makeSpring(60, 5.0),
-    bangsL: makeSpring(92, 6.2),
-    bangsC: makeSpring(76, 5.4),
-    bangsR: makeSpring(88, 6.0),
-    chain: makeSpring(34, 3.0),
-    pendant: makeSpring(42, 3.4),
-    sleeveL: makeSpring(34, 4.5),
-    sleeveR: makeSpring(34, 4.5),
-    sleeveRibbon: makeSpring(52, 4.2),
-    tasselL: makeSpring(30, 3.2),
-    tasselR: makeSpring(30, 3.2),
-    strapL: makeSpring(44, 4.0),
-    strapR: makeSpring(44, 4.0),
-    // Full 2-segment hierarchical FK arm joints + 16 independent per-finger phalanx joints (MCP & PIP)!
-    armRSh: makeSpring(34, 8.2),
-    armRElb: makeSpring(42, 8.6),
-    armRWri: makeSpring(54, 9.0),
-    armLSh: makeSpring(32, 8.0),
-    armLElb: makeSpring(40, 8.4),
-    armLWri: makeSpring(50, 8.8),
-    fR_idx1: makeSpring(78, 10.5), fR_idx2: makeSpring(86, 11.0),
-    fR_mid1: makeSpring(76, 10.5), fR_mid2: makeSpring(84, 11.0),
-    fR_rng1: makeSpring(74, 10.5), fR_rng2: makeSpring(82, 11.0),
-    fR_pnk1: makeSpring(72, 10.5), fR_pnk2: makeSpring(80, 11.0),
-    fL_idx1: makeSpring(78, 10.5), fL_idx2: makeSpring(86, 11.0),
-    fL_mid1: makeSpring(76, 10.5), fL_mid2: makeSpring(84, 11.0),
-    fL_rng1: makeSpring(74, 10.5), fL_rng2: makeSpring(82, 11.0),
-    fL_pnk1: makeSpring(72, 10.5), fL_pnk2: makeSpring(80, 11.0),
-    patY: makeSpring(160, 9.0),
-    hlX: makeSpring(190, 9.5),
-    hlY: makeSpring(190, 9.5),
-  },
-  time: 0,
-  lastTs: 0,
-  angle: 0,
-  particles: [],
-  ofudaBg: Array.from({ length: 4 }, (_, i) => ({
-    x: 0.14 + (i * 0.23) % 0.78,
-    y: 0.16 + (i * 0.21) % 0.64,
-    vy: 0.00016 + i * 0.00004,
-    phase: i * 1.6,
-    w: 10 + (i % 2) * 3,
-    h: 20 + (i % 2) * 6,
-  })),
-  rafId: null,
-};
+let mioPlayer = null;
+let mioLast = null;
+let mioConversation = 0;
 
 /* ==========================================================================
    Toast, Modals & Popover Menu
@@ -2531,9 +1992,11 @@ function applyTheme(theme) {
 }
 
 function setAppMode(mode, updateHash = true) {
+  if (state.mode !== mode) clearMioReply();
   state.mode = mode === "admin" ? "admin" : "muse";
   localStorage.setItem("km.mode", state.mode);
   document.body.dataset.mode = state.mode;
+  if (mioPlayer) syncMioCharacterState();
   toggleMenuPop(false);
   if (updateHash) {
     if (state.mode === "admin") {
@@ -2550,6 +2013,7 @@ function setMuseView(view, updateHash = true) {
   const valid = ["chat", "feed", "ideas", "goals", "library", "space", "trust"];
   if (!valid.includes(view)) view = "chat";
   const prevView = state.mview;
+  if (prevView !== view) clearMioReply();
   state.mview = view;
   if (view === "feed" && prevView !== "feed") {
     // Re-visiting Feed re-applies the server's sorted order.
@@ -2618,10 +2082,7 @@ function toggleMioStage(force, persist = true) {
   }
   if (persist) localStorage.setItem("km.mioStage", state.mioStageOpen ? "1" : "0");
   if ($("hMioStage")) $("hMioStage").classList.toggle("open", state.mioStageOpen);
-  if (state.mioStageOpen) {
-    resizeMioFxCanvas();
-    syncMioCharacterState();
-  }
+  syncMioCharacterState();
 }
 
 document.querySelectorAll(".h-dock [data-mview], #hMobileNav [data-mview]").forEach(btn => {
@@ -2763,6 +2224,7 @@ function updateTalkSubjectBadge() {
 }
 function setSubject(next) {
   const clean = (next || "").trim() || "local-user";
+  if (cfg.subject !== clean) clearMioReply();
   localStorage.setItem("km.subject", clean);
   syncSubjectInputs(clean);
   updateTalkSubjectBadge();
@@ -2809,6 +2271,7 @@ function setErr(id, e) {
   if (e && e.status === 401) {
     if (state.mode === "admin" && !cfg.token && !state.setupDismissed) showSetup();
     if (state.mode === "muse") {
+      if (!state.needsAuth) clearMioReply();
       state.needsAuth = true;
       updateAuthGate(cfg.token ? "トークンが一致しません。設定を確認してください。" : "");
     }
@@ -3029,6 +2492,7 @@ async function sendMessageToMio(message, opts = {}) {
   renderThoughts();
   if (opts.openChat) setMuseView("chat");
   else if (state.mode === "muse" && state.mview === "chat") renderMuseChat();
+  const conversation = mioConversation;
   scrollChatToBottom();
 
   const started = Date.now();
@@ -3047,7 +2511,10 @@ async function sendMessageToMio(message, opts = {}) {
     await Promise.allSettled([loadThoughts(), loadTasks(), loadCommitments(), loadApprovals(), loadMemory()]);
     renderAllMuse();
     scrollChatToBottom();
-    mioTriggerReaction("reply");
+    if (mioConversation === conversation && cfg.subject === subject && !state.needsAuth &&
+        state.mode === "muse" && state.mview === "chat") {
+      mioTriggerReaction("reply", res.response);
+    }
     return true;
   } catch (e) {
     state.pendingTalk = null;
@@ -3329,7 +2796,7 @@ function renderMuseChat() {
     col.innerHTML = `
       <div class="h-welcome">
         <div class="h-mio-mark" style="width:74px;height:74px;margin:0 auto;cursor:pointer" id="hWelcomeMioAv" title="澪ステージを開閉">
-          <span class="h-mio-av-clip"><img class="h-mio-av-img base" src="/assets/mio-avatar.png?v=2" alt="澪 Mio"></span>
+          <span class="h-mio-av-clip"><img class="h-mio-av-img base" src="/assets/mio/icon.webp" alt="澪 Mio"></span>
         </div>
         <h1>${esc(greet)}、澪です</h1>
         <p>話しかけたり、調べものや継続タスクをそのまま頼めます。</p>
@@ -4491,1884 +3958,91 @@ document.querySelectorAll("#hLibTabs button").forEach(b => {
   };
 });
 
-/* ==========================================================================
-   LIVE2D-STYLE MULTI-PART MIO PUPPET ENGINE
-   (Hierarchical Bones · Secondary Spring Physics · Odd-Eye Tracking ·
-    Continuous Blink · Lip-Sync · Ear Twitch · Floating Ofuda · Halo FX)
-   ========================================================================== */
-function resolveMioExpression() {
-  if (state.mioExprOverride && state.mioExprOverride !== "auto") return state.mioExprOverride;
-  if (state.mioTempExpr) return state.mioTempExpr;
-  const ns = (state.status && state.status.node_state) || {};
-  const busy = ns.status === "busy" || state.talkBusy || Boolean(state.feed && state.feed.generating);
-  const alerts = getPendingApprovals().length + getEscalatedCommitments().length;
-  if (busy) return "thinking";
-  if (alerts > 0) return "alert";
-  return "neutral";
+// The resident owns the dialogue. The stage only consumes the visible reply.
+function clearMioReply() {
+  mioConversation++;
+  clearTimeout(state.mioTempExprTimer);
+  state.mioTempExpr = null;
+  $("hMioSpeech").textContent = MIO_LINES.idle;
+  mioPlayer?.clear();
 }
 
-function setMioSpeech(text, speak = false) {
-  const el = $("hMioSpeech");
-  if (!el || !text) return;
-  const changed = el.textContent !== text;
-  el.textContent = text;
-  if (speak || changed) {
-    const durMs = Math.min(3600, Math.max(1200, text.length * 58));
-    mioRig.speakUntil = performance.now() + durMs;
-  }
+function resolveMioExpression() {
+  if (state.mioExprOverride !== "auto") return state.mioExprOverride;
+  if (state.mioTempExpr) return state.mioTempExpr;
+  if (state.talkBusy || state.status?.node_state?.status === "busy" || state.feed?.generating)
+    return "thinking";
+  return getPendingApprovals().length + getEscalatedCommitments().length ? "alert" : "neutral";
+}
+
+function setMioSpeech(text, gesture) {
+  $("hMioSpeech").textContent = text;
+  mioPlayer?.react(text, gesture);
 }
 
 function syncMioCharacterState() {
   const expr = resolveMioExpression();
-  const prevExpr = mioRig.expr;
-  mioRig.expr = expr;
-  const preset = MIO_EXPR_PRESETS[expr] || MIO_EXPR_PRESETS.neutral;
+  const label = MIO_EXPR_LABELS[expr] || "待機中";
+  $("hMioExprBadge").textContent = expr === "neutral" && !state.status ? "接続待ち" : label;
+  $("hMioPatCount").textContent = state.mioPatCount ? "♥ " + state.mioPatCount : "";
+  const button = $("hAvatarBtn");
+  button.className = button.className.replace(/\bstate-[a-z]+\b/g, "").trim() + " state-" + expr;
+  $("hMioStage").inert = !state.mioStageOpen;
+  mioPlayer?.sync(state.mioStageOpen && state.mode === "muse" && !state.needsAuth, expr);
+  if (mioLast !== expr && !state.mioTempExpr && state.mioExprOverride === "auto") {
+    if (expr === "thinking") $("hMioSpeech").textContent = MIO_LINES.thinking;
+    else if (expr === "alert") $("hMioSpeech").textContent = MIO_LINES.alert;
+    else if (mioLast === "thinking" || mioLast === "alert") $("hMioSpeech").textContent = MIO_LINES.idle;
+  }
+  mioLast = expr;
+}
 
-  // Expressive physical kick on transition into surprised / angry / sad / happy
-  if (expr !== prevExpr) {
-    if (expr === "surprised") {
-      mioRig.springs.headY.vel -= 75;
-      triggerEarTwitch("both");
-    } else if (expr === "happy" || expr === "wink") {
-      mioRig.springs.headY.vel -= 38;
-      triggerEarTwitch("r");
-    } else if (expr === "angry") {
-      mioRig.springs.headRot.vel -= 28;
-      triggerEarTwitch("both");
-    } else if (expr === "blush") {
-      mioRig.springs.headRot.vel += 22;
-      spawnMioParticles(8, "pat");
+function mioTriggerReaction(kind, response) {
+  if (kind === "mioGesture") {
+    const lines = { grace: "澪です。ゆっくりお話ししましょう。", wave: "はい、お呼びですか？", welcome: "こちらへどうぞ。", glasses: "もう一度、よく見てみますね。", cast: "霊符、展開。" };
+    if (lines[response]) setMioSpeech(lines[response]);
+    return;
+  }
+  clearTimeout(state.mioTempExprTimer);
+  if (kind === "mioMode") {
+    state.mioTempExpr = null;
+    state.mioExprOverride = response;
+    setMioSpeech(MIO_EXPR_SPEECH[response] || MIO_LINES.idle);
+  } else {
+    if (kind === "reply") {
+      // Limit the secondary display. Do not copy an entire code block into speech.
+      const text = String(response || "").split(/~~~|\x60\x60\x60/)[0].trim();
+      const uncertain = /確認できません|もう少し|できませんでした|未実行|接続されていません/.test(text);
+      state.mioTempExpr = uncertain ? "neutral" : "smile";
+      setMioSpeech(text ? text.slice(0,150) + (text.length > 150 ? "…" : "") : "チャットに続きを表示しました。");
+    } else if (kind === "pat") {
+      state.mioPatCount++;
+      try { localStorage.setItem("km.mioPats", String(state.mioPatCount)); } catch {}
+      state.mioTempExpr = ["blush","happy","wink"][(state.mioPatCount - 1) % 3];
+      setMioSpeech(MIO_LINES.pat[(state.mioPatCount - 1) % MIO_LINES.pat.length], "glasses");
+    } else {
+      state.mioTempExpr = "smile";
+      setMioSpeech("ごきげんよう。何を一緒に考えましょうか。", "wave");
     }
-  }
-
-  const stage = $("hMioStage");
-  if (stage) {
-    stage.classList.toggle("open", Boolean(state.mioStageOpen));
-    stage.className = stage.className.replace(/\bexpr-[a-z]+\b/g, "").trim() + " expr-" + expr;
-  }
-  const av = $("hAvatarBtn");
-  if (av) {
-    av.className = av.className.replace(/\bstate-[a-z]+\b/g, "").trim() + " state-" + expr;
-  }
-  const badge = $("hMioExprBadge");
-  if (badge) {
-    badge.textContent = expr === "neutral" ? (state.status ? "待機中" : "接続待ち") : (preset.label || "待機中");
-    badge.className = "m-badge " + (preset.badge || "");
-  }
-  const patEl = $("hMioPatCount");
-  if (patEl) patEl.textContent = state.mioPatCount > 0 ? `♥ ${state.mioPatCount}` : "";
-
-  if (!state.mioTempExpr && state.mioExprOverride === "auto") {
-    if (expr === "thinking") setMioSpeech(MIO_LINES.thinking, false);
-    else if (expr === "alert") setMioSpeech(MIO_LINES.alert, false);
-  }
-}
-
-function spawnMioParticles(count, kind) {
-  const canvas = $("hMioFxCanvas");
-  if (!canvas) return;
-  const w = canvas.clientWidth || 332;
-  const h = canvas.clientHeight || 560;
-  for (let i = 0; i < count; i++) {
-    mioRig.particles.push({
-      x: w * (0.28 + Math.random() * 0.44),
-      y: h * (kind === "pat" ? 0.30 + Math.random() * 0.16 : 0.48 + Math.random() * 0.2),
-      vx: (Math.random() - 0.5) * 1.6,
-      vy: -0.8 - Math.random() * 1.6,
-      life: 1.0,
-      decay: 0.013 + Math.random() * 0.012,
-      size: 3 + Math.random() * 4,
-      kind,
-    });
-  }
-}
-
-function triggerEarTwitch(side) {
-  // Impulse angular velocity onto fox ear springs (degrees/sec)
-  if (side === "l" || side === "both") mioRig.springs.earL.vel -= 155 + Math.random() * 65;
-  if (side === "r" || side === "both") mioRig.springs.earR.vel += 155 + Math.random() * 65;
-}
-
-function mioTriggerReaction(kind) {
-  if (state.mioTempExprTimer) clearTimeout(state.mioTempExprTimer);
-  if (kind === "pat") {
-    state.mioPatCount += 1;
-    localStorage.setItem("km.mioPats", String(state.mioPatCount));
-    const patExprs = ["smile", "blush", "happy", "blush", "wink"];
-    state.mioTempExpr = patExprs[(state.mioPatCount - 1) % patExprs.length];
-    const line = MIO_LINES.pat[state.mioPatCount % MIO_LINES.pat.length];
-    setMioSpeech(line, true);
-    spawnMioParticles(16, "pat");
-    // Head dip + ears fold softly then bounce back + ribbons swing!
-    mioRig.springs.patY.vel += 140;
-    mioRig.springs.headRot.vel += (state.mioPatCount % 2 === 0 ? 1 : -1) * 46;
-    mioRig.springs.earL.vel -= 220;
-    mioRig.springs.earR.vel += 220;
-    mioRig.springs.ribbonL.vel += 55;
-    mioRig.springs.ribbonR.vel -= 55;
-    mioRig.springs.hairL.vel += 38;
-    mioRig.springs.hairR.vel -= 38;
-    mioRig.springs.chain.vel += (state.mioPatCount % 2 === 0 ? 1 : -1) * 140;
-    mioRig.springs.bangsL.vel += 42;
-    mioRig.springs.bangsC.vel -= 36;
-    mioRig.springs.bangsR.vel += 38;
-    mioRig.springs.cuffL.vel -= 120;
-    mioRig.springs.cuffR.vel += 120;
-    mioRig.springs.pendant.vel += 110;
-    mioRig.springs.gothicBow.vel -= 80;
-    mioRig.tempGesture = "happy";
-    mioRig.tempGestureUntil = performance.now() + 2600;
-    mioRig.springs.armRWri.vel -= 24;
-    mioRig.springs.armLWri.vel += 20;
-    state.mioTempExprTimer = setTimeout(() => {
-      state.mioTempExpr = null;
-      syncMioCharacterState();
-    }, 4400);
-  } else if (kind === "reply") {
-    state.mioTempExpr = Math.random() < 0.35 ? "wink" : Math.random() < 0.65 ? "happy" : "smile";
-    setMioSpeech(MIO_LINES.reply[Math.floor(Math.random() * MIO_LINES.reply.length)], true);
-    spawnMioParticles(9, "cyan");
-    mioRig.springs.headY.vel += 48;
-    mioRig.tempGesture = "wave";
-    mioRig.tempGestureUntil = performance.now() + 2400;
-    triggerEarTwitch("r");
     state.mioTempExprTimer = setTimeout(() => {
       state.mioTempExpr = null;
       syncMioCharacterState();
     }, 3800);
-  } else if (kind === "body") {
-    const alerts = getPendingApprovals().length + getEscalatedCommitments().length;
-    if (alerts > 0) {
-      state.mioTempExpr = "alert";
-      setMioSpeech(MIO_LINES.alert, true);
-      triggerEarTwitch("both");
-    } else {
-      const bodyExprs = ["surprised", "jitome", "blush", "wink", "smile"];
-      state.mioTempExpr = bodyExprs[Math.floor(Math.random() * bodyExprs.length)];
-      setMioSpeech(MIO_LINES.body[Math.floor(Math.random() * MIO_LINES.body.length)], true);
-      triggerEarTwitch(Math.random() < 0.5 ? "l" : "r");
-    }
-    mioRig.springs.sleeveL.vel -= 42;
-    mioRig.springs.sleeveR.vel += 42;
-    mioRig.springs.sleeveRibbon.vel += 85;
-    mioRig.springs.tasselL.vel -= 90;
-    mioRig.springs.tasselR.vel += 90;
-    mioRig.springs.chain.vel += 75;
-    mioRig.tempGesture = alerts > 0 ? "cast" : "welcome";
-    mioRig.tempGestureUntil = performance.now() + 2400;
-    mioRig.springs.armRSh.vel += 14;
-    mioRig.springs.armRElb.vel -= 18;
-    mioRig.springs.armLSh.vel -= 12;
-    mioRig.springs.pendant.vel -= 90;
-    spawnMioParticles(8, "cyan");
-    state.mioTempExprTimer = setTimeout(() => {
-      state.mioTempExpr = null;
-      syncMioCharacterState();
-    }, 3400);
   }
   syncMioCharacterState();
-}
-
-function resizeMioFxCanvas() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const fx = $("hMioFxCanvas");
-  if (fx) {
-    const w = fx.clientWidth || 332;
-    const h = fx.clientHeight || 600;
-    if (fx.width !== Math.round(w * dpr) || fx.height !== Math.round(h * dpr)) {
-      fx.width = Math.round(w * dpr);
-      fx.height = Math.round(h * dpr);
-    }
-  }
-  const pc = $("hMioPuppetCanvas");
-  if (pc) {
-    const pw = pc.clientWidth || 320;
-    const ph = pc.clientHeight || 426;
-    if (pc.width !== Math.round(pw * dpr) || pc.height !== Math.round(ph * dpr)) {
-      pc.width = Math.round(pw * dpr);
-      pc.height = Math.round(ph * dpr);
-    }
-  }
-}
-
-const MIO_UNIT_INDEX = Object.fromEntries(MIO_ATLAS_META.units.map((u, i) => [u.id, i]));
-
-function isMioUnitVisible(unitId) {
-  return !mioRig.hiddenUnits.has(unitId);
-}
-
-/** Smooth exploded 3D layer offset per unit group (back -> front diagonal fan, like live2d-forge). */
-function mioExplodeOffset(unitId, subOrder = 0) {
-  const ex = mioRig.explodeVal;
-  if (ex <= 0.002) return { x: 0, y: 0 };
-  const uIdx = MIO_UNIT_INDEX[unitId] ?? 0;
-  const centered = uIdx - 6; // -6 .. +6 across 13 units
-  return {
-    x: centered * 16.5 * ex + subOrder * 2.2 * ex,
-    y: -centered * 5.2 * ex + subOrder * 1.1 * ex,
-  };
-}
-
-function drawAtlasPart(ctx, name, opts = {}) {
-  const p = MIO_ATLAS_META.parts[name];
-  if (!p || !mioRig.atlasReady) return;
-  if (!isMioUnitVisible(p.unit)) return;
-  const ex = mioExplodeOffset(p.unit, opts.sub || 0);
-  const dx = (opts.dx || 0) + ex.x;
-  const dy = (opts.dy || 0) + ex.y;
-  const deg = opts.deg || 0;
-  const sx = opts.sx ?? 1;
-  const sy = opts.sy ?? 1;
-  const alpha = opts.alpha ?? 1;
-  if (alpha <= 0.005) return;
-
-  ctx.save();
-  if (alpha < 0.999) ctx.globalAlpha *= alpha;
-  ctx.translate(p.px + dx, p.py + dy);
-  if (deg) ctx.rotate((deg * Math.PI) / 180);
-  if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
-  ctx.drawImage(
-    mioRig.atlas,
-    p.ax, p.ay, p.sw || p.w, p.sh || p.h,
-    p.ox - p.px, p.oy - p.py, p.w, p.h
-  );
-  ctx.restore();
-}
-
-/** Multi-strip bendy ribbon draw so hair locks & kimono sleeves whip softly like Live2D meshes. */
-function drawBendyPart(ctx, name, baseDeg, bendPx, wavePhase, opts = {}) {
-  const p = MIO_ATLAS_META.parts[name];
-  if (!p || !mioRig.atlasReady) return;
-  if (!isMioUnitVisible(p.unit)) return;
-  const ex = mioExplodeOffset(p.unit, opts.sub || 0);
-  const strips = opts.strips || 7;
-  const waveAmp = opts.waveAmp ?? 3.8;
-  const srcH = p.sh || p.h;
-  const srcW = p.sw || p.w;
-  const sliceSrcH = srcH / strips;
-  const sliceDstH = p.h / strips;
-  ctx.save();
-  ctx.translate(p.px + (opts.dx || 0) + ex.x, p.py + (opts.dy || 0) + ex.y);
-  ctx.rotate((baseDeg * Math.PI) / 180);
-  for (let i = 0; i < strips; i++) {
-    const t = i / (strips - 1);
-    const sway = (t * t) * bendPx + Math.sin(wavePhase - t * 2.1) * (t * t) * waveAmp;
-    const sy0 = p.ay + i * sliceSrcH;
-    const dy0 = (p.oy - p.py) + i * sliceDstH;
-    const sh = i === strips - 1 ? srcH - i * sliceSrcH : sliceSrcH + 2.0;
-    const dh = i === strips - 1 ? p.h - i * sliceDstH : sliceDstH + 1.0;
-    ctx.drawImage(
-      mioRig.atlas,
-      p.ax, sy0, srcW, sh,
-      (p.ox - p.px) + sway, dy0, p.w, dh
-    );
-  }
-  ctx.restore();
-}
-
-function traceDynamicEyeAperture(ctx, eye, effOpen, lowerLift, lidSlant = 0, lidFlat = 0, side = "r") {
-  const openClamped = Math.max(0, Math.min(1.04, effOpen));
-  const topY = eye.closedY + (eye.topY - eye.closedY) * openClamped;
-  const botY = Math.max(topY + 0.8, eye.botY - lowerLift);
-  const midY = (topY + botY) * 0.5;
-  const lx = eye.leftX;
-  const rx = eye.rightX;
-  const cx = eye.cx;
-  // Expression eyelid slant: positive = angry inner-dip, negative = sad outer-droop
-  const slantPx = lidSlant * 0.34;
-  const leftTopDip = side === "r" ? -slantPx : slantPx;
-  const rightTopDip = side === "r" ? slantPx : -slantPx;
-  const archLift = openClamped * (2.6 * (1.0 - lidFlat * 0.85));
-  ctx.beginPath();
-  ctx.moveTo(lx, Math.min(botY - 0.5, midY + 0.5 + leftTopDip));
-  ctx.quadraticCurveTo(cx, topY - archLift + (leftTopDip + rightTopDip) * 0.15, rx, Math.min(botY - 0.5, midY - 0.5 + rightTopDip));
-  ctx.quadraticCurveTo(cx, botY + 2.2 - lowerLift * 0.55, lx, Math.min(botY - 0.5, midY + 0.5 + leftTopDip));
-  ctx.closePath();
-  return { topY, botY, midY, archLift };
-}
-
-/** High-craft Live2D ocular renderer (inspired by langcore-live2d-studio Stencil eye masking):
- *  face_skin has ZERO baked white sclera behind the eyes, so clipping sclera + iris + HUD/ruby +
- *  jelly catchlights + tears STRICTLY inside traceDynamicEyeAperture guarantees 0.0px sclera leak
- *  above upper lashes across ALL expressions (jitome, sad, angry, surprised, wink, blink)! */
-function renderMioEye(ctx, side, effOpen, lowerLift, irisDx, irisDy, pupilScale, t, lidSlant = 0, lidFlat = 0) {
-  if (!isMioUnitVisible("facial_features")) return;
-  const eye = MIO_ATLAS_META.eyes[side];
-  const irisName = side === "r" ? "eye_r_iris" : "eye_l_iris";
-  const scleraName = side === "r" ? "eye_r_sclera" : "eye_l_sclera";
-  const lashUpName = side === "r" ? "eye_r_lash_upper" : "eye_l_lash_upper";
-  const lashLoName = side === "r" ? "eye_r_lash_lower" : "eye_l_lash_lower";
-  const irisPart = MIO_ATLAS_META.parts[irisName];
-  if (!eye || !irisPart) return;
-
-  const ex = mioExplodeOffset("facial_features", 0);
-  const openClamped = Math.max(0, Math.min(1.04, effOpen));
-  const topY = eye.closedY + (eye.topY - eye.closedY) * openClamped;
-  const botY = Math.max(topY + 0.8, eye.botY - lowerLift);
-
-  // 1. Stencil-equivalent strict aperture clip: sclera + iris + HUD/ruby + jelly highlights + tears!
-  if (openClamped > 0.04) {
-    ctx.save();
-    ctx.translate(ex.x, ex.y);
-    traceDynamicEyeAperture(ctx, eye, openClamped, lowerLift, lidSlant, lidFlat, side);
-    ctx.clip();
-    ctx.translate(-ex.x, -ex.y);
-
-    // Sclera drawn INSIDE aperture clip -> ZERO white sclera can EVER poke above upper lashes!
-    drawAtlasPart(ctx, scleraName);
-
-    const ix = irisPart.px + irisDx + ex.x;
-    const iy = irisPart.py + irisDy + ex.y;
-
-    drawAtlasPart(ctx, irisName, {
-      dx: irisDx,
-      dy: irisDy,
-      sx: pupilScale,
-      sy: pupilScale,
-    });
-
-    if (side === "r") {
-      const hudBoost = 0.28 + mioRig.thinkBlend * 0.58 + mioRig.alertBlend * 0.32;
-      ctx.save();
-      ctx.translate(ix, iy);
-      ctx.rotate(mioRig.hudAngle);
-      ctx.strokeStyle = `rgba(175, 250, 255, ${hudBoost.toFixed(2)})`;
-      ctx.lineWidth = 0.85;
-      ctx.setLineDash([2.4, 2.2]);
-      ctx.beginPath();
-      ctx.arc(0, 0, 7.6 * pupilScale, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      for (let k = 0; k < 4; k++) {
-        const a = (k * Math.PI) / 2;
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(a) * 5.2, Math.sin(a) * 5.2);
-        ctx.lineTo(Math.cos(a) * 8.6, Math.sin(a) * 8.6);
-        ctx.stroke();
-      }
-      if (mioRig.thinkBlend > 0.08) {
-        ctx.rotate(-mioRig.hudAngle * 2.6);
-        ctx.strokeStyle = `rgba(120, 244, 255, ${(mioRig.thinkBlend * (0.45 + 0.3 * Math.sin(t * 8))).toFixed(2)})`;
-        ctx.lineWidth = 1.05;
-        ctx.beginPath();
-        ctx.arc(0, 0, 10.4 + Math.sin(t * 5) * 0.8, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-    } else {
-      ctx.save();
-      const rubyGlow = ctx.createRadialGradient(ix + 1.2, iy + 4.8, 0.5, ix + 1.2, iy + 4.8, 7.5);
-      const rInt = 0.28 + mioRig.smileBlend * 0.16 + (mioRig.ep.ruby || 0) * 0.42;
-      rubyGlow.addColorStop(0, `rgba(255, 138, 172, ${rInt.toFixed(2)})`);
-      rubyGlow.addColorStop(1, "rgba(255, 64, 112, 0)");
-      ctx.fillStyle = rubyGlow;
-      ctx.beginPath();
-      ctx.arc(ix + 1.2, iy + 4.8, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    const jx = mioRig.springs.hlX.val;
-    const jy = mioRig.springs.hlY.val;
-    const shimmer = 0.86 + 0.14 * Math.sin(t * 4.2 + (side === "r" ? 0 : 1.7));
-    ctx.save();
-    ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * shimmer).toFixed(2)})`;
-    ctx.beginPath();
-    ctx.ellipse(ix - 4.2 + jx, iy - 3.6 + jy, 2.3, 1.8, -0.35, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = side === "r" ? "rgba(220, 255, 255, 0.78)" : "rgba(255, 232, 240, 0.78)";
-    ctx.beginPath();
-    ctx.arc(ix + 4.6 - jx * 0.5, iy + 3.2 - jy * 0.5, 1.05, 0, Math.PI * 2);
-    ctx.fill();
-    if ((mioRig.ep.sparkle || 0) > 0.15) {
-      const spA = Math.min(1, mioRig.ep.sparkle) * (0.72 + 0.28 * Math.sin(t * 7.5 + (side === "r" ? 0 : 1.4)));
-      const sx = ix + 3.2 - jx * 0.4, sy = iy - 3.0 + jy * 0.4, sr = 2.6;
-      ctx.fillStyle = `rgba(255, 255, 255, ${spA.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - sr); ctx.lineTo(sx + sr * 0.28, sy - sr * 0.28);
-      ctx.lineTo(sx + sr, sy); ctx.lineTo(sx + sr * 0.28, sy + sr * 0.28);
-      ctx.lineTo(sx, sy + sr); ctx.lineTo(sx - sr * 0.28, sy + sr * 0.28);
-      ctx.lineTo(sx - sr, sy); ctx.lineTo(sx - sr * 0.28, sy - sr * 0.28);
-      ctx.closePath(); ctx.fill();
-    }
-    ctx.restore();
-
-    // Subtle translucent anime teardrops strictly along lower rim inside clipped eye aperture
-    if ((mioRig.ep.tear || 0) > 0.08) {
-      const ta = Math.min(1, mioRig.ep.tear);
-      const wobble = Math.sin(t * 5.2 + (side === "r" ? 0 : 1.1)) * 0.45;
-      ctx.save();
-      const tearG = ctx.createLinearGradient(0, botY + ex.y - 3.5, 0, botY + ex.y + 1.0);
-      tearG.addColorStop(0, `rgba(210, 244, 255, ${(0.12 * ta).toFixed(2)})`);
-      tearG.addColorStop(1, `rgba(232, 250, 255, ${(0.76 * ta).toFixed(2)})`);
-      ctx.fillStyle = tearG;
-      ctx.beginPath();
-      ctx.ellipse(eye.cx + ex.x, botY + ex.y - 1.2 + wobble * 0.25, 11.0, 2.0, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * ta).toFixed(2)})`;
-      ctx.beginPath();
-      ctx.arc(eye.cx + ex.x + (side === "r" ? -6.5 : 6.5), botY + ex.y - 1.5 + wobble * 0.3, 1.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Soft upper eyelid cast shadow across top of eyeball
-    const shGrad = ctx.createLinearGradient(0, topY + ex.y - 1, 0, topY + ex.y + 6.5);
-    shGrad.addColorStop(0, "rgba(44, 34, 62, 0.44)");
-    shGrad.addColorStop(1, "rgba(44, 34, 62, 0)");
-    ctx.fillStyle = shGrad;
-    ctx.fillRect(eye.leftX + ex.x - 4, topY + ex.y - 2, (eye.rightX - eye.leftX) + 8, 9);
-
-    ctx.restore();
-  }
-
-  // 2. Subtle lower eyelash riding smoothly upward with smile lowerLift
-  drawAtlasPart(ctx, lashLoName, { dy: -lowerLift * 0.55, alpha: Math.min(1, openClamped + 0.35) });
-
-  // 3. Real-artwork upper eyelash hugging topY tightly with expression slant & flat-lid flattening!
-  if (openClamped > 0.14) {
-    const lashAlpha = Math.min(1, (openClamped - 0.14) / 0.22);
-    const lashDy = (topY - eye.topY) * 0.94 + lidFlat * 1.4;
-    const lashSy = Math.max(0.54, 1.0 - (1.0 - Math.min(1, openClamped)) * 0.38 - lidFlat * 0.22);
-    const lashDeg = side === "r" ? lidSlant : -lidSlant;
-    drawAtlasPart(ctx, lashUpName, {
-      dy: lashDy,
-      sy: lashSy,
-      deg: lashDeg,
-      alpha: lashAlpha,
-    });
-  }
-}
-
-/** Real-time diagonal glass reflection sweep across both half-rim lenses. */
-function renderGlassesGlare(ctx, headRotDeg, t, parallaxX = 0) {
-  if (!isMioUnitVisible("accessories")) return;
-  const ex = mioExplodeOffset("accessories", 0);
-  const sweep = headRotDeg * 3.1 + mioRig.curX * 9.5 + Math.sin(t * 0.85) * 3.5;
-  const glareAlpha = 0.14 + mioRig.thinkBlend * 0.14 + Math.abs(headRotDeg) * 0.012;
-  for (const side of ["r", "l"]) {
-    const [lx0, ly0, lrx, lry] = MIO_ATLAS_META.eyes[side].lens;
-    const lx = lx0 + parallaxX + ex.x;
-    const ly = ly0 + ex.y;
-    ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(lx, ly, lrx, lry, side === "r" ? 0.06 : -0.06, 0, Math.PI * 2);
-    ctx.clip();
-
-    ctx.translate(lx + sweep, ly);
-    ctx.rotate(-0.48);
-    const g = ctx.createLinearGradient(-16, 0, 16, 0);
-    g.addColorStop(0, "rgba(235, 250, 255, 0)");
-    g.addColorStop(0.38, `rgba(242, 252, 255, ${(glareAlpha * 0.75).toFixed(3)})`);
-    g.addColorStop(0.5, `rgba(255, 255, 255, ${glareAlpha.toFixed(3)})`);
-    g.addColorStop(0.66, `rgba(180, 244, 255, ${(glareAlpha * 0.45).toFixed(3)})`);
-    g.addColorStop(1, "rgba(235, 250, 255, 0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(-16, -34, 32, 68);
-    ctx.restore();
-  }
-}
-
-/** Render anime expression face FX inside head-bone coordinates:
- *  forehead gloom shadow (sad/jitome/angry), cheek blush hatch lines /// (blush/happy),
- *  and subtle stylized temple emotes (?, !, anger mark, sparkle, tear drop, heart). */
-function renderMioFaceFx(ctx, t) {
-  if (!isMioUnitVisible("head_face") && !isMioUnitVisible("facial_features")) return;
-  const ep = mioRig.ep;
-  const ex = mioExplodeOffset("head_face", 0);
-
-  // 1. Forehead gloom vertical shadow (sad / jitome / angry)
-  if (ep.gloom > 0.04) {
-    ctx.save();
-    ctx.translate(ex.x, ex.y);
-    const gx = 308, gy = 160, gw = 112, gh = 68;
-    const gr = ctx.createLinearGradient(0, gy, 0, gy + gh);
-    gr.addColorStop(0, `rgba(48, 52, 92, ${(ep.gloom * 0.46).toFixed(3)})`);
-    gr.addColorStop(0.65, `rgba(68, 72, 118, ${(ep.gloom * 0.18).toFixed(3)})`);
-    gr.addColorStop(1, "rgba(68, 72, 118, 0)");
-    ctx.fillStyle = gr;
-    ctx.beginPath();
-    ctx.ellipse(gx, gy + 26, gw * 0.56, gh * 0.65, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 2. Delicate anime cheek blush hatch lines `///` (blush / happy / wink)
-  if (ep.hatch > 0.05) {
-    ctx.save();
-    ctx.translate(ex.x, ex.y);
-    ctx.strokeStyle = `rgba(232, 94, 128, ${(ep.hatch * 0.62).toFixed(2)})`;
-    ctx.lineWidth = 1.25;
-    ctx.lineCap = "round";
-    for (const [bx, by] of [[264, 248], [344, 239]]) {
-      for (let i = -1; i <= 1; i++) {
-        const ox = bx + i * 5.2;
-        ctx.beginPath();
-        ctx.moveTo(ox + 2.2, by - 3.6);
-        ctx.lineTo(ox - 2.2, by + 3.6);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
-
-  // 3. Subtle floating anime emote sigil beside left temple (never blocks face/eyes!)
-  const emote = (MIO_EXPR_PRESETS[mioRig.expr] || {}).emote || "";
-  if (!emote) return;
-  const tx = 382 + ex.x;
-  const ty = 170 + ex.y + Math.sin(t * 4.2) * 2.5;
-  ctx.save();
-  ctx.translate(tx, ty);
-  if (emote === "anger") {
-    const pulse = 1 + Math.sin(t * 9) * 0.1;
-    ctx.scale(pulse, pulse);
-    ctx.strokeStyle = "rgba(232, 56, 86, 0.92)";
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = "round";
-    for (let k = 0; k < 4; k++) {
-      ctx.save();
-      ctx.rotate((k * Math.PI) / 2 + 0.35);
-      ctx.beginPath();
-      ctx.moveTo(3, 9);
-      ctx.quadraticCurveTo(4, 4, 9, 3);
-      ctx.stroke();
-      ctx.restore();
-    }
-  } else if (emote === "sparkle") {
-    for (const [ox, oy, r, ph] of [[0, 0, 7.5, 0], [12, 13, 4.5, 1.5], [-10, 16, 4.0, 2.8]]) {
-      const sc = 0.72 + 0.28 * Math.sin(t * 6.0 + ph);
-      ctx.save();
-      ctx.translate(ox, oy);
-      ctx.scale(sc, sc);
-      ctx.fillStyle = "rgba(255, 230, 128, 0.95)";
-      ctx.strokeStyle = "rgba(218, 152, 48, 0.65)";
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
-      ctx.moveTo(0, -r); ctx.lineTo(r * 0.28, -r * 0.28); ctx.lineTo(r, 0); ctx.lineTo(r * 0.28, r * 0.28);
-      ctx.lineTo(0, r); ctx.lineTo(-r * 0.28, r * 0.28); ctx.lineTo(-r, 0); ctx.lineTo(-r * 0.28, -r * 0.28);
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.restore();
-    }
-  } else if (emote === "heart") {
-    const sc = 0.9 + Math.sin(t * 5.0) * 0.12;
-    ctx.scale(sc, sc);
-    ctx.fillStyle = "rgba(248, 114, 156, 0.92)";
-    ctx.beginPath();
-    ctx.moveTo(0, 6);
-    ctx.bezierCurveTo(-10, -2, -10, -10, -4.5, -10);
-    ctx.bezierCurveTo(-1.2, -10, 0, -7, 0, -5.5);
-    ctx.bezierCurveTo(0, -7, 1.2, -10, 4.5, -10);
-    ctx.bezierCurveTo(10, -10, 10, -2, 0, 6);
-    ctx.closePath();
-    ctx.fill();
-  } else if (emote === "question") {
-    ctx.font = "700 18px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillStyle = "rgba(76, 212, 240, 0.94)";
-    ctx.strokeStyle = "rgba(24, 38, 56, 0.7)";
-    ctx.lineWidth = 2.2;
-    ctx.strokeText("?", -5, 6);
-    ctx.fillText("?", -5, 6);
-  } else if (emote === "exclaim") {
-    const sc = 1 + Math.sin(t * 10) * 0.08;
-    ctx.scale(sc, sc);
-    ctx.font = "800 20px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillStyle = mioRig.expr === "alert" ? "rgba(244, 72, 104, 0.96)" : "rgba(250, 194, 52, 0.96)";
-    ctx.strokeStyle = "rgba(38, 22, 32, 0.75)";
-    ctx.lineWidth = 2.4;
-    ctx.strokeText("!", -3, 7);
-    ctx.fillText("!", -3, 7);
-  } else if (emote === "drop") {
-    // Sweating / tearful blue drop
-    ctx.fillStyle = "rgba(136, 218, 255, 0.9)";
-    ctx.strokeStyle = "rgba(58, 128, 182, 0.85)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(0, -9);
-    ctx.bezierCurveTo(6, -1, 7, 7, 0, 9);
-    ctx.bezierCurveTo(-7, 7, -6, -1, 0, -9);
-    ctx.closePath();
-    ctx.fill(); ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** Live2D-Forge style bone & physics chain overlay (4-seg spine, live 2-seg FK arms, hair chains, pendulums). */
-function renderMioBonesOverlay(ctx, headTransform, armPoints) {
-  const S = MIO_ATLAS_META.spine;
-  const P = MIO_ATLAS_META.parts;
-  const sp = mioRig.springs;
-  const drawChain = (pts, color, width = 2.2) => {
-    if (pts.length < 2) return;
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-    ctx.stroke();
-    for (const [x, y] of pts) {
-      ctx.fillStyle = "#0e1018";
-      ctx.beginPath();
-      ctx.arc(x, y, width + 1.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x, y, width + 0.3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  };
-
-  const hx = headTransform.hx;
-  const hy = headTransform.hy;
-  const rad = (headTransform.rot * Math.PI) / 180;
-  const mapHead = (x, y) => {
-    const rx = x - MIO_ATLAS_META.headPivot[0];
-    const ry = y - MIO_ATLAS_META.headPivot[1];
-    return [
-      hx + rx * Math.cos(rad) - ry * Math.sin(rad),
-      hy + rx * Math.sin(rad) + ry * Math.cos(rad),
-    ];
-  };
-
-  // 1. White 4-segment Spine
-  const headTip = mapHead(S.head[0], S.head[1]);
-  drawChain([S.root, S.pelvis, S.waist, S.chest, [hx, hy], headTip], "rgba(255,255,255,0.92)", 2.6);
-
-  // 2. Amber Live Hierarchical Arm + Per-Finger-Joint FK Chains (Shoulder -> Elbow -> Wrist -> MCP -> PIP -> Tip!)
-  if (armPoints && armPoints.r) drawChain(armPoints.r, "#fbbf24", 2.3);
-  if (armPoints && armPoints.l) drawChain(armPoints.l, "#fbbf24", 2.3);
-  if (armPoints && armPoints.fingers) {
-    for (const fChain of armPoints.fingers) {
-      drawChain(fChain, "#fde047", 1.25);
-    }
-  }
-
-  // 3. Cyan/Emerald Hair Bone Chains
-  const drawPendulum = (px, py, len, deg, color) => {
-    const a = ((90 + deg) * Math.PI) / 180;
-    const mx = px + Math.cos(a) * len * 0.5;
-    const my = py + Math.sin(a) * len * 0.5;
-    const ex = px + Math.cos(a + (deg * 0.012)) * len;
-    const ey = py + Math.sin(a + (deg * 0.012)) * len;
-    drawChain([[px, py], [mx, my], [ex, ey]], color, 1.8);
-  };
-  drawPendulum(P.backhair_l_outer.px, P.backhair_l_outer.py, 175, sp.hairL.val * 1.2, "#34d399");
-  drawPendulum(P.backhair_l_inner.px, P.backhair_l_inner.py, 210, sp.hairLIn.val * 1.1, "#34d399");
-  drawPendulum(P.backhair_r_inner.px, P.backhair_r_inner.py, 215, sp.hairRIn.val * 1.1, "#34d399");
-  drawPendulum(P.backhair_r_outer.px, P.backhair_r_outer.py, 195, sp.hairR.val * 1.2, "#34d399");
-
-  for (const [partId, springVal, len] of [
-    ["bangs_l", sp.bangsL.val, 82],
-    ["bangs_center", sp.bangsC.val, 86],
-    ["bangs_r", sp.bangsR.val, 78],
-    ["hime_l", sp.himeL.val, 118],
-    ["hime_r", sp.himeR.val, 118],
-  ]) {
-    const pt = mapHead(P[partId].px, P[partId].py);
-    drawPendulum(pt[0], pt[1], len, springVal * 1.3 + headTransform.rot, "#22d3ee");
-  }
-
-  // 4. Magenta Accessory Pendulums (glasses chain, cross pendant, ears, ribbons)
-  if (mioRig.wardrobe.chain && (mioRig.wardrobe.glasses === "half_rim" || mioRig.wardrobe.glasses === "round_gold")) {
-    const chainPt = mapHead(P.glasses_chain.px, P.glasses_chain.py);
-    drawPendulum(chainPt[0], chainPt[1], 74, sp.chain.val * 1.5, "#f472b6");
-  }
-  if (mioRig.wardrobe.cross) {
-    drawPendulum(P.cross_pendant.px, P.cross_pendant.py, 58, sp.pendant.val * 1.4, "#f472b6");
-  }
-  if (mioRig.wardrobe.foxEars) {
-    const earLPt = mapHead(P.ear_l_base.px, P.ear_l_base.py);
-    const earRPt = mapHead(P.ear_r_base.px, P.ear_r_base.py);
-    drawChain([earLPt, mapHead(P.ear_l_base.px - 28, P.ear_l_base.py - 64)], "#c084fc", 2.0);
-    drawChain([earRPt, mapHead(P.ear_r_base.px + 26, P.ear_r_base.py - 72)], "#c084fc", 2.0);
-  }
-}
-
-/** Resolve anatomically calibrated, clamped arm/hand FK gesture targets (degrees).
- *  Every joint stays strictly within Mio's natural silhouette — zero elbow snapping or wrist dislocation! */
-function computeMioArmTargets(t, now) {
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const breath = Math.sin(t * 1.65);
-  const cx = mioRig.curX;
-  const cy = mioRig.curY;
-  const expr = mioRig.expr;
-  let g = mioRig.gesture;
-  if (g === "auto") {
-    if (mioRig.tempGesture && now < mioRig.tempGestureUntil) {
-      g = mioRig.tempGesture;
-    } else if (expr === "thinking" || expr === "jitome") {
-      g = "glasses";
-    } else if (expr === "alert" || expr === "angry") {
-      g = "cast";
-    } else if (expr === "happy" || expr === "wink") {
-      g = "wave";
-    } else if (expr === "blush") {
-      g = "happy";
-    } else if (expr === "smile") {
-      g = "welcome";
-    } else {
-      g = "idle";
-    }
-  }
-
-  let rSh = 0, rElb = 0, rWri = 0, lSh = 0, lElb = 0, lWri = 0;
-
-  if (g === "wave") {
-    // Graceful, polite greeting wave: right elbow opens slightly outward & forearm/wrist wave gently!
-    const w = Math.sin(t * 4.4);
-    const wLag = Math.sin(t * 4.4 - 0.55);
-    rSh = 5.5 + Math.sin(t * 1.6) * 1.2;
-    rElb = -6.5 + w * 5.2;
-    rWri = -3.5 + wLag * 6.8;
-    lSh = -2.0 + breath * 1.2;
-    lElb = 2.5 - breath * 1.4;
-    lWri = 2.0 + Math.cos(t * 1.8) * 2.5;
-  } else if (g === "glasses") {
-    // Cool analytical poise: right hand lifts smoothly slightly closer to chin/glasses rim
-    const micro = Math.sin(t * 1.9) * 1.4;
-    rSh = 2.2 + breath * 1.0 + cx * 1.2;
-    rElb = -8.5 + micro + cy * 1.4;
-    rWri = -6.0 + Math.sin(t * 2.1 - 0.4) * 2.2;
-    lSh = 1.0 - breath * 1.0;
-    lElb = 1.5 + breath * 1.2;
-    lWri = -1.5 + Math.cos(t * 1.3) * 1.8;
-  } else if (g === "welcome") {
-    // Elegant welcoming poise: left hand lifts slightly over waist, right hand opens gently
-    rSh = 4.2 + breath * 1.4 + cx * 1.8;
-    rElb = -3.5 + Math.sin(t * 1.8) * 2.2 + cy * 1.5;
-    rWri = -4.5 + Math.cos(t * 1.8) * 3.0;
-    lSh = -4.5 - breath * 1.4 + cx * 1.5;
-    lElb = 6.5 + Math.sin(t * 1.7 + 0.5) * 2.4;
-    lWri = 5.5 + Math.cos(t * 1.7) * 2.8;
-  } else if (g === "happy") {
-    // Soft delighted poise on head-pat: arms tuck softly with delicate wrist bounce
-    const bounce = Math.sin(t * 5.2) * 3.6;
-    rSh = -2.5 + breath * 1.2;
-    rElb = -4.0 + bounce * 0.45;
-    rWri = -5.5 + bounce;
-    lSh = 2.0 - breath * 1.0;
-    lElb = 4.5 - bounce * 0.35;
-    lWri = 4.5 + bounce * 0.7;
-  } else if (g === "cast") {
-    // Composed cyber-miko alert / ofuda-casting stance!
-    const hum = Math.sin(t * 3.4) * 1.8;
-    rSh = 6.8 + hum * 0.4 + cx * 1.5;
-    rElb = -10.5 - hum * 0.6;
-    rWri = -7.5 + Math.sin(t * 4.0) * 3.2;
-    lSh = -5.8 - hum * 0.4;
-    lElb = 9.0 + hum * 0.5;
-    lWri = 7.0 + Math.cos(t * 3.8) * 3.0;
-  } else {
-    // Subtle, lifelike breathing & pointer-responsive poise
-    rSh = breath * 1.8 + cx * 2.0 + Math.sin(t * 0.7) * 0.9;
-    rElb = -breath * 2.4 + cy * 2.2 + Math.cos(t * 0.95) * 1.6;
-    rWri = Math.sin(t * 1.3) * 3.0 - cx * 1.6;
-    lSh = -breath * 1.6 + cx * 1.6 + Math.cos(t * 0.65) * 0.8;
-    lElb = breath * 2.2 - cy * 1.8 + Math.sin(t * 0.9) * 1.5;
-    lWri = Math.cos(t * 1.2) * 2.8 + cx * 1.5;
-  }
-
-  // Per-finger-joint (MCP & PIP) choreography for BOTH hands!
-  // Positive degrees curl fingertips gently inward/downward on right hand, negative curls inward on left hand.
-  const fT = {};
-  const fKeys = ["idx", "mid", "rng", "pnk"];
-  for (let i = 0; i < 4; i++) {
-    const fk = fKeys[i];
-    const ph = i * 0.48;
-    let r1 = 0, r2 = 0, l1 = 0, l2 = 0;
-    if (g === "wave") {
-      // Graceful cascading fingertip wave ripple!
-      r1 = -4.5 + Math.sin(t * 4.4 - ph) * 6.5;
-      r2 = -5.5 + Math.sin(t * 4.4 - ph - 0.45) * 9.5;
-      l1 = -Math.sin(t * 1.9 - ph) * 3.5;
-      l2 = -Math.sin(t * 1.9 - ph - 0.4) * 5.0;
-    } else if (g === "glasses") {
-      // Analytical poise: right index finger extends straight & crisp, middle/ring/pinky curl gently!
-      r1 = i === 0 ? -7.5 + Math.sin(t * 2.0) * 1.5 : (7.5 + i * 2.4) + Math.sin(t * 1.7 - ph) * 2.0;
-      r2 = i === 0 ? -5.5 + Math.sin(t * 2.0) * 1.2 : (10.0 + i * 2.8) + Math.sin(t * 1.7 - ph - 0.3) * 2.5;
-      l1 = -2.5 - i * 1.4 + Math.cos(t * 1.5 - ph) * 2.0;
-      l2 = -3.5 - i * 1.8 + Math.cos(t * 1.5 - ph - 0.3) * 2.5;
-    } else if (g === "welcome") {
-      // Blooming fan spread across all 4 fingers on both hands!
-      r1 = (-6.0 + i * 1.8) + Math.sin(t * 2.4 - ph) * 4.2;
-      r2 = (-7.5 + i * 2.0) + Math.sin(t * 2.4 - ph - 0.4) * 6.0;
-      l1 = (5.5 - i * 1.6) - Math.sin(t * 2.3 - ph) * 4.0;
-      l2 = (7.0 - i * 1.8) - Math.sin(t * 2.3 - ph - 0.4) * 5.8;
-    } else if (g === "cast") {
-      // Cyber-miko kuji / ofuda two-finger hand sign: index & middle sharply extended, ring & pinky curled!
-      r1 = i < 2 ? (-7.5 - i * 1.0) + Math.sin(t * 5.2 - ph) * 1.8 : (12.5 + i * 2.0);
-      r2 = i < 2 ? (-6.0 - i * 0.8) + Math.sin(t * 5.2 - ph) * 1.5 : (16.0 + i * 2.4);
-      l1 = i < 2 ? (6.5 + i * 1.0) - Math.cos(t * 4.8 - ph) * 1.8 : (-11.0 - i * 1.8);
-      l2 = i < 2 ? (5.5 + i * 0.8) - Math.cos(t * 4.8 - ph) * 1.5 : (-14.5 - i * 2.2);
-    } else if (g === "happy") {
-      // Playful finger flutter on head-pat / blush!
-      r1 = 3.5 + Math.sin(t * 5.6 - ph) * 5.8;
-      r2 = 5.0 + Math.sin(t * 5.6 - ph - 0.45) * 8.2;
-      l1 = -3.0 - Math.sin(t * 5.4 - ph) * 5.0;
-      l2 = -4.5 - Math.sin(t * 5.4 - ph - 0.45) * 7.2;
-    } else {
-      // Organic breathing sequential finger ripple (idx -> mid -> rng -> pnk)!
-      r1 = Math.sin(t * 1.65 - ph) * 4.2 + cx * 1.4;
-      r2 = Math.sin(t * 1.65 - ph - 0.45) * 6.5 + cy * 1.6;
-      l1 = -Math.sin(t * 1.55 - ph + 0.5) * 3.8 - cx * 1.2;
-      l2 = -Math.sin(t * 1.55 - ph + 0.05) * 5.8 - cy * 1.4;
-    }
-    fT[`fR_${fk}1`] = clamp(r1, -11, 18);
-    fT[`fR_${fk}2`] = clamp(r2, -13, 22);
-    fT[`fL_${fk}1`] = clamp(l1, -17, 11);
-    fT[`fL_${fk}2`] = clamp(l2, -21, 13);
-  }
-
-  // Strict anatomical joint limits so elbows, wrists & finger knuckles NEVER separate or clip!
-  return {
-    rSh: clamp(rSh, -5.0, 8.0),
-    rElb: clamp(rElb, -12.5, 5.5),
-    rWri: clamp(rWri, -10.5, 8.5),
-    lSh: clamp(lSh, -7.0, 4.0),
-    lElb: clamp(lElb, -5.5, 11.0),
-    lWri: clamp(lWri, -8.0, 9.5),
-    fT,
-  };
-}
-
-function stepMioSimulation(now, dt) {
-  mioRig.time += dt;
-  const t = mioRig.time;
-
-  mioRig.explodeVal += (mioRig.explodeTarget - mioRig.explodeVal) * Math.min(1, dt * 7.5);
-  mioRig.curX += (mioRig.targetX - mioRig.curX) * Math.min(1, dt * 6.5);
-  mioRig.curY += (mioRig.targetY - mioRig.curY) * Math.min(1, dt * 6.5);
-
-  if (mioRig.blinkState === "open" && now >= mioRig.nextBlinkAt) {
-    mioRig.blinkState = "closing";
-    mioRig.blinkT = 0;
-    mioRig.doubleBlinkQueued = Math.random() < 0.22;
-  }
-  if (mioRig.blinkState === "closing") {
-    mioRig.blinkT += dt / 0.068;
-    mioRig.eyeOpen = Math.max(0, 1 - mioRig.blinkT);
-    if (mioRig.blinkT >= 1) {
-      mioRig.blinkState = "opening";
-      mioRig.blinkT = 0;
-    }
-  } else if (mioRig.blinkState === "opening") {
-    mioRig.blinkT += dt / 0.088;
-    mioRig.eyeOpen = Math.min(1, mioRig.blinkT);
-    if (mioRig.blinkT >= 1) {
-      mioRig.blinkState = "open";
-      mioRig.eyeOpen = 1;
-      if (mioRig.doubleBlinkQueued) {
-        mioRig.doubleBlinkQueued = false;
-        mioRig.nextBlinkAt = now + 150;
-      } else {
-        mioRig.nextBlinkAt = now + 2600 + Math.random() * 3800;
-      }
-    }
-  }
-  const av = $("hAvatarBtn");
-  if (av) av.classList.toggle("blinking", mioRig.eyeOpen < 0.45);
-
-  if (now >= mioRig.nextEarTwitchAt) {
-    const r = Math.random();
-    const side = r < 0.45 ? "l" : r < 0.9 ? "r" : "both";
-    triggerEarTwitch(side);
-    if (side === "l" || side === "both") mioRig.springs.cuffL.vel += 90;
-    if (side === "r" || side === "both") mioRig.springs.cuffR.vel -= 90;
-    mioRig.nextEarTwitchAt = now + 2800 + Math.random() * 4800;
-  }
-
-  const expr = mioRig.expr;
-  const preset = MIO_EXPR_PRESETS[expr] || MIO_EXPR_PRESETS.neutral;
-  const lerpRate = Math.min(1, dt * 9.5);
-  mioRig.smileBlend += (((expr === "smile" || expr === "happy" || expr === "wink") ? 1 : 0) - mioRig.smileBlend) * lerpRate;
-  mioRig.alertBlend += (((expr === "alert" || expr === "angry") ? 1 : 0) - mioRig.alertBlend) * lerpRate;
-  mioRig.thinkBlend += ((expr === "thinking" ? 1 : 0) - mioRig.thinkBlend) * lerpRate;
-  for (const k of [
-    "openR", "openL", "happyR", "happyL", "lidSlant", "lidFlat", "lowerLift", "pupil",
-    "browR_dy", "browL_dy", "browR_deg", "browL_deg",
-    "blush", "hatch", "gloom", "tear", "sparkle", "ruby",
-    "earMod", "headTilt", "headDrop", "eyeOffX", "eyeOffY",
-  ]) {
-    mioRig.ep[k] += (preset[k] - mioRig.ep[k]) * lerpRate;
-  }
-
-  if (now < mioRig.speakUntil) {
-    const rem = Math.min(1, (mioRig.speakUntil - now) / 350);
-    const wave =
-      0.5 + 0.34 * Math.sin(t * 21.0) + 0.22 * Math.sin(t * 34.5 + 1.1) + 0.14 * Math.cos(t * 13.0);
-    mioRig.mouthOpen += (Math.max(0, Math.min(1, wave)) * rem - mioRig.mouthOpen) * Math.min(1, dt * 22);
-  } else {
-    mioRig.mouthOpen += (0 - mioRig.mouthOpen) * Math.min(1, dt * 14);
-  }
-
-  if (now >= mioRig.nextSaccadeAt) {
-    mioRig.saccadeX = (Math.random() - 0.5) * 0.24;
-    mioRig.saccadeY = (Math.random() - 0.5) * 0.16;
-    mioRig.nextSaccadeAt = now + 480 + Math.random() * 1450;
-  }
-  mioRig.hudAngle += dt * (0.48 + mioRig.thinkBlend * 1.9 + mioRig.alertBlend * 0.85);
-
-  const gazeScale = expr === "thinking" || expr === "blush" ? 0.28 : 0.85;
-  const targetEyeX = mioRig.curX * gazeScale + mioRig.ep.eyeOffX + (expr === "thinking" ? Math.sin(t * 0.9) * 0.22 : 0) + mioRig.saccadeX;
-  const targetEyeY = mioRig.curY * gazeScale + mioRig.ep.eyeOffY + (expr === "thinking" ? Math.cos(t * 0.7) * 0.14 : 0) + mioRig.saccadeY;
-  const prevEyeX = mioRig.eyeX;
-  const prevEyeY = mioRig.eyeY;
-  mioRig.eyeX += (targetEyeX - mioRig.eyeX) * Math.min(1, dt * 13);
-  mioRig.eyeY += (targetEyeY - mioRig.eyeY) * Math.min(1, dt * 13);
-  const eyeVelX = (mioRig.eyeX - prevEyeX) / Math.max(dt, 0.004);
-  const eyeVelY = (mioRig.eyeY - prevEyeY) / Math.max(dt, 0.004);
-  stepSpring(mioRig.springs.hlX, -eyeVelX * 0.11, dt);
-  stepSpring(mioRig.springs.hlY, -eyeVelY * 0.09, dt);
-
-  const sp = mioRig.springs;
-  const breath = Math.sin(t * 1.65);
-  const targetHeadRot = mioRig.curX * 5.6 + Math.sin(t * 0.72) * 1.1 + mioRig.ep.headTilt;
-  const headRot = stepSpring(sp.headRot, targetHeadRot, dt);
-  const headVel = (headRot - mioRig.prevHeadRot) / Math.max(dt, 0.004);
-  mioRig.prevHeadRot = headRot;
-
-  const targetHeadY = breath * 2.6 + mioRig.curY * 3.8 + mioRig.ep.headDrop;
-  stepSpring(sp.headY, targetHeadY, dt);
-  stepSpring(sp.patY, 0, dt);
-
-  const earL = stepSpring(sp.earL, -breath * 1.4 + mioRig.ep.earMod - headVel * 0.08, dt);
-  const earR = stepSpring(sp.earR, breath * 1.4 - mioRig.ep.earMod - headVel * 0.08, dt);
-  stepSpring(sp.cuffL, -earL * 0.55 - headRot * 0.45 + Math.sin(t * 2.1) * 1.2, dt);
-  stepSpring(sp.cuffR, -earR * 0.55 - headRot * 0.45 + Math.cos(t * 2.0) * 1.2, dt);
-
-  stepSpring(sp.ribbonL, -headRot * 0.65 - headVel * 0.22 + Math.sin(t * 1.4) * 1.8, dt);
-  stepSpring(sp.ribbonR, -headRot * 0.65 - headVel * 0.22 + Math.cos(t * 1.35) * 1.8, dt);
-  stepSpring(sp.gothicBow, -headRot * 0.55 - headVel * 0.18 + Math.cos(t * 1.5) * 1.5, dt);
-  stepSpring(sp.chain, -headRot * 0.92 - headVel * 0.34 + Math.sin(t * 1.55) * 1.4, dt);
-
-  const bodySway = mioRig.curX * 2.2 + Math.sin(t * 0.85) * 0.8;
-  stepSpring(sp.pendant, -bodySway * 1.15 - headVel * 0.16 + Math.sin(t * 1.7) * 1.6, dt);
-
-  stepSpring(sp.bangsL, -headRot * 0.42 - headVel * 0.14 + Math.sin(t * 1.7 + 0.3) * 1.2, dt);
-  stepSpring(sp.bangsC, -headRot * 0.52 - headVel * 0.18 + Math.sin(t * 1.5 + 1.1) * 1.4, dt);
-  stepSpring(sp.bangsR, -headRot * 0.44 - headVel * 0.14 + Math.cos(t * 1.65) * 1.2, dt);
-  stepSpring(sp.himeL, -headRot * 0.58 - headVel * 0.19 + Math.sin(t * 1.35) * 1.5, dt);
-  stepSpring(sp.himeR, -headRot * 0.58 - headVel * 0.19 + Math.cos(t * 1.3) * 1.5, dt);
-
-  stepSpring(sp.hairL, -bodySway * 1.45 - headVel * 0.16 + Math.sin(t * 1.2) * 2.2, dt);
-  stepSpring(sp.hairLIn, -bodySway * 1.1 - headVel * 0.12 + Math.sin(t * 1.35 + 0.6) * 1.6, dt);
-  stepSpring(sp.hairRIn, -bodySway * 1.1 - headVel * 0.12 + Math.cos(t * 1.3 + 0.4) * 1.6, dt);
-  stepSpring(sp.hairR, -bodySway * 1.45 - headVel * 0.16 + Math.cos(t * 1.15) * 2.2, dt);
-  stepSpring(sp.chestHairL, -bodySway * 0.7 - headVel * 0.1 + breath * 1.0, dt);
-  stepSpring(sp.chestHairR, -bodySway * 0.7 - headVel * 0.1 - breath * 1.0, dt);
-
-  // Expressive 6-joint arm FK + 16-joint per-finger phalanx FK animation!
-  const armT = computeMioArmTargets(t, now);
-  stepSpring(sp.armRSh, armT.rSh, dt);
-  stepSpring(sp.armRElb, armT.rElb, dt);
-  stepSpring(sp.armRWri, armT.rWri, dt);
-  stepSpring(sp.armLSh, armT.lSh, dt);
-  stepSpring(sp.armLElb, armT.lElb, dt);
-  stepSpring(sp.armLWri, armT.lWri, dt);
-  for (const [fk, fTarget] of Object.entries(armT.fT)) {
-    if (sp[fk]) stepSpring(sp[fk], fTarget, dt);
-  }
-
-  stepSpring(sp.sleeveL, -bodySway * 0.78 + breath * 1.5 + sp.armLSh.val * 0.35, dt);
-  stepSpring(sp.sleeveR, -bodySway * 0.78 - breath * 1.5 + sp.armRSh.val * 0.35, dt);
-  stepSpring(sp.sleeveRibbon, -bodySway * 1.1 + breath * 2.0 + Math.sin(t * 1.8) * 1.6 + sp.armLSh.val * 0.4, dt);
-  stepSpring(sp.tasselL, -bodySway * 1.4 + Math.cos(t * 1.6) * 2.5 - sp.armLSh.val * 0.45, dt);
-  stepSpring(sp.tasselR, -bodySway * 1.4 + Math.sin(t * 1.65) * 2.5 - sp.armRSh.val * 0.45, dt);
-  stepSpring(sp.strapL, -bodySway * 0.8 + Math.sin(t * 1.4) * 1.2, dt);
-  stepSpring(sp.strapR, -bodySway * 0.8 + Math.cos(t * 1.4) * 1.2, dt);
-}
-
-function renderMioPuppetCanvas() {
-  const canvas = $("hMioPuppetCanvas");
-  if (!canvas || !mioRig.atlasReady) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const cw = canvas.width / dpr;
-  const ch = canvas.height / dpr;
-  if (cw < 10 || ch < 10) return;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-
-  const bw = MIO_ATLAS_META.baseW;
-  const bh = MIO_ATLAS_META.baseH;
-  const ex = mioRig.explodeVal;
-  const fitFactor = 1.0 - ex * 0.22;
-  const scale = Math.min(cw / bw, ch / bh) * fitFactor;
-  const offX = (cw - bw * scale) * 0.5;
-  const offY = ch - bh * scale - ex * (ch * 0.07);
-
-  const t = mioRig.time;
-  const breath = Math.sin(t * 1.65);
-  const sp = mioRig.springs;
-  const wb = mioRig.wardrobe;
-  const P = MIO_ATLAS_META.parts;
-  const bodySwayDeg = mioRig.curX * 1.45 + Math.sin(t * 0.85) * 0.45;
-  const bodyShiftX = mioRig.curX * 5.0;
-  const bodyShiftY = breath * 2.1 + sp.patY.val * 0.12;
-  const showMikoSleeves = wb.outfit === "miko" && wb.sleeves;
-
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, cw, ch);
-  ctx.translate(offX, offY);
-  ctx.scale(scale, scale);
-
-  if (ex > 0.05) {
-    ctx.save();
-    ctx.globalAlpha = ex * 0.55;
-    for (let i = 0; i < MIO_ATLAS_META.units.length; i++) {
-      const u = MIO_ATLAS_META.units[i];
-      const eo = mioExplodeOffset(u.id, 0);
-      ctx.strokeStyle = isMioUnitVisible(u.id) ? u.color : "rgba(140,140,160,0.25)";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(bw * 0.5 + eo.x, bh * 0.96 + eo.y);
-      ctx.lineTo(bw * 0.5 + eo.x, bh * 0.06 + eo.y);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-    ctx.restore();
-  }
-
-  // Root stance transform
-  ctx.translate(bw * 0.5 + bodyShiftX, bh * 0.92 + bodyShiftY);
-  ctx.rotate((bodySwayDeg * Math.PI) / 180);
-  ctx.scale(1 - breath * 0.0035, 1 + breath * 0.0085);
-  ctx.translate(-bw * 0.5, -bh * 0.92);
-
-  // UNIT 01: BACK HAIR (5 layers)
-  drawBendyPart(ctx, "backhair_center", bodySwayDeg * -0.45, sp.hairLIn.val * 1.1, t * 1.4, { strips: 6, waveAmp: 2.2 });
-  drawBendyPart(ctx, "backhair_l_outer", sp.hairL.val * 0.72, sp.hairL.val * 2.6, t * 1.95, { sub: -1 });
-  drawBendyPart(ctx, "backhair_l_inner", sp.hairLIn.val * 0.58, sp.hairLIn.val * 1.9, t * 1.75 + 0.5);
-  drawBendyPart(ctx, "backhair_r_inner", sp.hairRIn.val * 0.58, sp.hairRIn.val * 1.9, t * 1.7 + 1.1);
-  drawBendyPart(ctx, "backhair_r_outer", sp.hairR.val * 0.72, sp.hairR.val * 2.6, t * 1.85 + 0.9, { sub: 1 });
-
-  // UNIT 02: LOWER GARMENT (Outfit-switched!)
-  drawAtlasPart(ctx, "legs_base");
-  if (wb.outfit === "miko") {
-    drawAtlasPart(ctx, "skirt_pleats", { deg: bodySwayDeg * 0.35, sy: 1 + breath * 0.004 });
-    drawAtlasPart(ctx, "skirt_strap_l", { deg: sp.strapL.val * 0.65 });
-    drawAtlasPart(ctx, "skirt_strap_r", { deg: sp.strapR.val * 0.65 });
-  } else if (wb.outfit === "gothic") {
-    drawAtlasPart(ctx, "gothic_skirt", { deg: bodySwayDeg * 0.42, sy: 1 + breath * 0.005 });
-  } else {
-    drawAtlasPart(ctx, "casual_skirt", { deg: bodySwayDeg * 0.38, sy: 1 + breath * 0.004 });
-  }
-
-  // UNIT 03: NECK, CHOKER & SWINGING SILVER CROSS PENDANT
-  const chestLift = -breath * 1.3;
-  drawAtlasPart(ctx, "neck_chest_skin", { dy: chestLift * 0.65 });
-  if (wb.choker) {
-    drawAtlasPart(ctx, "choker_band", { dy: chestLift * 0.75 });
-    drawAtlasPart(ctx, "choker_core", { dy: chestLift * 0.75 });
-    if (isMioUnitVisible("neck_chest")) {
-      const core = P.choker_core;
-      const eo = mioExplodeOffset("neck_chest", 0);
-      const pulse = 0.25 + 0.22 * Math.sin(t * (2.6 + mioRig.thinkBlend * 5.0));
-      const cx = core.px + eo.x;
-      const cy = core.py + chestLift * 0.75 + eo.y;
-      ctx.save();
-      const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, 13);
-      g.addColorStop(0, mioRig.alertBlend > 0.35
-        ? `rgba(255, 86, 128, ${(pulse * 1.2).toFixed(2)})`
-        : `rgba(110, 245, 255, ${pulse.toFixed(2)})`);
-      g.addColorStop(1, "rgba(110, 245, 255, 0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 13, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  // Helper to compute exact FK joint world coordinates for Bone Visualizer!
-  const rotPt = (px, py, ox, oy, deg) => {
-    const rad = (deg * Math.PI) / 180;
-    const dx = px - ox, dy = py - oy;
-    return [ox + dx * Math.cos(rad) - dy * Math.sin(rad), oy + dx * Math.sin(rad) + dy * Math.cos(rad)];
-  };
-
-  // =========================================================================
-  // UPPER ARMS (DRAWN BEHIND ALL OUTFIT BODICES so fleshy shoulders emerge
-  // organically FROM INSIDE Gothic lace frills, Streetwear vest & Miko kimono!)
-  // =========================================================================
-  const rSh = P.arm_r_upper, rElb = P.arm_r_forearm, rWri = P.hand_r_palm;
-  const rShY = rSh.py + chestLift * 0.85;
-  const lSh = P.arm_l_upper, lElb = P.arm_l_forearm, lWri = P.hand_l_palm;
-  const lShY = lSh.py + chestLift * 0.85;
-
-  ctx.save();
-  ctx.translate(rSh.px, rShY);
-  ctx.rotate((sp.armRSh.val * Math.PI) / 180);
-  ctx.translate(-rSh.px, -rSh.py);
-  drawAtlasPart(ctx, "arm_r_upper");
-  ctx.restore();
-
-  ctx.save();
-  ctx.translate(lSh.px, lShY);
-  ctx.rotate((sp.armLSh.val * Math.PI) / 180);
-  ctx.translate(-lSh.px, -lSh.py);
-  drawAtlasPart(ctx, "arm_l_upper");
-  ctx.restore();
-
-  // UNIT 04 & 05: BODICE & WAIST (3 Outfits — cleanly overlaps upper-arm shoulder sockets!)
-  if (wb.outfit === "miko") {
-    drawAtlasPart(ctx, "kimono_lace_l", { dy: chestLift });
-    drawAtlasPart(ctx, "kimono_lace_r", { dy: chestLift });
-    drawAtlasPart(ctx, "kimono_bodice", { dy: chestLift, sx: 1 + breath * 0.006, sy: 1 + breath * 0.008 });
-    drawAtlasPart(ctx, "kimono_collar_trim", { dy: chestLift * 1.05, sx: 1 + breath * 0.006 });
-    drawAtlasPart(ctx, "obi_base", { dy: chestLift * 0.45 });
-    drawAtlasPart(ctx, "obi_cord_bow", { dy: chestLift * 0.55 + Math.sin(t * 1.65 - 0.5) * 0.6 });
-  } else if (wb.outfit === "gothic") {
-    drawAtlasPart(ctx, "gothic_bodice", { dy: chestLift, sx: 1 + breath * 0.006, sy: 1 + breath * 0.008 });
-    drawAtlasPart(ctx, "gothic_corset", { dy: chestLift * 0.45, sx: 1 + breath * 0.003 });
-  } else {
-    drawAtlasPart(ctx, "casual_top", { dy: chestLift, sx: 1 + breath * 0.006, sy: 1 + breath * 0.008 });
-    drawAtlasPart(ctx, "casual_belt", { dy: chestLift * 0.38 });
-  }
-
-  if (wb.cross) {
-    drawAtlasPart(ctx, "cross_pendant", { dy: chestLift * 0.85, deg: sp.pendant.val * 0.9 });
-  }
-
-  // CHEST HAIR STRANDS (over bodice, BEHIND raised right hand!)
-  drawBendyPart(ctx, "chest_hair_l", sp.chestHairL.val * 0.7, sp.chestHairL.val * 1.4, t * 1.5, { strips: 5, waveAmp: 1.8 });
-  drawBendyPart(ctx, "chest_hair_r", sp.chestHairR.val * 0.7, sp.chestHairR.val * 1.4, t * 1.55 + 0.8, { strips: 5, waveAmp: 1.8 });
-
-  // LEFT FOREARM (sits behind Miko left sleeve when sleeves ON, cleanly connected to elbow!)
-  ctx.save();
-  ctx.translate(lSh.px, lShY);
-  ctx.rotate((sp.armLSh.val * Math.PI) / 180);
-  ctx.translate(-lSh.px, -lSh.py);
-  ctx.save();
-  ctx.translate(lElb.px, lElb.py);
-  ctx.rotate((sp.armLElb.val * Math.PI) / 180);
-  ctx.translate(-lElb.px, -lElb.py);
-  drawAtlasPart(ctx, "arm_l_forearm");
-  ctx.restore();
-  ctx.restore();
-
-  // UNIT 07: OUTER SLEEVES (Miko outfit only when sleeves ON — naturally drapes OVER elbows!)
-  if (showMikoSleeves) {
-    drawBendyPart(ctx, "sleeve_r_body", sp.armRSh.val * 0.55 + sp.sleeveR.val * 0.35, sp.sleeveR.val * 1.4, t * 1.45, { strips: 6, waveAmp: 1.8, dy: chestLift * 0.7 });
-    drawAtlasPart(ctx, "sleeve_r_tassel", { deg: sp.tasselR.val * 1.0, dx: sp.sleeveR.val * 0.9, dy: chestLift * 0.6 });
-    drawBendyPart(ctx, "sleeve_l_body", sp.armLSh.val * 0.55 + sp.sleeveL.val * 0.35, sp.sleeveL.val * 1.4, t * 1.4 + 0.7, { strips: 6, waveAmp: 1.8, dy: chestLift * 0.7 });
-    drawAtlasPart(ctx, "sleeve_l_ribbon", { deg: sp.sleeveRibbon.val * 0.75, dx: sp.sleeveL.val * 0.35, dy: chestLift * 0.8 });
-    drawAtlasPart(ctx, "sleeve_l_tassel", { deg: sp.tasselL.val * 1.0, dx: sp.sleeveL.val * 0.9, dy: chestLift * 0.6 });
-  }
-
-  // Hierarchical per-finger-joint renderer (Palm -> 4 Fingers x Proximal MCP -> Distal PIP!)
-  const FINGER_DRAW_ORDER = ["pnk", "rng", "mid", "idx"];
-  const drawArticulatedHand = (sideKey, shPart, shY, elbPart, wriPart, shDeg, elbDeg, wriDeg, drawForearm) => {
-    const spPrefix = sideKey === "r" ? "fR_" : "fL_";
-    const partPrefix = sideKey === "r" ? "hand_r_" : "hand_l_";
-    ctx.save();
-    ctx.translate(shPart.px, shY);
-    ctx.rotate((shDeg * Math.PI) / 180);
-    ctx.translate(-shPart.px, -shPart.py);
-    ctx.save();
-    ctx.translate(elbPart.px, elbPart.py);
-    ctx.rotate((elbDeg * Math.PI) / 180);
-    ctx.translate(-elbPart.px, -elbPart.py);
-    if (drawForearm) drawAtlasPart(ctx, sideKey === "r" ? "arm_r_forearm" : "arm_l_forearm");
-    ctx.save();
-    ctx.translate(wriPart.px, wriPart.py);
-    ctx.rotate((wriDeg * Math.PI) / 180);
-    ctx.translate(-wriPart.px, -wriPart.py);
-    drawAtlasPart(ctx, partPrefix + "palm");
-    for (const fk of FINGER_DRAW_ORDER) {
-      const p1 = P[partPrefix + fk + "1"];
-      const p2 = P[partPrefix + fk + "2"];
-      if (!p1 || !p2) continue;
-      const d1 = sp[spPrefix + fk + "1"] ? sp[spPrefix + fk + "1"].val : 0;
-      const d2 = sp[spPrefix + fk + "2"] ? sp[spPrefix + fk + "2"].val : 0;
-      ctx.save();
-      ctx.translate(p1.px, p1.py);
-      ctx.rotate((d1 * Math.PI) / 180);
-      ctx.translate(-p1.px, -p1.py);
-      drawAtlasPart(ctx, partPrefix + fk + "1");
-      ctx.save();
-      ctx.translate(p2.px, p2.py);
-      ctx.rotate((d2 * Math.PI) / 180);
-      ctx.translate(-p2.px, -p2.py);
-      drawAtlasPart(ctx, partPrefix + fk + "2");
-      ctx.restore();
-      ctx.restore();
-    }
-    ctx.restore();
-    ctx.restore();
-    ctx.restore();
-  };
-
-  // UNIT 06 & 08 (Foreground): ARTICULATED RIGHT & LEFT HANDS WITH 16 PER-FINGER PHALANX JOINTS!
-  drawArticulatedHand("r", rSh, rShY, rElb, rWri, sp.armRSh.val, sp.armRElb.val, sp.armRWri.val, true);
-  drawArticulatedHand("l", lSh, lShY, lElb, lWri, sp.armLSh.val, sp.armLElb.val, sp.armLWri.val, false);
-
-  // Compute exact live world coordinates for Shoulder -> Elbow -> Wrist + ALL 8 Finger Joint Chains!
-  const computeHandBones = (sideKey, shPart, shY, elbPart, wriPart, shDeg, elbDeg, wriDeg) => {
-    const spPrefix = sideKey === "r" ? "fR_" : "fL_";
-    const partPrefix = sideKey === "r" ? "hand_r_" : "hand_l_";
-    const dyOff = shY - shPart.py;
-    const elbPos = rotPt(elbPart.px, elbPart.py + dyOff, shPart.px, shY, shDeg);
-    const mapWristSpace = (x, y) => {
-      const pA = rotPt(x, y + dyOff, shPart.px, shY, shDeg);
-      const pB = rotPt(pA[0], pA[1], elbPos[0], elbPos[1], elbDeg);
-      return pB;
-    };
-    const wriPos = mapWristSpace(wriPart.px, wriPart.py);
-    const mapPalmSpace = (x, y) => {
-      const pB = mapWristSpace(x, y);
-      return rotPt(pB[0], pB[1], wriPos[0], wriPos[1], wriDeg);
-    };
-    const fingerChains = [];
-    const tipsMap = (MIO_ATLAS_META.fingerTips && MIO_ATLAS_META.fingerTips[sideKey]) || {};
-    for (const fk of FINGER_DRAW_ORDER) {
-      const p1 = P[partPrefix + fk + "1"];
-      const p2 = P[partPrefix + fk + "2"];
-      const tipRaw = tipsMap[fk];
-      if (!p1 || !p2 || !tipRaw) continue;
-      const d1 = sp[spPrefix + fk + "1"] ? sp[spPrefix + fk + "1"].val : 0;
-      const d2 = sp[spPrefix + fk + "2"] ? sp[spPrefix + fk + "2"].val : 0;
-      const mcpPos = mapPalmSpace(p1.px, p1.py);
-      const pipPre = mapPalmSpace(p2.px, p2.py);
-      const pipPos = rotPt(pipPre[0], pipPre[1], mcpPos[0], mcpPos[1], d1);
-      const tipPre = mapPalmSpace(tipRaw[0], tipRaw[1]);
-      const tipMid = rotPt(tipPre[0], tipPre[1], mcpPos[0], mcpPos[1], d1);
-      const tipPos = rotPt(tipMid[0], tipMid[1], pipPos[0], pipPos[1], d2);
-      fingerChains.push([wriPos, mcpPos, pipPos, tipPos]);
-    }
-    return { armChain: [[shPart.px, shY], elbPos, wriPos], fingerChains };
-  };
-  const rBones = computeHandBones("r", rSh, rShY, rElb, rWri, sp.armRSh.val, sp.armRElb.val, sp.armRWri.val);
-  const lBones = computeHandBones("l", lSh, lShY, lElb, lWri, sp.armLSh.val, sp.armLElb.val, sp.armLWri.val);
-
-  // =========================================================================
-  // HIERARCHICAL HEAD BONE (pivots cleanly at choker/neck — 100% HORNLESS!)
-  // =========================================================================
-  const [hx0, hy0] = MIO_ATLAS_META.headPivot;
-  const headX = hx0 + mioRig.curX * 3.2;
-  const headY = hy0 + sp.headY.val + sp.patY.val * 0.32 + chestLift * 0.6;
-  const headRot = sp.headRot.val;
-
-  ctx.save();
-  ctx.translate(headX, headY);
-  ctx.rotate((headRot * Math.PI) / 180);
-  ctx.translate(-hx0, -hy0);
-
-  // UNIT 12 (Behind crown): Fox ears & cyber ear-cuffs + mizuhiki ribbons
-  if (wb.foxEars) {
-    const drawEarWithCuff = (baseId, cuffId, earDeg, cuffDeg) => {
-      const bp = P[baseId];
-      if (!bp) return;
-      ctx.save();
-      ctx.translate(bp.px, bp.py);
-      ctx.rotate((earDeg * Math.PI) / 180);
-      ctx.translate(-bp.px, -bp.py);
-      drawAtlasPart(ctx, baseId);
-      if (wb.earCuff) drawAtlasPart(ctx, cuffId, { deg: cuffDeg * 0.75 });
-      ctx.restore();
-    };
-    drawEarWithCuff("ear_l_base", "ear_l_cuff", sp.earL.val, sp.cuffL.val);
-    drawEarWithCuff("ear_r_base", "ear_r_cuff", sp.earR.val, sp.cuffR.val);
-  }
-  if (wb.headAcc === "mizuhiki") {
-    drawAtlasPart(ctx, "ribbon_l", { deg: sp.ribbonL.val });
-    drawAtlasPart(ctx, "ribbon_r", { deg: sp.ribbonR.val });
-  }
-
-  // UNIT 09: HEAD & BARE FACE BASE
-  drawAtlasPart(ctx, "head_skull_hair");
-  drawAtlasPart(ctx, "face_skin");
-  const ep = mioRig.ep;
-  const blushAlpha = Math.min(1.0, ep.blush + Math.min(0.35, Math.abs(sp.patY.val) * 0.04));
-  if (blushAlpha > 0.03) drawAtlasPart(ctx, "face_blush", { alpha: blushAlpha });
-
-  // UNIT 10: INDEPENDENT DUAL-EYELID EYES (ZERO SCLERA LEAK), BROWS & 11-SHAPE MOUTH RIG
-  const irisDx = Math.max(-5.8, Math.min(5.8, mioRig.eyeX * 5.2));
-  const irisDy = Math.max(-3.0, Math.min(3.2, mioRig.eyeY * 2.7));
-  const gazeLidMod = -Math.max(0, mioRig.eyeY) * 0.14 + Math.max(0, -mioRig.eyeY) * 0.04;
-  const effOpenR = Math.max(0, Math.min(1.04, mioRig.eyeOpen * (ep.openR + gazeLidMod)));
-  const effOpenL = Math.max(0, Math.min(1.04, mioRig.eyeOpen * (ep.openL + gazeLidMod)));
-  const lowerLift = ep.lowerLift * Math.min(1, mioRig.eyeOpen);
-  const pupilScale = ep.pupil + Math.sin(t * 2.2) * 0.016;
-  const lidSlant = ep.lidSlant || 0;
-  const lidFlat = ep.lidFlat || 0;
-
-  // Right eye: open odd-eye OR happy-arc closed eye (for `happy ^^`)
-  if (ep.happyR < 0.85) {
-    renderMioEye(ctx, "r", effOpenR, lowerLift, irisDx, irisDy, pupilScale, t, lidSlant, lidFlat);
-  }
-  if (ep.happyR > 0.06) {
-    drawAtlasPart(ctx, "eye_happy_arc_r", { alpha: Math.min(1, ep.happyR * 1.15) });
-  }
-
-  // Left eye: open crimson ruby eye OR happy/wink arched closed eye (for `happy ^^` & `wink`!)
-  if (ep.happyL < 0.85) {
-    renderMioEye(ctx, "l", effOpenL, lowerLift, irisDx, irisDy, pupilScale, t, lidSlant, lidFlat);
-  }
-  if (ep.happyL > 0.06) {
-    drawAtlasPart(ctx, "eye_happy_arc_l", { alpha: Math.min(1, ep.happyL * 1.15) });
-  }
-
-  // Normal neutral blink overlay ONLY when both eyes are closing naturally (not happy/wink!)
-  if (effOpenR < 0.28 && effOpenL < 0.28 && ep.happyR < 0.25 && ep.happyL < 0.25) {
-    drawAtlasPart(ctx, "eye_blink_lids", { alpha: Math.max(0, Math.min(1, (0.28 - Math.max(effOpenR, effOpenL)) / 0.24)) });
-  }
-
-  // Independent animated eyebrows driven by active expression preset!
-  const gazeBrowLift = Math.max(-1.6, Math.min(1.2, mioRig.eyeY * 1.1));
-  drawAtlasPart(ctx, "brow_r", { dy: gazeBrowLift + ep.browR_dy, deg: ep.browR_deg });
-  drawAtlasPart(ctx, "brow_l", { dy: gazeBrowLift + ep.browL_dy, deg: ep.browL_deg });
-
-  // 11-Shape Expression Mouth + smooth lip-sync override when speaking!
-  const activeMouthId = (MIO_EXPR_PRESETS[mioRig.expr] || MIO_EXPR_PRESETS.neutral).mouth || "mouth_neutral";
-  const baseMouthAlpha = Math.max(0, 1 - mioRig.mouthOpen * 0.88);
-  if (baseMouthAlpha > 0.02) {
-    drawAtlasPart(ctx, activeMouthId, { alpha: baseMouthAlpha });
-  }
-  if (mioRig.mouthOpen > 0.04) {
-    const speakMouth = (mioRig.expr === "happy" || mioRig.expr === "smile" || mioRig.expr === "wink") ? "mouth_happy_open" : "mouth_open";
-    drawAtlasPart(ctx, speakMouth, {
-      alpha: Math.min(1, mioRig.mouthOpen * 1.15),
-      sy: 0.72 + mioRig.mouthOpen * 0.48,
-      dy: mioRig.mouthOpen * 0.8,
-    });
-  }
-
-  // Anime face FX: cheek blush hatch ///, forehead gloom, subtle temple emote sigils
-  renderMioFaceFx(ctx, t);
-
-  // UNIT 11: HORNLESS FRONT HAIR & HIME SIDELOCKS
-  drawBendyPart(ctx, "hime_l", sp.himeL.val * 0.55, sp.himeL.val * 1.5, t * 1.6, { strips: 6, waveAmp: 1.6 });
-  drawBendyPart(ctx, "hime_r", sp.himeR.val * 0.55, sp.himeR.val * 1.5, t * 1.55 + 0.9, { strips: 6, waveAmp: 1.6 });
-  drawBendyPart(ctx, "bangs_l", sp.bangsL.val * 0.48, sp.bangsL.val * 1.2, t * 1.85, { strips: 5, waveAmp: 1.2, sub: -0.5 });
-  drawBendyPart(ctx, "bangs_center", sp.bangsC.val * 0.55, sp.bangsC.val * 1.4, t * 1.7 + 0.6, { strips: 5, waveAmp: 1.4 });
-  drawBendyPart(ctx, "bangs_r", sp.bangsR.val * 0.48, sp.bangsR.val * 1.2, t * 1.8 + 1.2, { strips: 5, waveAmp: 1.2, sub: 0.5 });
-
-  // Authentic Anime Translucent Brows Over Bangs (透眉 ~56%) & Lashes Over Bangs (透眼 ~22%)!
-  // Keeps angry/sad/surprised/jitome expressions razor-clear through Mio's bangs (nb3-live2d-studio rule).
-  if (mioRig.explodeVal < 0.08) {
-    drawAtlasPart(ctx, "brow_r", { dy: gazeBrowLift + ep.browR_dy, deg: ep.browR_deg, alpha: 0.56 });
-    drawAtlasPart(ctx, "brow_l", { dy: gazeBrowLift + ep.browL_dy, deg: ep.browL_deg, alpha: 0.56 });
-    if (ep.happyR < 0.5 && effOpenR > 0.25) {
-      const topYR = MIO_ATLAS_META.eyes.r.closedY + (MIO_ATLAS_META.eyes.r.topY - MIO_ATLAS_META.eyes.r.closedY) * effOpenR;
-      drawAtlasPart(ctx, "eye_r_lash_upper", {
-        dy: (topYR - MIO_ATLAS_META.eyes.r.topY) * 0.94 + lidFlat * 1.4,
-        sy: Math.max(0.54, 1.0 - (1.0 - Math.min(1, effOpenR)) * 0.38 - lidFlat * 0.22),
-        deg: lidSlant,
-        alpha: 0.22,
-      });
-    }
-    if (ep.happyL < 0.5 && effOpenL > 0.25) {
-      const topYL = MIO_ATLAS_META.eyes.l.closedY + (MIO_ATLAS_META.eyes.l.topY - MIO_ATLAS_META.eyes.l.closedY) * effOpenL;
-      drawAtlasPart(ctx, "eye_l_lash_upper", {
-        dy: (topYL - MIO_ATLAS_META.eyes.l.topY) * 0.94 + lidFlat * 1.4,
-        sy: Math.max(0.54, 1.0 - (1.0 - Math.min(1, effOpenL)) * 0.38 - lidFlat * 0.22),
-        deg: -lidSlant,
-        alpha: 0.22,
-      });
-    }
-  }
-
-  // UNIT 12 (Front hairpins / bow — ZERO HORNS!)
-  const pinParallaxX = mioRig.curX * 1.1;
-  if (wb.headAcc === "mizuhiki") {
-    drawAtlasPart(ctx, "hairpin_x", { dx: pinParallaxX });
-  } else if (wb.headAcc === "gothic_bow") {
-    drawAtlasPart(ctx, "gothic_bow_r", { dx: pinParallaxX, deg: sp.gothicBow.val * 0.6 });
-  } else if (wb.headAcc === "crescent") {
-    drawAtlasPart(ctx, "crescent_pin", { dx: pinParallaxX, deg: Math.sin(t * 1.5) * 1.8 });
-  }
-
-  // UNIT 13 (Eyewear: 4 modes + optional independent swinging glasses chain!)
-  const glassesParallaxX = mioRig.curX * 1.8;
-  const glassesParallaxY = mioRig.curY * 0.9;
-  if (wb.glasses === "half_rim") {
-    drawAtlasPart(ctx, "glasses_frame", { dx: glassesParallaxX, dy: glassesParallaxY });
-    renderGlassesGlare(ctx, headRot, t, glassesParallaxX);
-    if (wb.chain) {
-      drawBendyPart(ctx, "glasses_chain", sp.chain.val * 1.15, sp.chain.val * 2.1, t * 2.1, {
-        strips: 5, waveAmp: 1.6, dx: glassesParallaxX, dy: glassesParallaxY, sub: 1,
-      });
-    }
-  } else if (wb.glasses === "round_gold") {
-    drawAtlasPart(ctx, "glasses_round_gold", { dx: glassesParallaxX, dy: glassesParallaxY });
-    renderGlassesGlare(ctx, headRot, t, glassesParallaxX);
-    if (wb.chain) {
-      drawBendyPart(ctx, "glasses_chain", sp.chain.val * 1.15, sp.chain.val * 2.1, t * 2.1, {
-        strips: 5, waveAmp: 1.6, dx: glassesParallaxX, dy: glassesParallaxY, sub: 1,
-      });
-    }
-  } else if (wb.glasses === "cyber_visor") {
-    drawAtlasPart(ctx, "glasses_visor", { dx: glassesParallaxX, dy: glassesParallaxY });
-    renderGlassesGlare(ctx, headRot * 1.3, t * 1.6, glassesParallaxX);
-  }
-
-  ctx.restore(); // end HEAD BONE
-
-  // UNIT 13 (Floating cyber ofuda)
-  if (wb.ofuda) {
-    const isCast = mioRig.gesture === "cast" || mioRig.tempGesture === "cast" || mioRig.alertBlend > 0.4;
-    const ofudaBoost = 1 + mioRig.thinkBlend * 1.4 + (isCast ? 1.8 : 0);
-    const amp = isCast ? 15.5 : 9.5;
-    drawAtlasPart(ctx, "ofuda_l", {
-      dx: Math.cos(t * 1.25 * ofudaBoost) * (isCast ? 9 : 4) - mioRig.curX * 8,
-      dy: Math.sin(t * 2.05 * ofudaBoost) * amp - mioRig.curY * 5,
-      deg: Math.sin(t * 1.6 * ofudaBoost) * (isCast ? 12 : 6.5) - mioRig.curX * 4,
-    });
-    drawAtlasPart(ctx, "ofuda_r", {
-      dx: Math.sin(t * 1.15 * ofudaBoost + 1.2) * (isCast ? 10 : 4.5) - mioRig.curX * 9,
-      dy: Math.cos(t * 1.9 * ofudaBoost + 0.8) * (amp + 1) + mioRig.curY * 4,
-      deg: Math.cos(t * 1.5 * ofudaBoost + 0.6) * (isCast ? 13 : 7.2) + mioRig.curX * 4,
-    });
-  }
-
-  if (mioRig.showBones) {
-    renderMioBonesOverlay(ctx, { hx: headX, hy: headY, rot: headRot }, {
-      r: rBones.armChain,
-      l: lBones.armChain,
-      fingers: [...rBones.fingerChains, ...lBones.fingerChains],
-    });
-  }
-
-  ctx.restore();
-}
-
-// Only the default idle pose is pre-rendered. Never cover custom clothing,
-// expressions, inspections or reactive motion with the film.
-function initMioIdleVideo(stage) {
-  const video = $("hMioIdleVideo");
-  const btn = $("hMioIdleBtn");
-  const defaults = Object.entries(MIO_DEFAULT_WARDROBE);
-  let preference = localStorage.getItem("km.mioIdle");
-  let enabled = false;
-  let requested = false;
-  let playing = false;
-  function show(on) {
-    playing = on;
-    stage.classList.toggle("in-scene", on);
-    $("hMioStageMode").textContent = on ? "夕暮れの湖 · 2.5D" : "103層 · 11表情 · 3衣装";
-  }
-  function updateButton() {
-    enabled = !btn.disabled && preference === "1";
-    btn.classList.toggle("active", enabled);
-    btn.setAttribute("aria-pressed", String(enabled));
-  }
-  function failed() {
-    requested = false;
-    show(false);
-    btn.disabled = true;
-    updateButton();
-    btn.title = "待機動画を再生できないため、ライブ表示を使用中";
-  }
-  function sync(ts) {
-    const want = enabled && !document.hidden && state.mode === "muse" && state.mioStageOpen &&
-      state.mioExprOverride === "auto" && mioRig.expr === "neutral" &&
-      mioRig.gesture === "auto" && ts >= mioRig.tempGestureUntil && ts >= mioRig.speakUntil &&
-      !mioRig.wardrobeOpen && !mioRig.layerDrawerOpen && !mioRig.showBones &&
-      !mioRig.explodeTarget && mioRig.explodeVal < 0.01 && !mioRig.studio?.editing &&
-      (mioRig.studio && !mioRig.studio.legacy || (!mioRig.hiddenUnits.size &&
-      defaults.every(([key, value]) => mioRig.wardrobe[key] === value)));
-    if (want !== requested) {
-      requested = want;
-      if (want) {
-        video.play().catch(err => {
-          if (!requested || err.name === "AbortError") return;
-          if (err.name === "NotAllowedError") {
-            // Some browsers require a user gesture. Leave the toggle available for retry.
-            requested = false;
-            preference = "0";
-            updateButton();
-          } else failed();
-        });
-      } else {
-        video.pause();
-        show(false);
-      }
-    }
-    return playing;
-  }
-  video.onplaying = () => { if (requested) show(true); };
-  video.onerror = failed;
-  btn.onclick = () => {
-    preference = enabled ? "0" : "1";
-    localStorage.setItem("km.mioIdle", preference);
-    updateButton();
-    sync(performance.now());
-  };
-  document.addEventListener("visibilitychange", () => sync(performance.now()));
-  updateButton();
-  return sync;
-}
-
-function drawMioFxFrame(now) {
-  mioRig.rafId = requestAnimationFrame(drawMioFxFrame);
-  const ts = now || performance.now();
-  const dt = mioRig.lastTs ? Math.min(0.05, (ts - mioRig.lastTs) / 1000) : 0.016;
-  mioRig.lastTs = ts;
-
-  const playing = mioRig.syncIdleVideo(ts);
-  if (document.hidden || state.mode !== "muse") return;
-  stepMioSimulation(ts, dt);
-  if (!state.mioStageOpen || playing) return;
-
-  if (mioRig.studio?.draw(ts)) return;
-  // Keep the original 103-layer rig and inspector available as a separate mode.
-  renderMioPuppetCanvas();
-
-  // Render the sacred geometric rotating halo & reaction particles on the background FX canvas
-  const canvas = $("hMioFxCanvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  const w = canvas.width / dpr;
-  const h = canvas.height / dpr;
-  if (w < 10 || h < 10) return;
-
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, w, h);
-
-  const isDark = document.body.dataset.theme === "dark";
-  const speed = mioRig.expr === "thinking" ? 0.022 : mioRig.expr === "alert" ? 0.014 : 0.0052;
-  mioRig.angle += speed;
-
-  const palette = {
-    neutral: isDark ? "rgba(86, 232, 248, 0.44)" : "rgba(44, 178, 206, 0.36)",
-    thinking: isDark ? "rgba(176, 148, 255, 0.56)" : "rgba(122, 92, 222, 0.42)",
-    alert: isDark ? "rgba(246, 86, 118, 0.56)" : "rgba(208, 48, 78, 0.44)",
-    smile: isDark ? "rgba(252, 168, 204, 0.48)" : "rgba(218, 108, 152, 0.38)",
-  };
-  const strokeCol = palette[mioRig.expr] || palette.neutral;
-
-  // Sacred geometric shimenawa halo aligned directly behind Mio's head bone
-  const stageEl = $("hMioStage");
-  const tiltEl = $("hMioTilt");
-  let haloY = h * 0.42;
-  if (stageEl && tiltEl) {
-    const sr = stageEl.getBoundingClientRect();
-    const tr = tiltEl.getBoundingClientRect();
-    if (tr.height > 80) {
-      const drawnH = Math.min(tr.height, tr.width * (829 / 622));
-      const drawnTop = tr.bottom - drawnH;
-      haloY = (drawnTop - sr.top) + drawnH * 0.21;
-    }
-  }
-  const cx = w * 0.5 - mioRig.curX * 8;
-  const cy = haloY - mioRig.curY * 6;
-  const rOuter = Math.min(w * 0.36, 114);
-  const rInner = rOuter * 0.78;
-
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.strokeStyle = strokeCol;
-  ctx.lineWidth = 1.6;
-  ctx.rotate(mioRig.angle);
-  ctx.beginPath();
-  ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Signature 4-point sacred diamond crests matching Mio's original cyber-miko halo
-  for (let i = 0; i < 8; i++) {
-    const a = (i * Math.PI) / 4;
-    const nx = Math.cos(a) * rOuter;
-    const ny = Math.sin(a) * rOuter;
-    ctx.save();
-    ctx.translate(nx, ny);
-    ctx.rotate(a + Math.PI / 4);
-    const s = i % 2 === 0 ? 11 : 4.2;
-    if (i % 2 === 0) {
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.6;
-      ctx.strokeRect(-s / 2, -s / 2, s, s);
-      ctx.fillStyle = strokeCol;
-      ctx.fillRect(-2, -2, 4, 4);
-    } else {
-      ctx.fillStyle = strokeCol;
-      ctx.fillRect(-s / 2, -s / 2, s, s);
-    }
-    ctx.restore();
-  }
-
-  // Counter-rotating inner dashed cyber ring
-  ctx.rotate(-mioRig.angle * 2.4);
-  ctx.lineWidth = 1.15;
-  ctx.setLineDash([7, 7]);
-  ctx.beginPath();
-  ctx.arc(0, 0, rInner, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  // Subtle ambient background digital talisman silhouettes
-  for (const f of mioRig.ofudaBg) {
-    f.y -= f.vy;
-    f.phase += 0.018;
-    if (f.y < -0.06) f.y = 0.86;
-    const fx = f.x * w + Math.sin(f.phase) * 8 - mioRig.curX * 11;
-    const fy = f.y * h - mioRig.curY * 5;
-    ctx.save();
-    ctx.translate(fx, fy);
-    ctx.rotate(Math.sin(f.phase * 0.7) * 0.15);
-    ctx.strokeStyle = strokeCol;
-    ctx.globalAlpha = 0.45;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(-f.w / 2, -f.h / 2, f.w, f.h);
-    ctx.restore();
-  }
-
-  // Reaction particles (sakura pink / cyan sparks)
-  for (let i = mioRig.particles.length - 1; i >= 0; i--) {
-    const p = mioRig.particles[i];
-    p.x += p.vx;
-    p.y += p.vy;
-    p.life -= p.decay;
-    if (p.life <= 0) {
-      mioRig.particles.splice(i, 1);
-      continue;
-    }
-    ctx.save();
-    ctx.globalAlpha = p.life;
-    ctx.translate(p.x, p.y);
-    ctx.rotate(p.life * 3.4);
-    ctx.fillStyle = p.kind === "pat" ? "#f497bc" : "#56dced";
-    ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
-    ctx.restore();
-  }
-  ctx.restore();
 }
 
 function initMioCharacterStage() {
   const stage = $("hMioStage");
-  if (!stage) return;
-  stage.classList.toggle("open", Boolean(state.mioStageOpen));
-
-  mioRig.studio = window.attachMioStudio?.(stage, state, mioRig);
-  mioRig.syncIdleVideo = initMioIdleVideo(stage);
-
-  // Keep the interactive rig ready for gestures, expressions and the inspector.
-  const img = new Image();
-  img.decoding = "async";
-  img.onload = () => {
-    mioRig.atlas = img;
-    mioRig.atlasReady = true;
-    const fb = $("hMioFallbackImg");
-    if (fb) fb.classList.add("hidden");
-    resizeMioFxCanvas();
-  };
-  img.src = "/assets/mio-atlas.png";
-
-  document.querySelectorAll("#hMioExprBar [data-mio-mode]").forEach(btn => {
-    btn.onclick = () => {
-      const m = btn.dataset.mioMode;
-      state.mioExprOverride = m;
-      state.mioTempExpr = null;
-      document.querySelectorAll("#hMioExprBar [data-mio-mode]").forEach(x => x.classList.toggle("active", x === btn));
-      if (m !== "auto" && MIO_EXPR_SPEECH[m]) {
-        setMioSpeech(MIO_EXPR_SPEECH[m], true);
-      }
-      if (m === "smile" || m === "happy" || m === "surprised" || m === "alert" || m === "angry") {
-        triggerEarTwitch("both");
-      } else if (m === "wink" || m === "blush") {
-        triggerEarTwitch("r");
-      }
-      syncMioCharacterState();
-    };
-  });
-
-  if ($("hMioHitHead")) $("hMioHitHead").onclick = () => mioTriggerReaction("pat");
-
-  // Wire Live2D-Forge style 66-layer Inspector (Exploded View, Bone Overlay, 13-Unit Toggles)
-  const wardrobeBtn = $("hMioWardrobeBtn");
-  const wardrobeDrawer = $("hMioWardrobeDrawer");
-  const wardrobeReset = $("hMioWardrobeReset");
-  const explodeBtn = $("hMioExplodeBtn");
-  const bonesBtn = $("hMioBonesBtn");
-  const layersBtn = $("hMioLayersBtn");
-  const drawer = $("hMioLayerDrawer");
-  const slider = $("hMioExplodeSlider");
-  const pctEl = $("hMioExplodePct");
-  const unitGrid = $("hMioUnitGrid");
-  const resetBtn = $("hMioLayersReset");
-
-  const saveWardrobe = () => {
-    try { localStorage.setItem("km.mioWardrobe", JSON.stringify(mioRig.wardrobe)); } catch {}
-  };
-  const syncWardrobeUi = () => {
-    const wb = mioRig.wardrobe;
-    document.querySelectorAll("#hMioWardrobeDrawer [data-wardrobe-group]").forEach(row => {
-      const key = row.dataset.wardrobeGroup;
-      row.querySelectorAll("[data-val]").forEach(btn => {
-        btn.classList.toggle("active", wb[key] === btn.dataset.val);
-      });
-    });
-    document.querySelectorAll("#hMioAccToggles [data-acc]").forEach(btn => {
-      btn.classList.toggle("active", Boolean(wb[btn.dataset.acc]));
-    });
-  };
-  const syncInspectorUi = () => {
-    if (wardrobeBtn) wardrobeBtn.classList.toggle("active", mioRig.wardrobeOpen);
-    if (wardrobeDrawer) wardrobeDrawer.classList.toggle("open", mioRig.wardrobeOpen);
-    if (explodeBtn) explodeBtn.classList.toggle("active", mioRig.explodeTarget > 0.05);
-    if (bonesBtn) bonesBtn.classList.toggle("active", mioRig.showBones);
-    if (layersBtn) layersBtn.classList.toggle("active", mioRig.layerDrawerOpen);
-    if (drawer) drawer.classList.toggle("open", mioRig.layerDrawerOpen);
-    if (slider) slider.value = String(Math.round(mioRig.explodeTarget * 100));
-    if (pctEl) pctEl.textContent = `${Math.round(mioRig.explodeTarget * 100)}%`;
-    syncWardrobeUi();
-  };
-
-  if (wardrobeBtn) {
-    wardrobeBtn.onclick = () => {
-      if (mioRig.studio && !mioRig.studio.legacy) {
-        mioRig.studio.open("outfit");
-        return;
-      }
-      mioRig.wardrobeOpen = !mioRig.wardrobeOpen;
-      if (mioRig.wardrobeOpen) mioRig.layerDrawerOpen = false;
-      syncInspectorUi();
-    };
+  stage.classList.toggle("open", state.mioStageOpen);
+  try {
+    mioPlayer = window.MioHumanoit.mount(stage, mioTriggerReaction);
+  } catch {
+    $("hMioStageMode").textContent = "3Dを読み込めませんでした";
+    $("hMio3d").hidden = true;
+    stage.querySelectorAll("button:not(#hCloseMioStage)").forEach(b => b.disabled = true);
   }
-  document.querySelectorAll("#hMioWardrobeDrawer [data-wardrobe-group]").forEach(row => {
-    const key = row.dataset.wardrobeGroup;
-    row.querySelectorAll("[data-val]").forEach(btn => {
-      btn.onclick = () => {
-        mioRig.wardrobe[key] = btn.dataset.val;
-        // Auto-pick harmonious accessories when switching outfit for instant polish!
-        if (key === "outfit") {
-          if (btn.dataset.val === "gothic") {
-            mioRig.wardrobe.headAcc = "gothic_bow";
-            mioRig.wardrobe.cross = true;
-            mioRig.wardrobe.ofuda = false;
-            setMioSpeech("黒ゴシックの装いにお着替えいたしました。腕も動かしやすいですね。", true);
-          } else if (btn.dataset.val === "casual") {
-            mioRig.wardrobe.headAcc = "crescent";
-            mioRig.wardrobe.cross = true;
-            mioRig.wardrobe.ofuda = false;
-            setMioSpeech("テックウェアに着替えました。機動力重視の構成です。", true);
-          } else {
-            mioRig.wardrobe.headAcc = "mizuhiki";
-            mioRig.wardrobe.ofuda = true;
-            mioRig.wardrobe.sleeves = true;
-            setMioSpeech("サイバー巫女の装束に戻しました。", true);
-          }
-          mioRig.tempGesture = "welcome";
-          mioRig.tempGestureUntil = performance.now() + 2000;
-        }
-        saveWardrobe();
-        syncWardrobeUi();
-      };
-    });
-  });
-  document.querySelectorAll("#hMioAccToggles [data-acc]").forEach(btn => {
-    btn.onclick = () => {
-      const k = btn.dataset.acc;
-      mioRig.wardrobe[k] = !mioRig.wardrobe[k];
-      saveWardrobe();
-      syncWardrobeUi();
-    };
-  });
-  if (wardrobeReset) {
-    wardrobeReset.onclick = () => {
-      Object.assign(mioRig.wardrobe, MIO_DEFAULT_WARDROBE);
-      saveWardrobe();
-      syncWardrobeUi();
-    };
-  }
-  document.querySelectorAll("#hMioGestureBar [data-mio-gesture]").forEach(btn => {
-    btn.onclick = () => {
-      mioRig.gesture = btn.dataset.mioGesture;
-      mioRig.tempGesture = null;
-      document.querySelectorAll("#hMioGestureBar [data-mio-gesture]").forEach(x => x.classList.toggle("active", x === btn));
-      if (mioRig.gesture === "wave") {
-        setMioSpeech("やあ、ごきげんよう。お呼びでしょうか？", true);
-        triggerEarTwitch("r");
-      } else if (mioRig.gesture === "glasses") {
-        setMioSpeech("……なるほど、視界のパラメータを調整しますね。", true);
-      } else if (mioRig.gesture === "welcome") {
-        setMioSpeech("こちらへどうぞ。ご案内いたします。", true);
-      } else if (mioRig.gesture === "cast") {
-        setMioSpeech("電脳霊符、展開。いつでも動けます。", true);
-        triggerEarTwitch("both");
-      }
-    };
-  });
-
-  if (unitGrid) {
-    const counts = {};
-    for (const p of Object.values(MIO_ATLAS_META.parts)) {
-      counts[p.unit] = (counts[p.unit] || 0) + 1;
-    }
-    unitGrid.innerHTML = "";
-    for (const u of MIO_ATLAS_META.units) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "mio-unit-btn";
-      btn.dataset.unitId = u.id;
-      btn.innerHTML = `<span class="mio-unit-dot" style="background:${u.color}"></span><span>${u.ja}</span><span class="mio-unit-cnt">${counts[u.id] || 0}層</span>`;
-      btn.onclick = () => {
-        if (mioRig.hiddenUnits.has(u.id)) mioRig.hiddenUnits.delete(u.id);
-        else mioRig.hiddenUnits.add(u.id);
-        btn.classList.toggle("off", mioRig.hiddenUnits.has(u.id));
-      };
-      unitGrid.appendChild(btn);
-    }
-  }
-  if (explodeBtn) {
-    explodeBtn.onclick = () => {
-      mioRig.explodeTarget = mioRig.explodeTarget > 0.5 ? 0 : 1;
-      syncInspectorUi();
-    };
-  }
-  if (bonesBtn) {
-    bonesBtn.onclick = () => {
-      mioRig.showBones = !mioRig.showBones;
-      syncInspectorUi();
-    };
-  }
-  if (layersBtn) {
-    layersBtn.onclick = () => {
-      mioRig.layerDrawerOpen = !mioRig.layerDrawerOpen;
-      if (mioRig.layerDrawerOpen) mioRig.wardrobeOpen = false;
-      syncInspectorUi();
-    };
-  }
-  if (slider) {
-    slider.oninput = () => {
-      mioRig.explodeTarget = Number(slider.value) / 100;
-      syncInspectorUi();
-    };
-  }
-  if (resetBtn) {
-    resetBtn.onclick = () => {
-      mioRig.hiddenUnits.clear();
-      mioRig.explodeTarget = 0;
-      if (unitGrid) unitGrid.querySelectorAll(".mio-unit-btn").forEach(b => b.classList.remove("off"));
-      syncInspectorUi();
-    };
-  }
-  syncInspectorUi();
-  if ($("hMioHitBody")) $("hMioHitBody").onclick = () => mioTriggerReaction("body");
-
-  window.addEventListener("pointermove", e => {
-    if (!state.mioStageOpen || state.mode !== "muse") return;
-    const nx = (e.clientX / Math.max(window.innerWidth, 1)) * 2 - 1;
-    const ny = (e.clientY / Math.max(window.innerHeight, 1)) * 2 - 1;
-    mioRig.targetX = Math.max(-1, Math.min(1, nx));
-    mioRig.targetY = Math.max(-1, Math.min(1, ny));
-  }, { passive: true });
-
-  window.addEventListener("resize", resizeMioFxCanvas);
-  resizeMioFxCanvas();
   syncMioCharacterState();
-  if (!mioRig.rafId) mioRig.rafId = requestAnimationFrame(drawMioFxFrame);
 }
 initMioCharacterStage();
 

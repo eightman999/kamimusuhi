@@ -1,0 +1,7 @@
+#!/bin/bash
+# Run only the 3D authoring tools. No node, model or account is required.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/mio-avatar}"
+exec cargo run --locked --quiet --manifest-path scripts/mio_humanoit/native/Cargo.toml -- "$@"
