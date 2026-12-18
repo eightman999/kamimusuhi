@@ -123,6 +123,8 @@ fn journal() -> Vec<Vec<String>> {
     escaped["message"] = json!("引用 \"subject-07\" と改行\nとバックスラッシュ \\ を含む依頼");
     escaped["response"] = json!("了解 \"quoted\"\n二行目 \\ 終わり");
     escaped["id"] = json!("pi-escaped-a");
+    escaped["routes"] = json!([{"stage":"generation", "tier":"primary"}]);
+    escaped["routes_truncated"] = json!(true);
     days[last].push(serde_json::to_string(&escaped).expect("json"));
 
     // A subject written with a `\uXXXX` escape: only a full parse may read it.
@@ -263,7 +265,8 @@ fn reference_history(shared: &Shared, request: &Value) -> Value {
                    "task_id": t["task_id"], "message": t["message"],
                    "response": t["response"], "error": t["error"],
                    "latency_ms": t["latency_ms"], "tool_calls": t["tool_calls"],
-                   "background": t["background"], "route": t["route"]})
+                   "background": t["background"], "route": t["route"],
+                   "routes": t["routes"], "routes_truncated": t["routes_truncated"]})
         })
         .collect();
     json!({"subject": subject, "subjects": subjects, "turns": turns})
@@ -320,6 +323,8 @@ fn filtered_history_is_identical_to_a_full_parse_and_much_faster() {
         .iter()
         .find(|t| t["task_id"] == json!("task-escaped"))
         .expect("escaped turn present");
+    assert_eq!(escaped["routes"][0]["stage"], "generation");
+    assert_eq!(escaped["routes_truncated"], true);
     assert_eq!(
         escaped["response"],
         json!("了解 \"quoted\"\n二行目 \\ 終わり"),
