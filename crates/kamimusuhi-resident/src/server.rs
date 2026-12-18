@@ -655,12 +655,22 @@ fn handle(shared: &Shared, stream: TcpStream) {
         }
         ("GET", "/v1/feed") => {
             let (status, reply) = crate::feed::handle(shared, &json!({"action": "list"}));
-            json_response(stream, status, &reply, &[("Cache-Control", "no-store".into())]);
+            json_response(
+                stream,
+                status,
+                &reply,
+                &[("Cache-Control", "no-store".into())],
+            );
         }
         ("POST", "/v1/feed") => {
             let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
             let (status, reply) = crate::feed::handle(shared, &body);
-            json_response(stream, status, &reply, &[("Cache-Control", "no-store".into())]);
+            json_response(
+                stream,
+                status,
+                &reply,
+                &[("Cache-Control", "no-store".into())],
+            );
         }
         _ => json_response(stream, 404, &json!({"error": "not found"}), &[]),
     }
@@ -1031,7 +1041,11 @@ mod usage_tests {
             (
                 "GET /v1/feed HTTP/1.1\r\nHost: localhost\r\n\r\n",
                 "200 OK",
-                vec!["Access-Control-Allow-Origin: *", "Getting started", "next_scheduled"],
+                vec![
+                    "Access-Control-Allow-Origin: *",
+                    "Getting started",
+                    "next_scheduled",
+                ],
             ),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();

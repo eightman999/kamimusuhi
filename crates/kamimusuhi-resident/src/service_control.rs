@@ -509,8 +509,7 @@ pub fn call(shared: &Shared, args: &Value) -> (u16, Value) {
             if drain_turns && crate::dialogue::active_turn_count() > 0 {
                 // Wait for in-flight dialogue turns to finish replying & writing back
                 // before restarting ourselves, bounded by a 30s grace window.
-                let drain_deadline =
-                    std::time::Instant::now() + Duration::from_secs(30);
+                let drain_deadline = std::time::Instant::now() + Duration::from_secs(30);
                 while crate::dialogue::active_turn_count() > 0
                     && std::time::Instant::now() < drain_deadline
                 {

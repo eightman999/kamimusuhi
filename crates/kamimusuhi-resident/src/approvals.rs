@@ -234,9 +234,15 @@ pub fn decide(shared: &Shared, request: &Value) -> (u16, Value) {
                 None,
             );
         }
-        shared
-            .approvals
-            .finish(id, if ok { ApprovalState::Done } else { ApprovalState::Failed }, result.clone());
+        shared.approvals.finish(
+            id,
+            if ok {
+                ApprovalState::Done
+            } else {
+                ApprovalState::Failed
+            },
+            result.clone(),
+        );
         let _ = shared.spool.append_sync(
             "logs/approvals",
             json!({"event": "executed", "tool": "host_exec", "approval": claimed.id,

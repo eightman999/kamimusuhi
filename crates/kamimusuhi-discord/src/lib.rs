@@ -1507,7 +1507,10 @@ impl<B: Backend> Bridge<B> {
     }
     async fn answer(&self, item: Item) {
         match item.target {
-            Target::Message(event) => self.answer_message(event, item.text, item.subject, item.ack).await,
+            Target::Message(event) => {
+                self.answer_message(event, item.text, item.subject, item.ack)
+                    .await
+            }
             Target::Interaction(cmd) => {
                 self.answer_interaction(cmd, item.text, item.subject, item.ack)
                     .await
@@ -2131,15 +2134,9 @@ fn apply_reply(builder: CreateMessage, reply: &Reply, mention: Option<u64>) -> C
     }
 }
 /// Explicit empty mention parsing applies to acknowledgments, errors and files alike.
-pub fn message_builder(
-    reply: &Reply,
-    event: &Event,
-    mention: Option<u64>,
-) -> CreateMessage {
-    let builder = CreateMessage::default().reference_message((
-        ChannelId::new(event.channel),
-        MessageId::new(event.id),
-    ));
+pub fn message_builder(reply: &Reply, event: &Event, mention: Option<u64>) -> CreateMessage {
+    let builder = CreateMessage::default()
+        .reference_message((ChannelId::new(event.channel), MessageId::new(event.id)));
     apply_reply(builder, reply, mention)
 }
 /// Immediate response builder for rejected or invalid slash commands.
@@ -2233,24 +2230,24 @@ impl Backend for LiveBackend {
     async fn notice(&self, text: &str) -> Option<u64> {
         let (channel, user) = self.notify?;
         let content: String = text.chars().take(MESSAGE_LIMIT).collect();
-        let result = ChannelId::new(channel).send_message(
-            &self.http,
-            apply_reply(
-                CreateMessage::default(),
-                &Reply::Text(content),
-                Some(user),
-            ),
-        ).await;
+        let result = ChannelId::new(channel)
+            .send_message(
+                &self.http,
+                apply_reply(CreateMessage::default(), &Reply::Text(content), Some(user)),
+            )
+            .await;
         if result.is_err() {
             eprintln!("Discord notice failed");
         }
         result.ok().map(|m| m.id.get())
     }
     async fn social_post(&self, channel: u64, reply: Reply, mention: Option<u64>) -> Option<u64> {
-        let result = ChannelId::new(channel).send_message(
-            &self.http,
-            apply_reply(CreateMessage::default(), &reply, mention),
-        ).await;
+        let result = ChannelId::new(channel)
+            .send_message(
+                &self.http,
+                apply_reply(CreateMessage::default(), &reply, mention),
+            )
+            .await;
         if result.is_err() {
             eprintln!("Discord initiative post failed");
         }
@@ -2411,10 +2408,11 @@ mod tests {
             text: &str,
             ephemeral: bool,
         ) -> bool {
-            self.interaction_replies
-                .lock()
-                .await
-                .push((interaction_id, text.to_owned(), ephemeral));
+            self.interaction_replies.lock().await.push((
+                interaction_id,
+                text.to_owned(),
+                ephemeral,
+            ));
             true
         }
         async fn interaction_defer(
@@ -3649,7 +3647,14 @@ mod tests {
         })
         .unwrap()
     }
-    fn slash(id: u64, user: u64, guild: Option<u64>, channel: u64, message: &str, public: bool) -> SlashCommand {
+    fn slash(
+        id: u64,
+        user: u64,
+        guild: Option<u64>,
+        channel: u64,
+        message: &str,
+        public: bool,
+    ) -> SlashCommand {
         SlashCommand {
             id,
             token: format!("tok-{id}"),

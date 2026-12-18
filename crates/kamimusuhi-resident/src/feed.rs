@@ -307,7 +307,10 @@ impl FeedEngine {
     /// Higher reading / liking / main-chat engagement shortens the interval.
     fn compute_schedule_interval(st: &FeedStateFile, recent_main_turns: usize) -> u64 {
         let loved_n = st.posts.iter().filter(|p| p.loved).count() as u64;
-        let engagement = st.read_events.saturating_add(loved_n * 3).saturating_add(recent_main_turns as u64 * 2);
+        let engagement = st
+            .read_events
+            .saturating_add(loved_n * 3)
+            .saturating_add(recent_main_turns as u64 * 2);
         if engagement >= 40 {
             MIN_SCHEDULE_SECS
         } else if engagement >= 20 {
@@ -339,7 +342,9 @@ fn sort_posts_inner(
     now: u64,
     query: Option<&str>,
 ) -> Vec<FeedPost> {
-    let needle = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+    let needle = query
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
     let mut by_day: BTreeMap<String, Vec<FeedPost>> = BTreeMap::new();
     for p in posts {
         if let Some(ref q) = needle {
@@ -427,31 +432,33 @@ pub fn spawn(shared: &Arc<Shared>) {
     let worker = Arc::clone(shared);
     let _ = thread::Builder::new()
         .name("feed-worker".to_owned())
-        .spawn(move || loop {
-            let next_job = {
-                let mut q = worker.feed.queue.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(job) = q.jobs.pop_front() {
-                    q.running = true;
-                    Some(job)
-                } else {
-                    let due = {
-                        let st = worker.feed.state.lock().unwrap_or_else(|p| p.into_inner());
-                        st.next_scheduled_at <= unix_now()
-                            && (!st.brief.trim().is_empty() || !worker.config.tiers.is_empty())
-                    };
-                    if due && !worker.config.tiers.is_empty() {
+        .spawn(move || {
+            loop {
+                let next_job = {
+                    let mut q = worker.feed.queue.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(job) = q.jobs.pop_front() {
                         q.running = true;
-                        Some(GenJob::Scheduled)
+                        Some(job)
                     } else {
-                        let _ = worker.feed.wake.wait_timeout(q, Duration::from_secs(30));
-                        None
+                        let due = {
+                            let st = worker.feed.state.lock().unwrap_or_else(|p| p.into_inner());
+                            st.next_scheduled_at <= unix_now()
+                                && (!st.brief.trim().is_empty() || !worker.config.tiers.is_empty())
+                        };
+                        if due && !worker.config.tiers.is_empty() {
+                            q.running = true;
+                            Some(GenJob::Scheduled)
+                        } else {
+                            let _ = worker.feed.wake.wait_timeout(q, Duration::from_secs(30));
+                            None
+                        }
                     }
+                };
+                if let Some(job) = next_job {
+                    run_generation(&worker, job);
+                    let mut q = worker.feed.queue.lock().unwrap_or_else(|p| p.into_inner());
+                    q.running = false;
                 }
-            };
-            if let Some(job) = next_job {
-                run_generation(&worker, job);
-                let mut q = worker.feed.queue.lock().unwrap_or_else(|p| p.into_inner());
-                q.running = false;
             }
         });
 }
@@ -499,7 +506,13 @@ fn rebuild_taste_summary(
         .iter()
         .rev()
         .take(8)
-        .map(|d| format!("「{}」への反応: {}", clip(&d.post_title, 40), clip(&d.note, 100)))
+        .map(|d| {
+            format!(
+                "「{}」への反応: {}",
+                clip(&d.post_title, 40),
+                clip(&d.note, 100)
+            )
+        })
         .collect();
     if !notes.is_empty() {
         parts.push(format!("記事についてのユーザー発言: {}", notes.join(" ; ")));
@@ -515,7 +528,8 @@ fn rebuild_taste_summary(
         .collect();
     let mut main_turn_count = 0usize;
     if let Some(primary) = main_chat_subject(&subjects) {
-        let (_, main_hist) = crate::dialogue::history(shared, &json!({"subject": primary, "limit": 12}));
+        let (_, main_hist) =
+            crate::dialogue::history(shared, &json!({"subject": primary, "limit": 12}));
         if let Some(turns) = main_hist["turns"].as_array() {
             main_turn_count = turns.len();
             let themes: Vec<String> = turns
@@ -634,7 +648,11 @@ fn run_generation(shared: &Shared, job: GenJob) {
                 && let Some(results) = res["results"].as_array()
             {
                 for r in results.iter().take(5) {
-                    if let Some(url) = r["url"].as_str().map(str::trim).filter(|u| u.starts_with("http")) {
+                    if let Some(url) = r["url"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|u| u.starts_with("http"))
+                    {
                         allowed_urls.insert(url.to_owned());
                         let title = r["title"].as_str().unwrap_or(url);
                         let snippet = r["content"]
@@ -669,7 +687,10 @@ fn run_generation(shared: &Shared, job: GenJob) {
                 if let Some(hits) = sr["hits"].as_array() {
                     for h in hits.iter().take(4) {
                         let path = h["path"].as_str().unwrap_or("");
-                        let txt = h["snippet"].as_str().or_else(|| h["text"].as_str()).unwrap_or("");
+                        let txt = h["snippet"]
+                            .as_str()
+                            .or_else(|| h["text"].as_str())
+                            .unwrap_or("");
                         lib_snippets.push(format!("[{name}:{path}] {}", clip(txt, 160)));
                     }
                 }
@@ -685,11 +706,7 @@ fn run_generation(shared: &Shared, job: GenJob) {
         .take(6)
         .map(|c| format!("- [{}] {}", c.state.as_str(), clip(&c.goal, 120)))
         .collect();
-    let mcp_names: Vec<String> = shared
-        .mcp
-        .iter()
-        .map(|m| m.config.name.clone())
-        .collect();
+    let mcp_names: Vec<String> = shared.mcp.iter().map(|m| m.config.name.clone()).collect();
 
     // 4. Memory summary (bounded) + NAS Muse backup user context
     let (_, mem_doc) = crate::memory::memory(shared, &json!({"limit": 12}));
@@ -708,7 +725,8 @@ fn run_generation(shared: &Shared, job: GenJob) {
             }
         }
     }
-    let muse_ctx = crate::muse_backup::build_feed_context(&muse_snap, &search_queries(&brief, topic_opt));
+    let muse_ctx =
+        crate::muse_backup::build_feed_context(&muse_snap, &search_queries(&brief, topic_opt));
 
     let system_prompt = "\
 あなたはパーソナルAI「澪（Mio）」として、ユーザー専用の個人新聞（Feed）のオリジナル記事を1本ゼロから執筆します。\n\
@@ -748,18 +766,46 @@ fn run_generation(shared: &Shared, job: GenJob) {
         topic_opt
             .map(|t| format!("【今回指定されたテーマ】\n{t}\n\n"))
             .unwrap_or_default(),
-        if goals.is_empty() { "なし".to_owned() } else { goals.join("\n") },
-        if lib_snippets.is_empty() { "なし".to_owned() } else { lib_snippets.join("\n") },
-        if mem_lines.is_empty() { "なし".to_owned() } else { mem_lines.join("\n") },
-        if muse_ctx.prompt_block.is_empty() { "なし".to_owned() } else { muse_ctx.prompt_block.clone() },
-        if taste_summary.is_empty() { "なし".to_owned() } else { taste_summary.clone() },
-        if mcp_names.is_empty() { "なし".to_owned() } else { mcp_names.join(", ") },
+        if goals.is_empty() {
+            "なし".to_owned()
+        } else {
+            goals.join("\n")
+        },
+        if lib_snippets.is_empty() {
+            "なし".to_owned()
+        } else {
+            lib_snippets.join("\n")
+        },
+        if mem_lines.is_empty() {
+            "なし".to_owned()
+        } else {
+            mem_lines.join("\n")
+        },
+        if muse_ctx.prompt_block.is_empty() {
+            "なし".to_owned()
+        } else {
+            muse_ctx.prompt_block.clone()
+        },
+        if taste_summary.is_empty() {
+            "なし".to_owned()
+        } else {
+            taste_summary.clone()
+        },
+        if mcp_names.is_empty() {
+            "なし".to_owned()
+        } else {
+            mcp_names.join(", ")
+        },
         if web_snippets.is_empty() {
             "なし（今回はURL引用を空配列 [] にしてください）".to_owned()
         } else {
             web_snippets.join("\n")
         },
-        if past_titles.is_empty() { "なし".to_owned() } else { past_titles.join("\n") },
+        if past_titles.is_empty() {
+            "なし".to_owned()
+        } else {
+            past_titles.join("\n")
+        },
     );
 
     let req_body = json!({
@@ -785,10 +831,7 @@ fn run_generation(shared: &Shared, job: GenJob) {
     st.next_scheduled_at = unix_now().saturating_add(interval);
 
     if routed.status != 200 {
-        st.last_error = Some(format!(
-            "generation route failed (HTTP {})",
-            routed.status
-        ));
+        st.last_error = Some(format!("generation route failed (HTTP {})", routed.status));
         shared.feed.save_locked(&st);
         return;
     }
@@ -820,7 +863,11 @@ fn run_generation(shared: &Shared, job: GenJob) {
         .as_str()
         .map(|s| clip(s, MAX_TITLE_CHARS))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| topic_opt.map(|t| clip(t, MAX_TITLE_CHARS)).unwrap_or_else(|| "澪からの新しい記事".to_owned()));
+        .unwrap_or_else(|| {
+            topic_opt
+                .map(|t| clip(t, MAX_TITLE_CHARS))
+                .unwrap_or_else(|| "澪からの新しい記事".to_owned())
+        });
     let body = parsed["body"]
         .as_str()
         .map(|s| clip(s, MAX_BODY_CHARS))
@@ -891,12 +938,9 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
             let q = request["q"].as_str();
             let local_only = request["local_only"].as_bool().unwrap_or(false);
             let posts = shared.feed.sorted_posts(now, q);
-            let muse_backup = crate::muse_backup::load_snapshot(
-                shared,
-                &shared.feed.muse_cache,
-                local_only,
-            )
-            .status_view();
+            let muse_backup =
+                crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, local_only)
+                    .status_view();
             let st = shared.feed.state.lock().unwrap_or_else(|p| p.into_inner());
             let non_starter_count = st.posts.iter().filter(|p| !p.starter).count();
             let unread_count = st.posts.iter().filter(|p| !p.read).count();
@@ -924,9 +968,10 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
         "muse_backup" | "muse_backup_context" => {
             let local_only = request["local_only"].as_bool().unwrap_or(false);
             let q = text("q");
-            let limit = usize::try_from(request["limit"].as_u64().unwrap_or(10).clamp(1, 30))
-                .unwrap_or(10);
-            let snap = crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, local_only);
+            let limit =
+                usize::try_from(request["limit"].as_u64().unwrap_or(10).clamp(1, 30)).unwrap_or(10);
+            let snap =
+                crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, local_only);
             let hits = crate::muse_backup::search_snapshot(&snap, &q, limit);
             (
                 200,
@@ -1008,14 +1053,8 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
             if title.is_empty() || body.is_empty() {
                 return (400, json!({"error": "title and body are required"}));
             }
-            let kicker = clip(
-                request["kicker"].as_str().unwrap_or("Note"),
-                40,
-            );
-            let category = clip(
-                request["category"].as_str().unwrap_or(&kicker),
-                40,
-            );
+            let kicker = clip(request["kicker"].as_str().unwrap_or("Note"), 40);
+            let category = clip(request["category"].as_str().unwrap_or(&kicker), 40);
             let why = request["why"]
                 .as_str()
                 .map(|s| clip(s, 400))
@@ -1029,15 +1068,30 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
                     if !(url.starts_with("https://") || url.starts_with("http://")) {
                         return None;
                     }
-                    let t = v["title"].as_str().map(|s| clip(s, 120)).filter(|s| !s.is_empty()).unwrap_or_else(|| url.to_owned());
-                    Some(FeedSource { title: t, url: url.to_owned() })
+                    let t = v["title"]
+                        .as_str()
+                        .map(|s| clip(s, 120))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| url.to_owned());
+                    Some(FeedSource {
+                        title: t,
+                        url: url.to_owned(),
+                    })
                 })
                 .take(12)
                 .collect();
             let post = FeedPost {
                 id: format!("fp-{:x}", unix_now_ms()),
-                kicker: if kicker.is_empty() { "Note".to_owned() } else { kicker },
-                category: if category.is_empty() { "Note".to_owned() } else { category },
+                kicker: if kicker.is_empty() {
+                    "Note".to_owned()
+                } else {
+                    kicker
+                },
+                category: if category.is_empty() {
+                    "Note".to_owned()
+                } else {
+                    category
+                },
                 title,
                 body,
                 why,
@@ -1147,7 +1201,8 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
         }
         "toggle_love" => {
             let id = text("id");
-            let muse_snap = crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, false);
+            let muse_snap =
+                crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, false);
             let mut st = shared.feed.state.lock().unwrap_or_else(|p| p.into_inner());
             let Some(post) = st.posts.iter_mut().find(|p| p.id == id) else {
                 return (404, json!({"error": format!("no feed post {id}")}));
@@ -1184,7 +1239,8 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
             if note.is_empty() {
                 return (400, json!({"error": "note is required"}));
             }
-            let muse_snap = crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, false);
+            let muse_snap =
+                crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, false);
             let mut st = shared.feed.state.lock().unwrap_or_else(|p| p.into_inner());
             let title = st
                 .posts
@@ -1209,10 +1265,7 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
             shared.feed.save_locked(&st);
             (200, json!({"ok": true}))
         }
-        _ => (
-            400,
-            json!({"error": "unknown feed action"}),
-        ),
+        _ => (400, json!({"error": "unknown feed action"})),
     }
 }
 
@@ -1283,7 +1336,9 @@ mod tests {
         let engine = FeedEngine::load(path.clone());
         let initial = engine.sorted_posts(unix_now(), None);
         assert_eq!(initial.len(), 6);
-        assert!(initial.iter().all(|p| p.starter && p.kicker == "Getting started" && p.category == "Getting started"));
+        assert!(initial.iter().all(|p| p.starter
+            && p.kicker == "Getting started"
+            && p.category == "Getting started"));
 
         {
             let mut st = engine.state.lock().unwrap();
@@ -1402,26 +1457,46 @@ mod tests {
         let shared = Shared::new(config, spool, 1, None);
 
         // First edit changes brief -> queues generation
-        let (st1, r1) = handle(&shared, &json!({"action": "update_brief", "brief": "F1を増やして暗号資産を減らす"}));
+        let (st1, r1) = handle(
+            &shared,
+            &json!({"action": "update_brief", "brief": "F1を増やして暗号資産を減らす"}),
+        );
         assert_eq!(st1, 200);
         assert_eq!(r1["changed"], true);
         assert_eq!(r1["queued"], true);
 
         // Saving identical brief text -> strict no-op
-        let (st2, r2) = handle(&shared, &json!({"action": "update_brief", "brief": "  F1を増やして暗号資産を減らす  "}));
+        let (st2, r2) = handle(
+            &shared,
+            &json!({"action": "update_brief", "brief": "  F1を増やして暗号資産を減らす  "}),
+        );
         assert_eq!(st2, 200);
         assert_eq!(r2["changed"], false);
         assert_eq!(r2["queued"], false);
 
         // Marking read does not populate taste_summary
-        let (st3, _) = handle(&shared, &json!({"action": "mark_read", "id": "starter-brief"}));
+        let (st3, _) = handle(
+            &shared,
+            &json!({"action": "mark_read", "id": "starter-brief"}),
+        );
         assert_eq!(st3, 200);
         assert!(shared.feed.state.lock().unwrap().taste_summary.is_empty());
 
         // Loving a post updates taste_summary
-        let (st4, _) = handle(&shared, &json!({"action": "toggle_love", "id": "starter-brief", "loved": true}));
+        let (st4, _) = handle(
+            &shared,
+            &json!({"action": "toggle_love", "id": "starter-brief", "loved": true}),
+        );
         assert_eq!(st4, 200);
-        assert!(shared.feed.state.lock().unwrap().taste_summary.contains("高評価(Love)"));
+        assert!(
+            shared
+                .feed
+                .state
+                .lock()
+                .unwrap()
+                .taste_summary
+                .contains("高評価(Love)")
+        );
     }
 
     #[test]
@@ -1452,11 +1527,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(backup.join("SOUL.md"), "DO_NOT_LEAK_SOUL").unwrap();
-        std::fs::write(
-            backup.join("memory/people/other.md"),
-            "DO_NOT_LEAK_PEOPLE",
-        )
-        .unwrap();
+        std::fs::write(backup.join("memory/people/other.md"), "DO_NOT_LEAK_PEOPLE").unwrap();
 
         let config = serde_json::from_value(json!({
             "node": {"id": "test", "role": "cognition", "listen": "127.0.0.1:0"},
@@ -1472,8 +1543,10 @@ mod tests {
         assert_eq!(body_list["muse_backup"]["available"], true);
         assert_eq!(body_list["muse_backup"]["source"], "local");
 
-        let (st_search, body_search) =
-            handle(&shared, &json!({"action": "muse_backup", "q": "ローカルAI"}));
+        let (st_search, body_search) = handle(
+            &shared,
+            &json!({"action": "muse_backup", "q": "ローカルAI"}),
+        );
         assert_eq!(st_search, 200);
         let hits = body_search["hits"].as_array().unwrap();
         assert!(!hits.is_empty());
@@ -1483,8 +1556,10 @@ mod tests {
         assert!(!dumped.contains("DO_NOT_LEAK_PEOPLE"));
 
         // Loving a post refreshes taste_summary and includes PROACTIVE_PREFERENCES excerpt
-        let (st_love, _) =
-            handle(&shared, &json!({"action": "toggle_love", "id": "starter-brief", "loved": true}));
+        let (st_love, _) = handle(
+            &shared,
+            &json!({"action": "toggle_love", "id": "starter-brief", "loved": true}),
+        );
         assert_eq!(st_love, 200);
         let taste = shared.feed.state.lock().unwrap().taste_summary.clone();
         assert!(taste.contains("ローカルAI基盤"));

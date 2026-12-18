@@ -806,7 +806,7 @@ fn db_query(
     let mut stmt = conn
         .prepare(&cleaned)
         .map_err(|e| format!("SQL prepare failed: {e}"))?;
-    let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+    let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let col_count = columns.len();
     let mut rows_iter = stmt
         .query([])
@@ -1271,7 +1271,11 @@ fn maybe_backup(
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let bak_path = if root_name == "workspace" {
         // Keep git working tree clean: store workspace backups under node_root/backups/self-inspect/
-        let dir = shared.config.paths.root.join("backups/self-inspect/workspace");
+        let dir = shared
+            .config
+            .paths
+            .root
+            .join("backups/self-inspect/workspace");
         fs::create_dir_all(&dir)
             .map_err(|e| format!("failed to create workspace backup dir: {e}"))?;
         dir.join(format!("{file_name}.bak-self-{ts}"))
@@ -1349,8 +1353,7 @@ fn apply_runtime_json_update(
         std::thread::Builder::new()
             .name("apply-staged-runtime".to_owned())
             .spawn(move || {
-                let deadline =
-                    std::time::Instant::now() + std::time::Duration::from_secs(60);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while crate::dialogue::active_turn_count() > 0
                     && std::time::Instant::now() < deadline
                 {
@@ -1373,9 +1376,8 @@ fn apply_runtime_json_update(
                         && let (Some((bin, dir)), Some(ctx)) = (dialogue_info, identity_ctx)
                     {
                         hosts.clear();
-                        let res = crate::identity::runtime_identity_accept_with_paths(
-                            &bin, &dir, &ctx,
-                        );
+                        let res =
+                            crate::identity::runtime_identity_accept_with_paths(&bin, &dir, &ctx);
                         if let Some(m) = marker {
                             let _ = fs::remove_file(m);
                         }
@@ -1488,9 +1490,7 @@ fn identity_accept_action(shared: &Shared, args: &Value) -> Result<Value, String
         .name("post-turn-identity-accept".to_owned())
         .spawn(move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while crate::dialogue::active_turn_count() > 0
-                && std::time::Instant::now() < deadline
-            {
+            while crate::dialogue::active_turn_count() > 0 && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1728,7 +1728,10 @@ fn restart_service_action(shared: &Shared, args: &Value) -> (u16, Value) {
         && is_self
         && let Some(obj) = reply["result"].as_object_mut()
     {
-        obj.insert("auto_accept_identity_on_boot".to_owned(), json!(accept_identity));
+        obj.insert(
+            "auto_accept_identity_on_boot".to_owned(),
+            json!(accept_identity),
+        );
     }
     (status, reply)
 }
@@ -2112,7 +2115,11 @@ mod tests {
         fs::create_dir_all(dir.path().join("current_state/.git")).unwrap();
         fs::create_dir_all(dir.path().join("current_state/target")).unwrap();
         fs::write(dir.path().join("current_state/.git/HEAD"), "needle-hit").unwrap();
-        fs::write(dir.path().join("current_state/target/out.txt"), "needle-hit").unwrap();
+        fs::write(
+            dir.path().join("current_state/target/out.txt"),
+            "needle-hit",
+        )
+        .unwrap();
         fs::write(
             dir.path().join("current_state/semantic-token-notes.md"),
             "needle-hit in docs\n",

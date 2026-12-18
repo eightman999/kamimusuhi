@@ -259,36 +259,42 @@ fn redact_lines(text: &str) -> String {
                 || lower.contains("-----begin rsa private key")
                 || lower.contains("-----begin openssh private key");
             let has_bearer_value = lower.contains("bearer ")
-                && lower
-                    .split("bearer ")
-                    .nth(1)
-                    .is_some_and(|rest| {
-                        let tok = rest.split_whitespace().next().unwrap_or("");
-                        tok.len() >= 12
-                            && !tok.starts_with('{')
-                            && !tok.starts_with('$')
-                            && !tok.starts_with('<')
-                    });
-            let is_secret_assignment = ["password", "secret", "api_key", "api-key", "access_token", "authorization"]
-                .iter()
-                .any(|key| {
-                    let Some(pos) = lower.find(key) else {
-                        return false;
-                    };
-                    let after = trimmed[pos + key.len()..].trim_start();
-                    let Some(val) = after.strip_prefix('=').or_else(|| after.strip_prefix(':')) else {
-                        return false;
-                    };
-                    let val = val.trim().trim_matches(|c| c == '"' || c == '\'' || c == ',');
-                    // Redact concrete literal-looking secret values (8+ non-code chars),
-                    // not empty strings, placeholders, env-var references, or Rust expressions.
-                    val.len() >= 8
-                        && !val.starts_with('$')
-                        && !val.starts_with('<')
-                        && !val.contains('(')
-                        && !val.contains("::")
-                        && !val.contains(' ')
+                && lower.split("bearer ").nth(1).is_some_and(|rest| {
+                    let tok = rest.split_whitespace().next().unwrap_or("");
+                    tok.len() >= 12
+                        && !tok.starts_with('{')
+                        && !tok.starts_with('$')
+                        && !tok.starts_with('<')
                 });
+            let is_secret_assignment = [
+                "password",
+                "secret",
+                "api_key",
+                "api-key",
+                "access_token",
+                "authorization",
+            ]
+            .iter()
+            .any(|key| {
+                let Some(pos) = lower.find(key) else {
+                    return false;
+                };
+                let after = trimmed[pos + key.len()..].trim_start();
+                let Some(val) = after.strip_prefix('=').or_else(|| after.strip_prefix(':')) else {
+                    return false;
+                };
+                let val = val
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'' || c == ',');
+                // Redact concrete literal-looking secret values (8+ non-code chars),
+                // not empty strings, placeholders, env-var references, or Rust expressions.
+                val.len() >= 8
+                    && !val.starts_with('$')
+                    && !val.starts_with('<')
+                    && !val.contains('(')
+                    && !val.contains("::")
+                    && !val.contains(' ')
+            });
             if has_raw_token || has_bearer_value || is_secret_assignment {
                 "[REDACTED credential-shaped line]"
             } else {

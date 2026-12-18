@@ -435,19 +435,19 @@ mod tests {
 
         // A deny pattern wins even when the allow pattern also matches.
         shared.config.tools.host_exec_deny_patterns = vec!["curl".to_owned()];
-        let (_, denied) = call(
-            &shared,
-            &json!({"command": "echo hi && curl example.com"}),
-        );
+        let (_, denied) = call(&shared, &json!({"command": "echo hi && curl example.com"}));
         assert_eq!(denied["pending_approval"], true);
 
         // The queued call is a real pending approval; the arguments queued
         // are the exact request.
         let pending = shared.approvals.list(true);
         assert_eq!(pending.len(), 2);
-        assert!(pending
-            .iter()
-            .all(|a| a.tool == "host_exec" && a.state == crate::approvals::ApprovalState::Pending));
+        assert!(
+            pending
+                .iter()
+                .all(|a| a.tool == "host_exec"
+                    && a.state == crate::approvals::ApprovalState::Pending)
+        );
     }
 
     #[test]

@@ -428,8 +428,7 @@ fn run_runtime_identity_cmd(
         };
         return Err(format!("kamimusuhi-runtime {subcommand} failed: {detail}"));
     }
-    serde_json::from_str::<Value>(&stdout)
-        .or_else(|_| Ok(json!({"raw_output": stdout})))
+    serde_json::from_str::<Value>(&stdout).or_else(|_| Ok(json!({"raw_output": stdout})))
 }
 
 /// Query the live `identity-status` of this node's individual using the exact

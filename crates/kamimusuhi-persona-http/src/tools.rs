@@ -483,12 +483,12 @@ fn clip_tail_preserving(text: &str, max_chars: usize) -> String {
     if total <= max_chars {
         return text.to_owned();
     }
-    let prefix = format!("[... truncated {} leading chars ...]\n", total.saturating_sub(max_chars));
+    let prefix = format!(
+        "[... truncated {} leading chars ...]\n",
+        total.saturating_sub(max_chars)
+    );
     let keep = max_chars.saturating_sub(prefix.chars().count());
-    let tail: String = text
-        .chars()
-        .skip(total.saturating_sub(keep))
-        .collect();
+    let tail: String = text.chars().skip(total.saturating_sub(keep)).collect();
     format!("{prefix}{tail}")
 }
 
@@ -500,7 +500,10 @@ fn clip_head_tail(text: &str, max_chars: usize) -> String {
     if max_chars < 80 {
         return clip(text, max_chars);
     }
-    let sep = format!("\n[... truncated {} middle chars ...]\n", total.saturating_sub(max_chars));
+    let sep = format!(
+        "\n[... truncated {} middle chars ...]\n",
+        total.saturating_sub(max_chars)
+    );
     let budget = max_chars.saturating_sub(sep.chars().count());
     let head_len = budget * 2 / 3;
     let tail_len = budget.saturating_sub(head_len);
@@ -530,8 +533,8 @@ fn truncate(mut value: Value, max: usize) -> Value {
             let target_large = max.saturating_sub(overhead + 64);
             if target_large >= 128 {
                 for (key, len) in &large_keys {
-                    let share = ((*len as u128) * (target_large as u128) / (total_large as u128))
-                        as usize;
+                    let share =
+                        ((*len as u128) * (target_large as u128) / (total_large as u128)) as usize;
                     let cap = share.max(128);
                     if let Some(Value::String(s)) = map.get_mut(key) {
                         *s = if matches!(key.as_str(), "stderr" | "stdout" | "log" | "stderr_tail")

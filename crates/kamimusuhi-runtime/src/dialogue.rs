@@ -472,28 +472,11 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
 /// tools are explicitly allowed.
 pub fn tool_effect(name: &str) -> EffectClass {
     match name {
-        MEMORY_USED_TOOL
-        | "self_note"
-        | "improve"
-        | "self_improve"
-        | "self_inspect"
-        | "host_exec"
-        | "service_control" => EffectClass::IdentityProtected,
-        "task_list"
-        | "task_status"
-        | "agent_models"
-        | "agent_health"
-        | "commit_list"
-        | "commit_show"
-        | "peer_list"
-        | "library_list"
-        | "library_tree"
-        | "library_read"
-        | "library_search"
-        | "library_rag_search"
-        | "json_get"
-        | "json_find"
-        | TOOL_CATALOG
+        MEMORY_USED_TOOL | "self_note" | "improve" | "self_improve" | "self_inspect"
+        | "host_exec" | "service_control" => EffectClass::IdentityProtected,
+        "task_list" | "task_status" | "agent_models" | "agent_health" | "commit_list"
+        | "commit_show" | "peer_list" | "library_list" | "library_tree" | "library_read"
+        | "library_search" | "library_rag_search" | "json_get" | "json_find" | TOOL_CATALOG
         | "tool_enable" => EffectClass::ReadOnly,
         TASK_DELEGATE | "task_continue" | "peer_say" | "http_request" | "curl" | "agenthub"
         | "agora" | "browser" | "rustxng" => EffectClass::ExternalNetwork,

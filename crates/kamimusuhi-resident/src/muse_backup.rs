@@ -693,7 +693,20 @@ fn tokenize_query(raw: &str) -> Vec<String> {
         c.is_whitespace()
             || matches!(
                 c,
-                ',' | '、' | '。' | '/' | ':' | '：' | ';' | '；' | '(' | ')' | '（' | '）' | '「' | '」' | '・'
+                ',' | '、'
+                    | '。'
+                    | '/'
+                    | ':'
+                    | '：'
+                    | ';'
+                    | '；'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+                    | '「'
+                    | '」'
+                    | '・'
             )
     }) {
         let t = part.trim().to_lowercase();
@@ -763,7 +776,11 @@ pub fn search_snapshot(snapshot: &MuseBackupSnapshot, query: &str, limit: usize)
             let lower = chunk.to_lowercase();
             let hits = tokens.iter().filter(|t| lower.contains(t.as_str())).count();
             if hits > 0 {
-                scored.push((hits * 10 + base_boost, doc.path.as_str(), clip_simple(chunk, 360)));
+                scored.push((
+                    hits * 10 + base_boost,
+                    doc.path.as_str(),
+                    clip_simple(chunk, 360),
+                ));
             }
         }
     }
@@ -801,10 +818,8 @@ pub fn build_feed_context(snapshot: &MuseBackupSnapshot, queries: &[String]) -> 
 
     let combined_query = queries.join(" ");
     let hits = search_snapshot(snapshot, &combined_query, 6);
-    let mut added_paths: HashSet<String> = HashSet::from([
-        "PROACTIVE_PREFERENCES.md".to_owned(),
-        "USER.md".to_owned(),
-    ]);
+    let mut added_paths: HashSet<String> =
+        HashSet::from(["PROACTIVE_PREFERENCES.md".to_owned(), "USER.md".to_owned()]);
 
     if !combined_query.trim().is_empty() {
         for h in &hits {
@@ -863,7 +878,11 @@ mod tests {
             "F1とローカルLLMの最新動向が好き。暗号資産の煽り記事は不要。",
         )
         .unwrap();
-        fs::write(root.join("USER.md"), "エンジニア。Rustと分散システムに関心。").unwrap();
+        fs::write(
+            root.join("USER.md"),
+            "エンジニア。Rustと分散システムに関心。",
+        )
+        .unwrap();
         fs::write(
             root.join("MEMORY.md"),
             "トップの要約: RustとF1。\n\n最新の記憶: かみむすびのFeed改善中。",
@@ -885,8 +904,16 @@ mod tests {
         fs::write(root.join("memory/2026-12-04.md"), "メモ4").unwrap();
         fs::write(root.join("memory/2026-12-05.md"), "メモ5").unwrap();
         fs::write(root.join("memory/2026-12-06.md"), "メモ6").unwrap();
-        fs::write(root.join("memory/2026-12-08.md"), "最新の日次メモ: F1テスト").unwrap();
-        fs::write(root.join("dreams/2026-12-08.md"), "最近の振り返り: 朝の新聞設計").unwrap();
+        fs::write(
+            root.join("memory/2026-12-08.md"),
+            "最新の日次メモ: F1テスト",
+        )
+        .unwrap();
+        fs::write(
+            root.join("dreams/2026-12-08.md"),
+            "最近の振り返り: 朝の新聞設計",
+        )
+        .unwrap();
         fs::write(
             root.join("dreams/alignment/derived/ALIGNMENT_SYNTHESIS.md"),
             "整合性サマリ: 静かで実用的な出力を好む。",
@@ -899,7 +926,11 @@ mod tests {
         fs::write(root.join("AGENTS.md"), "SECRET_AGENTS_INSTRUCTIONS").unwrap();
         fs::write(root.join("TOOLS.md"), "SECRET_TOOLS").unwrap();
         fs::write(root.join("HEARTBEAT.md"), "SECRET_HEARTBEAT").unwrap();
-        fs::write(root.join("memory/people/someone.md"), "THIRD_PARTY_PRIVATE_DOSSIER").unwrap();
+        fs::write(
+            root.join("memory/people/someone.md"),
+            "THIRD_PARTY_PRIVATE_DOSSIER",
+        )
+        .unwrap();
     }
 
     #[test]
@@ -934,7 +965,10 @@ mod tests {
             "memory/people/someone.md",
             "memory/bank/reflections.md",
         ] {
-            assert!(!paths.contains(&forbidden), "forbidden path leaked: {forbidden}");
+            assert!(
+                !paths.contains(&forbidden),
+                "forbidden path leaked: {forbidden}"
+            );
         }
         let all_text: String = snap.docs.iter().map(|d| d.content.as_str()).collect();
         assert!(!all_text.contains("SECRET_PERSONA_SOUL"));
@@ -950,7 +984,11 @@ mod tests {
         let nas_dir = tempfile::tempdir().unwrap();
         let archive = nas_dir.path().join("latest.tar.gz");
         let manifest = nas_dir.path().join("latest-manifest.txt");
-        fs::write(&manifest, "timestamp: 20261208-203018\nsource_host: htch-runtime\n").unwrap();
+        fs::write(
+            &manifest,
+            "timestamp: 20261208-203018\nsource_host: htch-runtime\n",
+        )
+        .unwrap();
 
         let out = run_with_timeout(
             "tar",
@@ -969,8 +1007,16 @@ mod tests {
         let snap = load_from_archive(&archive, Some(&manifest));
         assert!(snap.available);
         assert_eq!(snap.snapshot.as_deref(), Some("20261208-203018"));
-        assert!(snap.doc("PROACTIVE_PREFERENCES.md").unwrap().contains("ローカルLLM"));
-        assert!(snap.doc("memory/2026-12-08.md").unwrap().contains("F1テスト"));
+        assert!(
+            snap.doc("PROACTIVE_PREFERENCES.md")
+                .unwrap()
+                .contains("ローカルLLM")
+        );
+        assert!(
+            snap.doc("memory/2026-12-08.md")
+                .unwrap()
+                .contains("F1テスト")
+        );
         assert!(snap.doc("SOUL.md").is_none());
         assert!(snap.doc("memory/people/someone.md").is_none());
         assert!(snap.doc("memory/bank/reflections.md").is_none());
