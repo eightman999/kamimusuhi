@@ -2,10 +2,9 @@
 //!
 //! `GET /dialogue/history` used to `serde_json::from_str::<Value>` every line
 //! of the recent journal — all subjects, all days — and only then filter to
-//! the requested subject. It now byte-tests each line first: only lines that
-//! can carry the requested subject are built into a `Value`, while the rest
-//! feed subject discovery through a borrowed head deserializer for their
-//! top-level `subject`/`ts` alone.
+//! the requested subject. It now reads the top-level subject and timestamp
+//! with a borrowed header. Only matches, wildcard requests and records the
+//! header cannot classify need a full JSON tree.
 //!
 //! This builds a 50-subject, four-day journal (5,500+ JSONL records with the
 //! nested `route`/`background`/`tool_calls` shapes the daemon writes), proves
@@ -338,7 +337,7 @@ fn filtered_history_is_identical_to_a_full_parse_and_much_faster() {
         "the `\\u`-escaped subject's discovery was lost"
     );
 
-    // Cold: the old read-everything-and-parse pipeline. Filtered: the byte
+    // Cold: the old read-everything-and-parse pipeline. Filtered: the header
     // prefilter. Both include the same bounded-read thread.
     let request = json!({"subject": TARGET, "limit": 200});
     let cold = median(
@@ -361,7 +360,7 @@ fn filtered_history_is_identical_to_a_full_parse_and_much_faster() {
     println!("dialogue history: {written} JSONL records, {SUBJECTS} subjects, {DAYS} days");
     println!("  cold (parse every line):  {:>10.1} µs", micros(cold));
     println!(
-        "  filtered (byte prefilter):{:>10.1} µs   {ratio:.1}x faster",
+        "  filtered (header check):  {:>10.1} µs   {ratio:.1}x faster",
         micros(filtered)
     );
     // Debug builds make the borrowed head reader ~10x more expensive than it
