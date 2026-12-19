@@ -275,7 +275,8 @@ fn zdr_required_pins_hai_and_never_leaks_to_non_zdr() {
     let config = base_config(
         dir.path(),
         tiers,
-        json!({"capacity_wait_ms": 0,
+        // Exercise retention independently of the default privacy floor.
+        json!({"private_by_default": false, "capacity_wait_ms": 0,
                "provider_capacity": {"hai": {"max_concurrent": 1}}}),
     );
     let shared = build_shared(dir.path(), config);
@@ -385,7 +386,7 @@ fn routing_ledger_records_structured_rows() {
             {"name": "free", "billing": "free_tier", "base_url": "http://127.0.0.1:9/v1",
              "model": "f", "privacy_ok_for_private_memory": false, "zdr_ok": false}
         ]),
-        json!({"provider_capacity": {"hai": {
+        json!({"private_by_default": false, "provider_capacity": {"hai": {
             "max_concurrent": 1,
             "windows": [{"seconds": 3_600, "max_requests": 100,
                          "max_tokens": 10_000, "max_cost_usd": 1.0}]

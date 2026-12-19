@@ -1276,8 +1276,8 @@ pub struct RoutingConfig {
     /// up to this many characters; longer requests go to `DEEP_REASONING`.
     #[serde(default = "default_fast_chat_max_input_chars")]
     pub fast_chat_max_input_chars: usize,
-    /// Persona requests are private unless an internal caller explicitly
-    /// marks a request public.
+    /// Require private-memory eligibility for all requests. Only a node
+    /// configured with this off may route a request as public.
     #[serde(default = "default_true")]
     pub private_by_default: bool,
     /// End-to-end dispatch budget including any capacity wait. Without an

@@ -71,8 +71,13 @@ graph TD
 `POST /v1/chat/completions` は直接呼ばず RouteGate を通る。
 判定順: **privacy → context/TPM → live health → billing class → latency**。
 
-- **privacy**: persona/記憶を含む通常要求は private 既定（`routing.private_by_default`）。
-  private を送ってよいのは `privacy_ok_for_private_memory=true` を明示した tier のみ。
+- **非公開の要求**は `privacy_ok_for_private_memory` が有効な tier にだけ送る。
+  `routing.private_by_default` の既定値は `true`。この場合は本文で
+  `kamimusuhi_private` を `false` にしても非公開のまま。
+  ノード側で既定値を `false` にしたときだけ、本文の指定が省略または真偽値の
+  `false` なら公開扱いになる。`true` や型の誤った指定は非公開として扱う。
+- **送信先の固定**で tier 名や `tier/model` を指定しても、非公開の制限と
+  `kamimusuhi_zdr_required` による保持条件は自動選択と同じように適用される。
 - **lane**: ヒント `kamimusuhi_route_lane` が無ければ要求の形で推定 —
   最後が tool 結果 → `TOOL_TASK`、推定 16k tokens〜 → `MEMORY_HEAVY`、
   最後の発言が 200 字超 → `DEEP_REASONING`、他 → `FAST_CHAT`。
