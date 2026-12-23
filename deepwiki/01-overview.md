@@ -44,13 +44,13 @@ flowchart TD
 
 | 調べる層 | 実装 | 最初に見る動作 |
 |---|---|---|
-| 更新規則 | [core](../crates/kamimusuhi-core/src) ・ [SQLite](../crates/kamimusuhi-store-sqlite/src) | 証拠、個体、更新位置、書き手の検査 |
+| 更新規則 | [core](../crates/kamimusuhi-core/src) ・ [SQLite](../crates/kamimusuhi-store-sqlite/src) ・ [statements](../crates/kamimusuhi-statements/src) | 証拠、個体、更新位置、書き手・発言抽出の検査 |
 | 個体の復元と対話 | [runtime](../crates/kamimusuhi-runtime/src/runtime.rs) ・ [dialogue](../crates/kamimusuhi-runtime/src/dialogue.rs) | 起動時に個体を復元し、今回の文脈を作る |
 | HTTP とモデル接続 | [resident](../crates/kamimusuhi-resident/src/server.rs) ・ [persona-http](../crates/kamimusuhi-persona-http/src) ・ [resource-http](../crates/kamimusuhi-resource-http/src) | 受付、送信範囲、推論の成否、費用 |
-| ノード間通信と計測 | [node](../crates/kamimusuhi-node/src) ・ [monitoring](../crates/kamimusuhi-monitoring/src) | 委譲の進行、状態、計測値 |
-| 操作面 | [ブラウザ](../deploy/resident/dashboard) ・ [desktop](../crates/kamimusuhi-desktop) ・ [TUI](../crates/kamimusuhi-tui) ・ [Android](../android) | 同じ API をどの会話名で呼ぶか |
-| 外部接続 | [Slack](../crates/kamimusuhi-slack) ・ [Discord](../crates/kamimusuhi-discord) ・ [computer-mcp](../crates/kamimusuhi-computer-mcp) | 接続先、権限、操作の承認 |
+| ノード間通信 | [node](../crates/kamimusuhi-node/src) | 委譲の進行、状態 |
+| 操作面 | [ブラウザ](../deploy/resident/dashboard) ・ CLI（`kamimusuhi`） | 同じ API をどの会話名で呼ぶか |
 | 検証 | [testkit](../crates/kamimusuhi-testkit) ・ [デモ](../scripts/demo-local.py) ・ [評価](../evaluation) | 固定条件で再現できることと実環境の差 |
+| 実験・サービス | [Takamimusuhi](https://github.com/eightman999/Takamimusuhi) ・ [Amatsukaze](https://github.com/eightman999/Amatsukaze) | 独立した認知器官実験と常駐・コミュニティモデル統合 |
 
 ## 1 台から複数台へ
 

@@ -17,7 +17,7 @@ class DocumentationChecks(unittest.TestCase):
         markdown = API.read_text(encoding="utf-8")
         check = CHECK["check_tables"]
         self.assertEqual(check(markdown, routes, commands), [])
-        for name in ("GET /health", "GET /assets/*", "GET /task/<id>", "OPTIONS *",
+        for name in ("GET /health", "GET /capabilities", "GET /task/<id>", "OPTIONS *",
                      "kamimusuhi talk"):
             with self.subTest(name=name):
                 changed = markdown.replace(f"| `{name}` |", f"| `{name}-obsolete` |")

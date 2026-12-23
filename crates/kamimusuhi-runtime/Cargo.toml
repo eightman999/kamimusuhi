@@ -46,6 +46,7 @@ name = "continuity-capture"
 path = "src/bin/continuity-capture.rs"
 
 [dependencies]
+kamimusuhi-statements = { workspace = true }
 kamimusuhi-core = { workspace = true }
 kamimusuhi-persona-http = { workspace = true }
 kamimusuhi-resource-http = { workspace = true }

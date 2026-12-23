@@ -133,30 +133,43 @@ impl Manifest {
         let mut components = BTreeMap::new();
         let mut models = BTreeSet::new();
         insert(&mut components, "proxy_routing_declarations", &declarations);
-        let typesafe_url = std::env::var(crate::llm_jev::TYPESAFE_BASE_URL_ENV)
-            .unwrap_or_else(|_| crate::llm_jev::DEFAULT_TYPESAFE_BASE_URL.to_owned());
-        let typesafe_model = std::env::var(crate::llm_jev::TYPESAFE_MODEL_ENV)
-            .unwrap_or_else(|_| crate::llm_jev::DEFAULT_TYPESAFE_MODEL.to_owned());
-        insert(
-            &mut components,
-            "decision_declaration",
-            &json!({
-                "allowed_kinds":["rule_based","typesafe","persona_api"],
-                "selection": config.decision,
-                "api_provider": config.persona.provider.as_ref().map(provider_value).transpose()?,
-                "endpoint":endpoint_identity(&typesafe_url)?,"model":typesafe_model,
-            }),
-        );
-        models.insert(model_declaration(&typesafe_url, &typesafe_model)?);
-        allowed_model_hashes.insert(content_digest(typesafe_model.as_bytes()));
-        insert(
-            &mut components,
-            "language_adapter_kind",
-            &json!(
-                std::env::var(crate::llm_jev::LLM_PROVIDER_ENV)
-                    .unwrap_or_else(|_| "openai-compatible".to_owned())
-            ),
-        );
+        if config.persona.backend == crate::PersonaBackendKind::Embedded {
+            // Ambient HTTP endpoints are not organs of an embedded individual.
+            if config.decision != crate::config::DecisionSetting::RuleBased {
+                return Err(GateError::Invalid("INVALID_EMBEDDED_DECISION"));
+            }
+            insert(&mut components, "language_adapter_kind", &json!("embedded"));
+            insert(
+                &mut components,
+                "decision_declaration",
+                &json!({"selection":config.decision}),
+            );
+        } else {
+            let typesafe_url = std::env::var(crate::llm_jev::TYPESAFE_BASE_URL_ENV)
+                .unwrap_or_else(|_| crate::llm_jev::DEFAULT_TYPESAFE_BASE_URL.to_owned());
+            let typesafe_model = std::env::var(crate::llm_jev::TYPESAFE_MODEL_ENV)
+                .unwrap_or_else(|_| crate::llm_jev::DEFAULT_TYPESAFE_MODEL.to_owned());
+            insert(
+                &mut components,
+                "decision_declaration",
+                &json!({
+                    "allowed_kinds":["rule_based","typesafe","persona_api"],
+                    "selection": config.decision,
+                    "api_provider": config.persona.provider.as_ref().map(provider_value).transpose()?,
+                    "endpoint":endpoint_identity(&typesafe_url)?,"model":typesafe_model,
+                }),
+            );
+            models.insert(model_declaration(&typesafe_url, &typesafe_model)?);
+            allowed_model_hashes.insert(content_digest(typesafe_model.as_bytes()));
+            insert(
+                &mut components,
+                "language_adapter_kind",
+                &json!(
+                    std::env::var(crate::llm_jev::LLM_PROVIDER_ENV)
+                        .unwrap_or_else(|_| "openai-compatible".to_owned())
+                ),
+            );
+        }
         insert(
             &mut components,
             "runtime_schema",
@@ -713,6 +726,22 @@ mod tests {
     }
     fn snapshot(c: &RuntimeConfig) -> Manifest {
         Manifest::capture(c, binding()).unwrap()
+    }
+
+    #[test]
+    fn embedded_identity_only_allows_declared_organ() {
+        let mut c = RuntimeConfig::new(NodeId::from_u128(74), ResourceImplementation::FakeA);
+        c.persona.backend = PersonaBackendKind::Embedded;
+        c.persona.seed = crate::config::PersonaSeedSetting::None;
+        c.decision = crate::config::DecisionSetting::RuleBased;
+        let declaration = json!({"version":1,"model_hashes":[content_digest(b"mio")]});
+        let manifest = Manifest::capture_with_declarations(&c, binding(), declaration).unwrap();
+        assert!(manifest.declared_models.is_empty());
+        assert_eq!(manifest.allowed_model_hashes.len(), 1);
+        assert!(manifest.allows_model_name("mio"));
+        assert!(!manifest.allows_model_name("other"));
+        c.decision = crate::config::DecisionSetting::Typesafe;
+        assert!(Manifest::capture(&c, binding()).is_err());
     }
 
     #[test]

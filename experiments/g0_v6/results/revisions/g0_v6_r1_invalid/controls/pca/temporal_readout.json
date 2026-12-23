@@ -1,7 +1,0 @@
-{
-  "mse": 0.10715427392579815,
-  "horizon": 4,
-  "alpha": 0.01,
-  "train_rows": 11264,
-  "validation_episodes": 128
-}

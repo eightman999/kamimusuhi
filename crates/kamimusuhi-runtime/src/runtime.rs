@@ -240,7 +240,9 @@ impl Runtime {
         declarations: serde_json::Value,
     ) -> Result<Self, RuntimeError> {
         persona.check_privacy(kamimusuhi_core::routing::PrivacyConstraint::LocalOnly)?;
-        persona.build()?;
+        if persona.backend != crate::PersonaBackendKind::Embedded {
+            persona.build()?;
+        }
         Self::bootstrap(
             dir,
             RuntimeOptions::default(),

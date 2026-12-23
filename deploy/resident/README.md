@@ -393,10 +393,6 @@ journalctl -u kamimusuhi-resident -f
 
 `status` は Pi / llm_master（peer の /health とGPU）/ routing tier / NAS（書込probe・spool backlog・最終同期）/ HAI（API疎通・残高）/ K-CORE / snapshot を表示する。
 
-## Android から使う
-
-[澪 for Android](../../android/README.md) は Web 版と同じ `subject` で履歴を開く。会話、音声入出力、テキスト共有、記憶の確認、フィード、承認、目標の再開と新着通知に対応する。運用者向けの端末で使用する。
-
 ## Dashboard（記憶・思考・タスクの閲覧）
 
 [会話画面](./dashboard/index.html) は `GET /`、管理画面は `GET /admin` または `GET /dashboard` です。HTML とアセットを resident に組み込むため、配信する内容を変更したら resident を再ビルドします。[画面の使い方](../../deepwiki/08-surfaces.md) と [HTTP の認証条件](../../deepwiki/03-api-reference.md) を参照してください。

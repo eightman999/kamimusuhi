@@ -769,50 +769,14 @@ mod tests {
     use crate::agent_exec::config::ExecutorConfig;
     use crate::agent_exec::types::TaskKind;
 
-    /// A scripted ACP server in Python: answers initialize, session/new,
-    /// set_config_option and prompt; streams a tool call and text; asks for
-    /// one permission and reports what it was told.
-    const FAKE: &str = r#"
-import json, sys
-def send(o):
-    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
-mode = None
-for line in sys.stdin:
-    m = json.loads(line)
-    meth, mid = m.get("method"), m.get("id")
-    if meth == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
-    elif meth in ("session/new", "session/load"):
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": m["params"].get("sessionId", "s-1")}})
-    elif meth == "session/set_config_option":
-        if m["params"]["configId"] == "mode": mode = m["params"]["value"]
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif meth == "session/prompt":
-        sid = m["params"]["sessionId"]
-        text = m["params"]["prompt"][0]["text"]
-        if "HANG" in text:
-            prompt_id = mid
-            continue
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "read a.txt", "status": "pending"}}})
-        send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"title": "edit a.txt"}, "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}})
-        answer = json.loads(sys.stdin.readline())
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}}})
-        chosen = answer["result"]["outcome"].get("optionId")
-        for chunk in ["mode=", str(mode), " permission=", str(chosen), " resumed=", str(sid)]:
-            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}})
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-    elif meth == "session/cancel":
-        send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "cancelled"}})
-"#;
-
-    fn executor(dir: &std::path::Path) -> AcpExecutor {
-        let script = dir.join("fake_acp.py");
-        std::fs::write(&script, FAKE).expect("script");
+    /// The native ACP peer streams a tool request, asks for permission,
+    /// and includes the decision in its response.
+    fn executor() -> AcpExecutor {
         let config: ExecutorConfig = serde_json::from_value(json!({
-            "name": "fake", "adapter": "generic", "command": "python3", "protocol": "acp",
+            "name": "fake", "adapter": "generic", "command": kamimusuhi_testkit::native_peer(), "protocol": "acp",
             "run": {"args": ["{prompt}"], "output": "text"},
             "permission_args": {"read_only": []},
-            "acp": {"args": [script], "model_option": "model",
+            "acp": {"args": ["acp"], "model_option": "model",
                     "modes": {"read_only": "ask", "workspace_write": "code"}, "idle_secs": 1}
         }))
         .expect("config");
@@ -837,7 +801,7 @@ for line in sys.stdin:
     #[test]
     fn a_read_only_session_runs_in_ask_mode_and_refuses_permissions() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let ex = executor(dir.path());
+        let ex = executor();
         let mut events = Vec::new();
         let out = ex.run(
             &request(dir.path(), "look", None),
@@ -871,7 +835,7 @@ for line in sys.stdin:
     #[test]
     fn cancelling_sends_session_cancel() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let ex = executor(dir.path());
+        let ex = executor();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let stopper = thread::spawn(move || {

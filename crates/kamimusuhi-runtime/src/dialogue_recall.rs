@@ -112,6 +112,42 @@ impl RecallScope<'_> {
     }
 }
 
+/// The optional local Fusion ranker cites the user's statements only. Filter
+/// before lexical top-k so repeated questions and generated paraphrases cannot
+/// crowd the user's original or their correction out of the candidate set.
+fn current_statements(records: &mut Vec<EvidenceRecord>) {
+    records.retain(|record| record.kind == EvidenceKind::UserUtterance);
+    let rows: Vec<_> = records
+        .iter()
+        .map(|r| r.payload.get("text").and_then(Value::as_str).unwrap_or(""))
+        .collect();
+    let mut active = kamimusuhi_statements::active(&rows).into_iter();
+    records.retain(|_| active.next().unwrap_or(false));
+}
+
+/// Project only the operator's own text-chat statements from a short read
+/// snapshot. Keep withdrawals in chronological order until after the lineage
+/// filter. Return the latest input separately for write-receipt verification.
+pub fn operator_statements(
+    store: &SqliteStore,
+    individual: IndividualId,
+    subject: &str,
+) -> Result<(Vec<EvidenceRecord>, Option<EvidenceRecord>), RuntimeError> {
+    use kamimusuhi_core::{evidence::RetentionClass, mutation::OriginClass};
+    let source = format!("text-chat:{subject}");
+    let mut rows = store.recent_conversation(individual, &source, 128)?;
+    rows.retain(|r| {
+        r.kind == EvidenceKind::UserUtterance
+            && r.origin_class == OriginClass::Reported
+            && r.retention_class == RetentionClass::Standard
+            && r.payload.get("text").is_some_and(Value::is_string)
+    });
+    c0::FactCache::new().retain_uncorrected_rooted(store, &mut rows)?;
+    let latest = rows.last().cloned();
+    current_statements(&mut rows);
+    Ok((rows, latest))
+}
+
 impl RecallPool {
     /// Read the existing lexical baseline and a bounded, identically scoped
     /// pool. The additional records need no lexical overlap, so a paraphrase
@@ -133,6 +169,32 @@ impl RecallPool {
         exclude: &BTreeSet<EvidenceId>,
         now: UtcTimestamp,
     ) -> Result<Self, RuntimeError> {
+        Self::load_for_dialogue(
+            store,
+            individual_id,
+            subject,
+            source_id,
+            query,
+            params,
+            exclude,
+            now,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_for_dialogue(
+        store: &SqliteStore,
+        individual_id: IndividualId,
+        subject: &str,
+        source_id: &str,
+        query: &str,
+        params: &OperativeParams,
+        exclude: &BTreeSet<EvidenceId>,
+        now: UtcTimestamp,
+        ranker: Option<&crate::dialogue::StatementRanker>,
+    ) -> Result<Self, RuntimeError> {
+        let statements_only = ranker.is_some();
         // One read of each pool feeds every recall stage below. The fact
         // cache carries lineage across the baseline, pool admission, index
         // and declared-path checks for the whole turn.
@@ -151,6 +213,7 @@ impl RecallPool {
             params,
             exclude,
             &mut facts,
+            ranker.map(|rank| (current_statements as fn(&mut Vec<EvidenceRecord>), rank)),
         )?;
         // The full-text index reaches utterances the bounded pool no longer
         // holds. It is a derived projection, so a failure degrades to "no
@@ -165,7 +228,16 @@ impl RecallPool {
             now,
             &mut facts,
         ) {
-            Ok(hits) => (hits, false),
+            Ok(mut hits) => {
+                if statements_only {
+                    // Older index hits have no complete chronology here. Only admit
+                    // statements whose corrections and withdrawals were checked.
+                    let current: BTreeSet<_> =
+                        evidence_pool.iter().map(|r| r.evidence_id).collect();
+                    hits.retain(|record| current.contains(&record.evidence_id));
+                }
+                (hits, false)
+            }
             Err(_) => (Vec::new(), true),
         };
         let scope = RecallScope {
@@ -1247,6 +1319,92 @@ mod tests {
             })
             .unwrap();
         evidence_id
+    }
+
+    #[test]
+    fn operator_snapshot_scopes_and_resolves_before_ranking() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::init(
+            dir.path(),
+            RuntimeOptions::deterministic(112),
+            ResourceImplementation::FakeA,
+        )
+        .unwrap();
+        let load = |subject| {
+            let snapshot =
+                SqliteStore::open_read_snapshot(&dir.path().join("kamimusuhi.sqlite")).unwrap();
+            operator_statements(&snapshot, runtime.individual_id(), subject).unwrap()
+        };
+        append_source_evidence(&runtime, "好きな色は青");
+        let new = append_source_evidence(&runtime, "訂正、好きな色は緑");
+        append_source_evidence(&runtime, "好きな色は何だっけ？");
+        let (rows, _) = load(DEDUP_SUBJECT);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].evidence_id, new);
+        assert_eq!(load("bob"), (vec![], None));
+        let revoked = append_source_evidence(&runtime, "好きな色は撤回");
+        let (rows, last) = load(DEDUP_SUBJECT);
+        assert!(rows.is_empty());
+        assert_eq!(last.unwrap().evidence_id, revoked);
+    }
+
+    #[test]
+    fn fusion_selects_statements_before_top_k_and_preserves_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::init(
+            dir.path(),
+            RuntimeOptions::deterministic(112),
+            ResourceImplementation::FakeA,
+        )
+        .unwrap();
+        let original = append_source_evidence(&runtime, "通勤は電車です。");
+        let question = append_source_evidence(&runtime, "通勤は何だっけ？");
+        append_source_evidence(&runtime, "/deep 通勤は何だっけ");
+        let mut params = OperativeParams::default();
+        params.retrieval.evidence_top_k = 1;
+        let selected = |source, exclude: &BTreeSet<_>, statements_only: bool| {
+            RecallPool::load_for_dialogue(
+                runtime.store(),
+                runtime.individual_id(),
+                DEDUP_SUBJECT,
+                source,
+                "通勤は何だっけ？",
+                &params,
+                exclude,
+                runtime.now(),
+                statements_only.then_some(
+                    &kamimusuhi_statements::selector::order as &crate::dialogue::StatementRanker,
+                ),
+            )
+            .unwrap()
+            .baseline()
+            .1
+        };
+        let none = BTreeSet::new();
+        assert_eq!(
+            selected(DEDUP_SOURCE, &none, false)[0].evidence_id,
+            question
+        );
+        assert_eq!(selected(DEDUP_SOURCE, &none, true)[0].evidence_id, original);
+        assert!(selected("text-chat:bob", &none, true).is_empty());
+        assert!(selected(DEDUP_SOURCE, &BTreeSet::from([original]), true).is_empty());
+        let mut generated = evidence(7, "通勤は自転車です。");
+        generated.kind = EvidenceKind::AgentUtterance;
+        let mut rows = vec![generated];
+        current_statements(&mut rows);
+        assert!(rows.is_empty());
+        let replacement = append_source_evidence(&runtime, "訂正、通勤は徒歩です。");
+        assert_eq!(
+            selected(DEDUP_SOURCE, &none, true)[0].evidence_id,
+            replacement
+        );
+        append_source_evidence(&runtime, "その発言は撤回します。");
+        assert!(selected(DEDUP_SOURCE, &none, true).is_empty());
+        // With Fusion disabled the ordinary baseline still sees the question.
+        assert_eq!(
+            selected(DEDUP_SOURCE, &none, false)[0].evidence_id,
+            question
+        );
     }
 
     /// Activate one state record through the canonical path and return its id.

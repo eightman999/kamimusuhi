@@ -12,5 +12,8 @@ publish.workspace = true
 kamimusuhi-core = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+signal-hook = "0.3"
+
 [lints]
 workspace = true

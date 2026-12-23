@@ -176,6 +176,8 @@ impl ProviderConfig {
 pub enum PersonaBackendKind {
     /// The deterministic fixture. Not a model.
     Fake,
+    /// A host-bound language organ. No default persona or HTTP fallback.
+    Embedded,
     /// A model behind an OpenAI-compatible endpoint.
     OpenaiCompatible,
 }
@@ -184,6 +186,7 @@ impl PersonaBackendKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Fake => "fake",
+            Self::Embedded => "embedded",
             Self::OpenaiCompatible => "openai-compatible",
         }
     }
@@ -201,6 +204,7 @@ impl FromStr for PersonaBackendKind {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
             "fake" => Self::Fake,
+            "embedded" => Self::Embedded,
             "openai-compatible" => Self::OpenaiCompatible,
             other => return Err(UnknownVocabulary::new("persona_backend", other)),
         })
@@ -443,6 +447,14 @@ impl PersonaSetting {
     pub fn check_privacy(&self, privacy: PrivacyConstraint) -> Result<(), RuntimeError> {
         let locality = match self.backend {
             PersonaBackendKind::Fake => LocalityClass::InProcess,
+            PersonaBackendKind::Embedded => {
+                if self.provider.is_some() || self.seed != PersonaSeedSetting::None {
+                    return Err(RuntimeError::PersonaConfig {
+                        message: "embedded organs cannot have a persona provider or seed".into(),
+                    });
+                }
+                LocalityClass::InProcess
+            }
             PersonaBackendKind::OpenaiCompatible => {
                 let provider =
                     self.provider
@@ -484,6 +496,9 @@ impl PersonaSetting {
         self.check_privacy(PrivacyConstraint::Unconstrained)?;
         match self.backend {
             PersonaBackendKind::Fake => Ok(Box::new(FakePersonaCore)),
+            PersonaBackendKind::Embedded => Err(RuntimeError::PersonaConfig {
+                message: "embedded language organ requires its host".into(),
+            }),
             PersonaBackendKind::OpenaiCompatible => {
                 let provider =
                     self.provider
@@ -807,6 +822,9 @@ impl RuntimeConfig {
         match self.c0.reflector.backend {
             ReflectorBackend::Fake => Ok(Box::new(kamimusuhi_testkit::FakeReflector::default())),
             ReflectorBackend::Mirror => match self.persona.backend {
+                PersonaBackendKind::Embedded => Err(RuntimeError::PersonaConfig {
+                    message: "embedded language organ is not a reflector".into(),
+                }),
                 PersonaBackendKind::Fake => {
                     Ok(Box::new(kamimusuhi_testkit::FakeReflector::default()))
                 }

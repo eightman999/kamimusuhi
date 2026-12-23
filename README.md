@@ -2,9 +2,15 @@
 
 # かみむすび / Kamimusuhi
 
-[澪の3Dステージと制作ツール](./scripts/mio_humanoit/README.md)
-
 **日本語** · [English](./README.en.md) · [Wiki](./deepwiki/README.md) · [動かし方](./deepwiki/02-quickstart.md) · [API](./deepwiki/03-api-reference.md) · [V1 の確認項目](./deepwiki/11-v1-readiness.md)
+
+## 3リポジトリ体制
+
+| 役割 | リポジトリ | 担当 |
+|---|---|---|
+| **Core** | **Kamimusuhi**（このリポジトリ） | 個体・継続性カーネル・SQLite永続化・権限境界・最小ランタイム／常駐API（Rust） |
+| **Experiment** | [Takamimusuhi](https://github.com/eightman999/Takamimusuhi) | 認知器官の23実験系統、負の結果・監査台帳、研究サーベイ |
+| **Service** | [Amatsukaze](https://github.com/eightman999/Amatsukaze) | Kamimusuhi 上に載る常駐対話・コミュニティ小モデル統合・推論ゲートウェイ |
 
 ## 30 秒でわかるかみむすび
 

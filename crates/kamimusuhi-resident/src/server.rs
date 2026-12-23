@@ -45,57 +45,6 @@ const MAX_CONNECTIONS: usize = 64;
 /// deployment. The same file is what `wrangler pages deploy` publishes.
 const DASHBOARD_HTML: &str = include_str!("../../../deploy/resident/dashboard/index.html");
 
-const MIO_STUDIO: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/mio_assets.rs"));
-
-/// Embedded Mio sprites and idle video (same paths as
-/// `deploy/resident/dashboard/assets/` so Cloudflare Pages and the
-/// single-binary resident serve identical URLs).
-fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    match path {
-        "/assets/mio-neutral.png" => Some((
-            "image/png",
-            include_bytes!("../../../deploy/resident/dashboard/assets/mio-neutral.png"),
-        )),
-        "/assets/mio-avatar.png" => Some((
-            "image/png",
-            include_bytes!("../../../deploy/resident/dashboard/assets/mio-avatar.png"),
-        )),
-        "/assets/mio-avatar-blink.png" => Some((
-            "image/png",
-            include_bytes!("../../../deploy/resident/dashboard/assets/mio-avatar-blink.png"),
-        )),
-        "/assets/mio-atlas.png" => Some((
-            "image/png",
-            include_bytes!("../../../deploy/resident/dashboard/assets/mio-atlas.png"),
-        )),
-        "/assets/mio-parallax.mp4" => Some((
-            "video/mp4",
-            include_bytes!("../../../deploy/resident/dashboard/assets/mio-parallax.mp4"),
-        )),
-        p if p.starts_with("/assets/mio/") => MIO_STUDIO
-            .iter()
-            .find(|(url, _, _)| *url == p)
-            .map(|&(_, mime, bytes)| (mime, bytes)),
-        _ => None,
-    }
-}
-
-/// Convert a single inclusive HTTP byte range to a nonempty slice range.
-fn byte_range(spec: &str, len: usize) -> Option<std::ops::Range<usize>> {
-    let (first, last) = spec.split_once('-')?;
-    let (start, end) = if first.is_empty() {
-        (len.saturating_sub(last.parse().ok()?), len)
-    } else {
-        let end = if last.is_empty() {
-            len
-        } else {
-            last.parse::<usize>().ok()?.saturating_add(1).min(len)
-        };
-        (first.parse().ok()?, end)
-    };
-    (start < end).then_some(start..end)
-}
-
 struct Request {
     method: String,
     path: String,
@@ -385,46 +334,6 @@ fn handle(shared: &Shared, stream: TcpStream) {
                 &[("Cache-Control", "no-store".into())],
             );
         }
-        // The optional editable sculpture is local project data. It follows
-        // the same access checks as /status, even though it lives beside UI assets.
-        ("GET", p) if p != "/assets/mio/sculpt.gz" && static_asset(p).is_some() => {
-            let (content_type, bytes) = static_asset(p).expect("checked is_some");
-            // Studio scripts and their numbered atlases must update together.
-            let cache = if p.starts_with("/assets/mio/") {
-                "no-cache"
-            } else {
-                "public, max-age=86400"
-            };
-            let mut headers = vec![("Cache-Control", cache.into())];
-            if content_type == "video/mp4" {
-                headers.push(("Accept-Ranges", "bytes".into()));
-                // Browsers probe MP4 support with bytes=0-1 before streaming.
-                // Ignore unsupported units and multipart requests (full 200).
-                if let Some((unit, spec)) = request.header("Range").and_then(|v| v.split_once('='))
-                    && unit.eq_ignore_ascii_case("bytes")
-                    && !spec.contains(',')
-                {
-                    let len = bytes.len();
-                    let Some(range) = byte_range(spec, len) else {
-                        let _ = respond(
-                            stream,
-                            416,
-                            content_type,
-                            &[],
-                            &[("Content-Range", format!("bytes */{len}"))],
-                        );
-                        return;
-                    };
-                    headers.push((
-                        "Content-Range",
-                        format!("bytes {}-{}/{len}", range.start, range.end - 1),
-                    ));
-                    let _ = respond(stream, 206, content_type, &bytes[range], &headers);
-                    return;
-                }
-            }
-            let _ = respond(stream, 200, content_type, bytes, &headers);
-        }
         ("GET", "/capabilities") => json_response(
             stream,
             200,
@@ -437,14 +346,6 @@ fn handle(shared: &Shared, stream: TcpStream) {
             &json!({"error": {"message": "bearer token required", "type": "unauthorized"}}),
             &[],
         ),
-        ("GET", "/assets/mio/sculpt.gz") => {
-            let headers = [("Cache-Control", "private, no-store".into())];
-            if let Some((mime, data)) = static_asset("/assets/mio/sculpt.gz") {
-                let _ = respond(stream, 200, mime, data, &headers);
-            } else {
-                let _ = respond(stream, 404, "application/octet-stream", &[], &headers);
-            }
-        }
         ("GET", "/v1/identity-context") => match crate::identity::context(shared) {
             Ok(context) => json_response(
                 stream,
@@ -1134,157 +1035,6 @@ mod usage_tests {
             for needle in needles {
                 assert!(response.contains(needle), "{request} → {response}");
             }
-        }
-    }
-
-    fn get_asset(path: &str, extra: &str) -> (String, Vec<u8>) {
-        let dir = tempfile::tempdir().unwrap();
-        let config = serde_json::from_value(json!({
-            "node": {"id": "test", "role": "cognition", "listen": "127.0.0.1:0"},
-            "paths": {"root": dir.path()},
-        }))
-        .unwrap();
-        let spool = crate::spool::Spool::new(dir.path().join("spool"), "test").unwrap();
-        let shared = Arc::new(Shared::new(config, spool, 1, Some("tok".into())));
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let s = Arc::clone(&shared);
-        let worker = thread::spawn(move || handle(&s, listener.accept().unwrap().0));
-        let mut client = TcpStream::connect(addr).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.9\r\n{extra}\r\n"
-        );
-        client.write_all(req.as_bytes()).unwrap();
-        let mut raw = Vec::new();
-        client.read_to_end(&mut raw).unwrap();
-        worker.join().unwrap();
-        let split = raw
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .expect("http header separator");
-        let head = String::from_utf8_lossy(&raw[..split]);
-        let body = &raw[split + 4..];
-        (head.into_owned(), body.to_vec())
-    }
-
-    #[test]
-    fn mio_sculpt_requires_authorization_for_proxied_requests() {
-        let path = "/assets/mio/sculpt.gz";
-        let (head, body) = get_asset(path, "");
-        assert!(head.starts_with("HTTP/1.1 401 "));
-        assert!(!body.starts_with(&[0x1f, 0x8b]));
-        let (head, body) = get_asset(path, "Authorization: Bearer tok\r\n");
-        if let Some((mime, data)) = static_asset(path) {
-            assert_eq!(mime, "application/gzip");
-            assert!(head.starts_with("HTTP/1.1 200 "));
-            assert!(head.contains("Cache-Control: private, no-store"));
-            assert!(body.starts_with(&[0x1f, 0x8b]));
-            assert_eq!(body, data);
-        } else {
-            assert!(head.starts_with("HTTP/1.1 404 "));
-        }
-    }
-
-    #[test]
-    fn mio_studio_rejects_unknown_and_nested_paths() {
-        for path in [
-            "/assets/mio/",
-            "/assets/mio/../mio-avatar.png",
-            "/assets/mio/%2e%2e%2fmio-avatar.png",
-            "/assets/mio/nested/studio.js",
-            "/assets/mio/.hidden.js",
-            "/assets/mio/actor.js.bak",
-            "/assets/mio/ACTOR.js",
-            "/assets/mio/atlas-00.png",
-            "/assets/mio/no-such-asset.js",
-        ] {
-            assert!(static_asset(path).is_none(), "{path}");
-        }
-    }
-
-    #[test]
-    fn mio_studio_serves_scripts_and_atlases_before_auth() {
-        for (name, mime) in [
-            ("humanoit.js", "text/javascript"),
-            ("humanoit.css", "text/css"),
-            ("portrait.webp", "image/webp"),
-            ("studio.html", "text/html"),
-            ("studio.css", "text/css"),
-            ("studio.js", "text/javascript"),
-            ("actor.js", "text/javascript"),
-            ("rig.js", "text/javascript"),
-            ("atlas-00.webp", "image/webp"),
-        ] {
-            let path = format!("/assets/mio/{name}");
-            let (head, body) = get_asset(&path, "");
-            assert!(head.starts_with("HTTP/1.1 200 OK"), "{path}: {head}");
-            assert!(head.contains(&format!("Content-Type: {mime}")), "{path}");
-            assert!(head.contains("Cache-Control: no-cache"), "{path}");
-            assert!(!body.is_empty(), "{path}");
-        }
-        for &(path, mime, bytes) in MIO_STUDIO {
-            if path.ends_with(".webp") {
-                assert_eq!(mime, "image/webp");
-                assert!(
-                    bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-                    "{path}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn mio_video_serves_full_and_single_ranges_before_auth() {
-        let path = "/assets/mio-parallax.mp4";
-        let (head, movie) = get_asset(path, "");
-        assert!(head.starts_with("HTTP/1.1 200 OK"));
-        assert!(head.contains("Content-Type: video/mp4"));
-        assert!(head.contains("Accept-Ranges: bytes"));
-        assert_eq!(&movie[4..8], b"ftyp");
-        let len = movie.len();
-        for (spec, expected) in [
-            ("0-1".to_owned(), 0..2),
-            ("-8".to_owned(), len - 8..len),
-            (format!("{}-", len - 4), len - 4..len),
-            (format!("{}-{len}", len - 3), len - 3..len),
-        ] {
-            let (head, body) = get_asset(path, &format!("Range: bytes={spec}\r\n"));
-            assert!(head.starts_with("HTTP/1.1 206 Partial Content"));
-            assert!(head.contains(&format!("Content-Length: {}\r\n", expected.len())));
-            assert!(head.contains(&format!(
-                "Content-Range: bytes {}-{}/{len}",
-                expected.start,
-                expected.end - 1
-            )));
-            assert_eq!(body.as_slice(), &movie[expected]);
-        }
-        for spec in [format!("{len}-"), "5-3".to_owned(), "-0".to_owned()] {
-            let (head, body) = get_asset(path, &format!("Range: bytes={spec}\r\n"));
-            assert!(head.starts_with("HTTP/1.1 416 Range Not Satisfiable"));
-            assert!(head.contains(&format!("Content-Range: bytes */{len}")));
-            assert!(body.is_empty());
-        }
-    }
-
-    #[test]
-    fn mio_sprite_assets_serve_png_before_auth() {
-        for path in [
-            "/assets/mio-neutral.png",
-            "/assets/mio-avatar.png",
-            "/assets/mio-avatar-blink.png",
-            "/assets/mio-atlas.png",
-        ] {
-            let (head, body) = get_asset(path, "");
-            assert!(head.contains("200 OK"), "{path}: {head}");
-            assert!(head.contains("Content-Type: image/png"), "{path}: {head}");
-            assert!(
-                body.starts_with(b"\x89PNG\r\n\x1a\n") && body.len() > 1000,
-                "{path}: invalid png"
-            );
         }
     }
 }

@@ -65,21 +65,16 @@ Docs are expected to evolve aggressively. Architecture files remain the normativ
 
 ### 実機実験 / Experiments
 
-- [`experiments/k-edge-android-a523-profile-2026-09-12.md`](./experiments/k-edge-android-a523-profile-2026-09-12.md) — **K-Edge 候補となる廉価 Android/ARM64 実機の素体プロファイル**。`heterogeneous-cognitive-compute-substrate.md` §5 の capability discovery 項目を非 root の実機で埋め、K-Edge 側に実測済み body が 1 件も無い状態を解消する。全コア Cortex-A55・usable memory 2.76 GiB・感覚器は加速度計のみ・GPS 無しという非対称な organ candidate の実測値、firmware のビルド不良により swap が存在しない事実とその二重の原因（fstab 断片の未合体、`init.rc` からの `swapon_all` 欠落）、usable memory 枯渇時に `kswapd0` が CPU を奪って load 21.46 まで崩壊した実測ログを記録する。llama.cpp 公式 Android prebuilt による throughput 実測 (Qwen3-0.6B-Q8_0: `pp512` 50.58 t/s / `tg128` 4.52 t/s) では、**pp は thread 数に比例して伸びる一方 tg は `t=2` で頭打ちになる**という memory-bandwidth bound を確認する。`t=8` が thermal throttling 区間と重なる交絡は 48.3 ℃ からの冷却下再測定で切り分け、**pp は +13.1 % 改善する一方 tg は改善しない (-1.2 %)** ことから、tg の頭打ちが熱ではなく bandwidth 起因であると確定させた。同一モデルでの M2 Max 比が pp 10.4× / tg 24.3× と負荷種別で 2 倍以上変わることを記録する。消費電力は未測定であり、**本機に cognitive role を与える根拠は含まない**。素体の記録であって登録提案ではない。
-- [`experiments/multi-resource-j72-grokbot.md`](./experiments/multi-resource-j72-grokbot.md) — **二資源ルーティング実証**。J72 (150M, custom PyTorch) と Qwen2.5-3B (llama.cpp) を同時に Cognitive Resource として登録し、privacy routing matrix、routing authority をモデルへ渡さない構造、failure isolation（privacy 境界を越えた fallback をしないこと）、provenance の同一扱いを記録する。J72 が第三者 VM へ移設され両方 `external` になったため、locality でデータ境界が行き先を分ける実証は router policy の自動テストとしてのみ成立し、実機では成立していない点を明記する。latency 実測と比較評価は endpoint 認証待ちで未完。
-- [`experiments/grokbot-external-cognitive-resource.md`](./experiments/grokbot-external-cognitive-resource.md) — **Grok Bot VM の 4B モデルを external cognitive resource として借りる実験記録**。Tailscale 越しの llama.cpp (Qwen2.5-3B-Instruct Q4_K_M, ctx 4096) を Persona Core ではなく交換可能な認知資源として登録し、`locality = external` とする根拠、4K capacity と privacy の境界、endpoint failure 時の canonical state 不変性、secret を保存しない設定、実機実測、既知の limitation を記述する。実装済みの内容のみ。
+実験コード・実機プロファイル・研究サーベイ・採否台帳は [Takamimusuhi](https://github.com/eightman999/Takamimusuhi) へ分離しました。
 
 ### 器官設計監査 / Organ design audit
 
 - [`audits/2026-09-08-organ-design-audit.md`](./audits/2026-09-08-organ-design-audit.md) — 日本語。固定 commit を基準に26機能領域を監査し、18件の横断的な設計不足・接続未確定点、既存設計、優先順位、確認限界を整理。実装済みという判定ではない。
 - [`organ-contracts-and-implementation-plan.md`](./organ-contracts-and-implementation-plan.md) — 日本語。状態所有者、event/信念/正典変更/目標/行為/音声/停止復旧/忘却学習の契約案、28件の未実施テスト仕様、段階的な有効化 gate。規範仕様へ未昇格の提案。
-- [`research/2026-09-08-organ-audit-literature.md`](./research/2026-09-08-organ-audit-literature.md) — 日本語。関連文献21本を本文該当節・一次要旨・書誌のみの確認深度で区別し、適用先と一般化できない点を記録。
 
 ### Core research
 
-- [`research/README.md`](./research/README.md) — research-map index and promotion flow from daily survey to durable research/design knowledge.
-- [`research/landscape.md`](./research/landscape.md) — cross-disciplinary landscape mapping prior art to Kamimusuhi subsystems, differences, research gaps, core research questions, and prioritized experiments.
-- [`daily-surveys/README.md`](./daily-surveys/README.md) — dated cross-domain research intake and index; new papers/projects enter here before promotion into durable research or architecture notes.
+- [Takamimusuhi](https://github.com/eightman999/Takamimusuhi) — 23系統の認知器官実験、文献サーベイ、採否監査記録（`experiment-dispositions.json`）の独立リポジトリ。
 - [`research-foundations.md`](./research-foundations.md) — ALife, cognitive architectures, neuroscience/psychology, memory, extended cognition, persistent identity, tools, sleep, interoception.
 - [`runtime-authority-learning-boundaries.md`](./runtime-authority-learning-boundaries.md) — **2026-09-09 daily survey から昇格した横断設計ノート**。K-Nerve/K-Edge の高速 interaction、person-bound / minimal-sufficient memory、tool competence、deterministic authority boundary、SkillAdam-like procedural evolution、NeoHorse-like candidate-descendant training を一つの contract map に統合し、7つの検証 benchmark と normative promotion gate を定義する。
 
@@ -122,8 +117,7 @@ Docs are expected to evolve aggressively. Architecture files remain the normativ
 - [`technology-watchlist.md`](./technology-watchlist.md) — OpenLife, Tebasaki_lab/MagicDelta, artificial nervous systems, llama.cpp, MLX-LM, continuity research, social-cognition benchmarks.
 - [`fio-system-reference-analysis.md`](./fio-system-reference-analysis.md) — FIO's long-running persistence discipline: canonical evidence vs derived renderings, layered/verbatim memory, internal-thought boundaries, background-cognition freshness, chokepoint routing, and silent-defect detection; mapped to Kamimusuhi with adoption hypotheses and experiments.
 - [`fio-memory-architecture-measurements-2026-11-03.md`](./fio-memory-architecture-measurements-2026-11-03.md) — **FIO 記憶アーキテクチャ実測（2026-11-03）の蒸留**。三層記憶・意識層の「使った分だけ温まる」・METADATA 書き戻し・宣言リンク解決表（2,311 本で実連結 0→解決表 ~78%）・想起実測（ベクトル起点の寄与ほぼゼロ、BFS+段減衰が PPR/融合に総合勝ち）・supersede/書き込みの門・既知の穴（valid_from/to 無し）を、Kamimusuhi の MutationProposal/domain separation/型付き ID 参照への対応付けと想起実験案（EXP-FIO-R1〜R3）付きで整理する。
-- [`research/fio-source-reading-2026-11-27.md`](./research/fio-source-reading-2026-11-27.md) — **FIO ソース読解と各実験・runtime との対比（2026-11-27）**。従来の FIO 参照は二次資料で、本書が初の実コード照合（静的読解のみ・未実行）。想起の式と枠、ベクトル蔵と Vault の母集団の違い、「使った分だけ温める」が意識層限定であること等を確認し、23 実験・runtime 機構・Recall v0 と対比する。
-- [`research/fio-system-architecture-2026-09-09.md`](./research/fio-system-architecture-2026-09-09.md) — FIO / SerialExperiments' measured 2026-09-09 architecture snapshot: conscious/unconscious process split, 0.25-second nervous heartbeat, two-tier memory, sensory gating, local adaptive nerves, embodiment as observability, replaceable inference vessels, and a Kamimusuhi mapping to K-Fast / FlyBrain-inspired multi-timescale control.
+- [Takamimusuhi の FIO 研究資料](https://github.com/eightman999/Takamimusuhi/tree/main/docs/research) — 2026-11-27 ソース読解比較・2026-09-09 アーキテクチャ調査は研究リポジトリへ移管。
 
 ## Normative project documents
 

@@ -41,7 +41,7 @@ target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 
 bound 120 python3 scripts/demo-local.py --bin-dir "$target_dir/debug"
 
 echo "==> cargo test"
-bound 900 cargo test --locked --workspace
+bound 900 env -u HAI_API_KEY -u TYPESAFE_API_KEY cargo test --locked --workspace
 
 echo "==> core dependency boundary"
 # kamimusuhi-core must not pull in storage clients, HTTP clients, provider SDKs,

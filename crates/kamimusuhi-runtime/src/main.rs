@@ -1008,6 +1008,9 @@ impl Options {
         config: &kamimusuhi_runtime::RuntimeConfig,
     ) -> Result<PersonaSetting, RuntimeError> {
         match backend {
+            PersonaBackendKind::Embedded => Err(RuntimeError::Usage(
+                "embedded language organ requires its host".into(),
+            )),
             PersonaBackendKind::Fake => Ok(PersonaSetting {
                 backend,
                 provider: config.persona.provider.clone(),

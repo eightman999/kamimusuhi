@@ -28,25 +28,17 @@
 ```bash
 BASE=http://127.0.0.1:7860
 ./target/debug/kamimusuhi chat --url "$BASE" --subject local-user
-cargo run --locked -p kamimusuhi-tui -- --url "$BASE" --subject local-user --view chat
-cargo run --locked -p kamimusuhi-desktop -- --url "$BASE" --subject local-user --view chat
 ```
 
 | 入口 | 使い方 |
 |---|---|
 | [CLI](./03-api-reference.md) | `talk` で一往復。`chat` では `/status`、`/approvals`、`/quit` が使える。`ask` はモデルの経路を調べる |
-| [TUI](../crates/kamimusuhi-tui/src/main.rs) | Tab / Shift+Tab または F1〜F6 で対話、タスク、承認、状態、ツール、エージェントを切り替える。Ctrl+N で改行 |
-| [デスクトップ](../crates/kamimusuhi-desktop/src/main.rs) | 既定は resident 接続。`--view memory` で記憶を開く。`--local` は[別のローカル試験環境](../docs/native-dialogue-gui.md)を使う |
-| [Android](../android/README.md) | HTTPS のオリジン、トークン、会話 ID を設定。実機の `127.0.0.1` はその端末自身を指す |
+| [Web 画面](../deploy/resident/dashboard/index.html) | `GET /` で会話、`GET /admin` で管理・記憶・タスクを確認 |
 
-CLI の `talk` と `chat`、TUI、デスクトップの resident 接続では、会話名を省略すると通常は環境変数 `USER` が使われます。Web 版と揃えるときは明示します。接続先も固定したいときは `--url` を使います。自動探索には `KAMIMUSUHI_URL` や `~/.config/kamimusuhi/nodes` が使われます。[接続先の選択と認証](../crates/kamimusuhi-resident/src/client.rs)も参照してください。
+CLI の `talk` と `chat` では、会話名を省略すると通常は環境変数 `USER` が使われます。Web 版と揃えるときは明示します。接続先も固定したいときは `--url` を使います。自動探索には `KAMIMUSUHI_URL` や `~/.config/kamimusuhi/nodes` が使われます。[接続先の選択と認証](../crates/kamimusuhi-resident/src/client.rs)も参照してください。
 
-## Discord と Slack は任意の外部接続
+## 拡張クライアントと外部サービス
 
-両サービスともメッセージの受信と返信を伴います。ローカルデモでは起動しません。導入する場合は送信範囲、利用者、チャンネル、運用者の権限を先に決めてください。
-
-- [Discord](../crates/kamimusuhi-discord/src/lib.rs) は [systemd の定義](../deploy/resident/kamimusuhi-discord.service)で Rust 版 `kamimusuhi-discord` を起動します。利用者、サーバー、チャンネルの制限に加え、公開チャンネルや能動発話の許可範囲を確認します。
-- [Slack](../crates/kamimusuhi-slack/src/lib.rs) は [Socket Mode のサービス](../deploy/resident/kamimusuhi-slack.service)です。許可ユーザーと許可チャンネルをそれぞれ設定します。
-- 通常は会話の相手や場所から識別子を作ります。`DISCORD_OPERATOR_SUBJECT` や `SLACK_OPERATOR_SUBJECT` で運用者の履歴を共用するときは、許可ユーザーを一人に限定します。共有チャンネルに私的な会話内容が流れないよう、接続前に経路を確認します。
+Kamimusuhi Core は核となる継続性・ランタイム・最小 HTTP/CLI 常駐 API に絞っています。コミュニティ小モデルの統合や実運用サービスは [Amatsukaze](https://github.com/eightman999/Amatsukaze) を参照してください。
 
 [← 仕事の委譲と承認](./07-tasks-tools.md)　·　[Wiki](./README.md)　·　[診断と復旧 →](./09-operations.md)

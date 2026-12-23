@@ -2,8 +2,7 @@
 //!
 //! The core contract says what an organ is allowed to emit. This module fixes
 //! which completed experiments are eligible for promotion and provides a
-//! bounded process adapter so the existing Python experiment implementations
-//! can be wrapped without teaching `kamimusuhi-core` about Python or PyTorch.
+//! bounded process adapter that keeps backend details outside `kamimusuhi-core`.
 //!
 //! A child process receives one JSON document on stdin and must return one
 //! small JSON object on stdout. It cannot choose its descriptor, evidence
@@ -475,7 +474,7 @@ mod tests {
     #[test]
     fn process_adapter_rejects_zero_bounds() {
         let descriptor = validated_experiment_manifest().remove(0);
-        let error = ProcessOrganConfig::new(descriptor, "python3")
+        let error = ProcessOrganConfig::new(descriptor, "fixture-organ")
             .with_timeout_ms(0)
             .validate()
             .unwrap_err();

@@ -2,9 +2,15 @@
 
 # Kamimusuhi / かみむすび
 
-[Mio's 3D stage and authoring tools (Japanese)](./scripts/mio_humanoit/README.md)
-
 [日本語](./README.md) · **English** · [Wiki (Japanese)](./deepwiki/README.md) · [HTTP and CLI](./deepwiki/03-api-reference.md) · [V1 checklist](./deepwiki/11-v1-readiness.md)
+
+## Three-Repository Split
+
+| Layer | Repository | Responsibility |
+|---|---|---|
+| **Core** | **Kamimusuhi** (this repo) | Continuity kernel, SQLite persistence, authority boundaries, minimal runtime & resident API (Rust) |
+| **Experiment** | [Takamimusuhi](https://github.com/eightman999/Takamimusuhi) | Cognitive-organ experiments, negative/invalidated results, research surveys, disposition ledger |
+| **Service** | [Amatsukaze](https://github.com/eightman999/Amatsukaze) | Resident dialogue service, community small-model integration, and inference gateway built on Kamimusuhi |
 
 ## A 30-second overview
 
@@ -491,7 +497,7 @@ Key documents:
 - [`spec.en.md`](./spec.en.md) — English specification
 - [`architecture.md`](./architecture.md) — detailed architecture (currently English)
 - [`docs/README.md`](./docs/README.md) — knowledge-base index
-- [`docs/research/landscape.md`](./docs/research/landscape.md) — cross-disciplinary research landscape
+- [Takamimusuhi](https://github.com/eightman999/Takamimusuhi) — standalone cognitive-organ experiments, research landscape, and disposition ledger
 - [`docs/persona-core-training-taxonomy.md`](./docs/persona-core-training-taxonomy.md) — Persona Core training targets
 - [`docs/persistent-agent-implementation-pitfalls.md`](./docs/persistent-agent-implementation-pitfalls.md) — persistent-agent failure modes
 - [`docs/learned-discrete-reflex-layer.md`](./docs/learned-discrete-reflex-layer.md) — learned low-latency reflex substrate

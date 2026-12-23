@@ -38,7 +38,6 @@ curl --noproxy '*' -sS -H 'Content-Type: application/json' \
 | `GET /dashboard/` | 同じ管理画面 |
 | `GET /admin` | 管理画面の別名 |
 | `GET /admin/` | 同じ管理画面 |
-| `GET /assets/*` | 組み込みの画面用素材のみ。澪の原型 `sculpt.gz` は下記の認証対象 |
 | `GET /health` | ノード名、役割、起動番号、稼働時間、能力など。生成を伴わない |
 | `GET /capabilities` | ノードが提供できる処理の宣言 |
 
@@ -46,7 +45,6 @@ curl --noproxy '*' -sS -H 'Content-Type: application/json' \
 
 | メソッドとパス | 内容 |
 |---|---|
-| `GET /assets/mio/sculpt.gz` | 澪の3D原型。直接のループバックまたは認証済みの要求に限定。未導入なら404。キャッシュは `private, no-store` |
 | `GET /status` | `node`、`node_state`、`services`、`peers`、`routing`、保存・監視・承認の状態 |
 | `GET /metrics` | テキスト形式の監視メトリクス |
 | `GET /v1/usage` | 使用量と永続化の健全性 |

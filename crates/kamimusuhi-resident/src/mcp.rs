@@ -1032,28 +1032,14 @@ mod tests {
         );
     }
 
-    /// A tiny MCP server in Python: initialize, tools/list, tools/call(echo).
+    /// Spawn a separate MCP peer for initialize, tools/list and tools/call.
     #[test]
     fn talks_to_a_stdio_server() {
-        let script = r#"
-import json, sys
-for line in sys.stdin:
-    m = json.loads(line)
-    if "id" not in m: continue
-    if m["method"] == "initialize":
-        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
-                       {"name": "write", "description": "Write", "inputSchema": {"type": "object"}}]}
-    elif m["method"] == "tools/call":
-        r = {"content": [{"type": "text", "text": json.dumps(m["params"]["arguments"])}]}
-    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
-"#;
         let dir = tempfile::tempdir().expect("tempdir");
         let config = McpServerConfig {
             name: "t".to_owned(),
-            command: "python3".to_owned(),
-            args: vec!["-c".to_owned(), script.to_owned()],
+            command: kamimusuhi_testkit::native_peer().to_owned(),
+            args: vec!["mcp".to_owned(), "echo".to_owned()],
             env: HashMap::new(),
             cwd: None,
             read_only: true,
@@ -1079,6 +1065,9 @@ for line in sys.stdin:
         let result = server.call("echo", &json!({"x": 1})).expect("call");
         let (ok, out) = normalize(&result);
         assert!(ok);
-        assert_eq!(out["text"], r#"{"x": 1}"#);
+        assert_eq!(
+            serde_json::from_str::<Value>(out["text"].as_str().unwrap()).unwrap(),
+            json!({"x":1})
+        );
     }
 }

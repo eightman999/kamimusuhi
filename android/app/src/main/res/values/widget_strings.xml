@@ -1,9 +1,0 @@
-<resources>
-    <string name="widget_description">今日の確認、メッセージ入力、音声入力を開きます。</string>
-    <string name="widget_today">今日</string>
-    <string name="widget_chat">入力</string>
-    <string name="widget_voice">音声</string>
-    <string name="widget_notice_channel">澪からのお知らせ</string>
-    <string name="widget_notice_title">澪に新着があります</string>
-    <string name="widget_notice_action">「今日」を開いて確認できます。</string>
-</resources>

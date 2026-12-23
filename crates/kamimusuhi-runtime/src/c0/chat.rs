@@ -410,7 +410,7 @@ pub fn run_repl(
     Ok(())
 }
 
-fn parse_social_options(
+pub fn parse_social_options(
     req: &serde_json::Value,
 ) -> Result<crate::social::TurnSocialOptions, RuntimeError> {
     let defer_delivery = req
@@ -438,7 +438,7 @@ fn parse_social_options(
     })
 }
 
-fn handle_quiet_social_action(
+pub fn handle_quiet_social_action(
     runtime: &mut Runtime,
     session: &mut DialogueSession,
     action: &str,

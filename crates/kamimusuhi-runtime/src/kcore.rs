@@ -208,6 +208,14 @@ pub struct TickReport {
 /// lock serializes K-CORE instances in this runtime directory; it is NOT a
 /// distributed canonical writer lease. Never unlink the lock file while live.
 #[derive(Debug)]
+struct LoopLock(File);
+
+impl Drop for LoopLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct KCore {
     runtime: Runtime,
     config: KCoreConfig,
@@ -215,8 +223,8 @@ pub struct KCore {
     queue: VecDeque<PendingFrame>,
     last_sequence: BTreeMap<String, u64>,
     ticks: u64,
-    // OS lock released on drop/process exit, including abnormal termination.
-    _loop_lock: File,
+    // OS lock released explicitly on drop and by the OS on abnormal exit.
+    _loop_lock: LoopLock,
 }
 
 impl KCore {
@@ -237,6 +245,7 @@ impl KCore {
         loop_lock
             .try_lock()
             .map_err(|error| KCoreError::Lock(error.to_string()))?;
+        let loop_lock = LoopLock(loop_lock);
         let mut supervisor = OrganSupervisor::new();
         for binding in &config.organs {
             supervisor
@@ -568,7 +577,7 @@ mod tests {
             let config = KCoreConfig {
                 organs: vec![ProcessBinding {
                     key: key.to_owned(),
-                    program: "python3".into(),
+                    program: "fixture-organ".into(),
                     args: Vec::new(),
                     promotion: PromotionMode::Active,
                     timeout_ms: 100,
@@ -582,7 +591,7 @@ mod tests {
     #[test]
     fn process_binding_defaults_to_shadow() {
         let binding: ProcessBinding =
-            serde_json::from_str(r#"{"key":"h0-regulation","program":"python3"}"#).unwrap();
+            serde_json::from_str(r#"{"key":"h0-regulation","program":"fixture-organ"}"#).unwrap();
         assert_eq!(binding.promotion, PromotionMode::Shadow);
         assert!(binding.descriptor().is_ok());
     }

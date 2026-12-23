@@ -883,6 +883,9 @@ impl LanguageAttempt {
     }
 }
 
+/// Reorder only admitted first-party statements. The runtime checks every index.
+pub type StatementRanker = dyn Fn(&str, &[&str], usize) -> Option<Vec<usize>> + Send + Sync;
+
 pub struct DialogueSession {
     session_id: SessionId,
     individual_id: IndividualId,
@@ -910,6 +913,7 @@ pub struct DialogueSession {
     provider_timeout: Duration,
     provider_config: crate::config::RuntimeConfig,
     identity_digest: String,
+    statement_ranker: Option<Arc<StatementRanker>>,
     language_providers: BTreeMap<String, Arc<dyn LanguageProvider>>,
     language_candidates: Vec<LanguageProviderCandidate>,
     last_generated_candidates: Vec<GeneratedLanguageCandidate>,
@@ -981,18 +985,35 @@ impl DialogueSession {
         }
         let _identity_lease = runtime.lock_identity()?;
         runtime.ensure_identity()?;
-        let identity_digest = runtime.identity_manifest()?.digest;
+        let manifest = runtime.identity_manifest()?;
         let provider_timeout = runtime.config().provider_timeout()?;
         // Configuration and destination failures precede any interaction write.
         runtime.config().persona.check_privacy(privacy)?;
-        let persona = runtime.config().build_persona()?;
-        let language_model = runtime
-            .config()
-            .persona
-            .provider
-            .as_ref()
-            .map(|provider| provider.model.clone())
-            .unwrap_or_else(|| persona.descriptor().name.clone());
+        let language_model =
+            if runtime.config().persona.backend == crate::PersonaBackendKind::Embedded {
+                let model = language_provider_override
+                    .as_ref()
+                    .ok_or_else(|| RuntimeError::PersonaConfig {
+                        message: "missing embedded language organ".into(),
+                    })?
+                    .descriptor()
+                    .name;
+                if !manifest.allows_model_name(&model) {
+                    return Err(RuntimeError::PersonaConfig {
+                        message: "undeclared embedded language organ".into(),
+                    });
+                }
+                model
+            } else {
+                let persona = runtime.config().build_persona()?;
+                runtime
+                    .config()
+                    .persona
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.clone())
+                    .unwrap_or_else(|| persona.descriptor().name.clone())
+            };
         let override_selected = language_provider_override.is_some();
         let language_provider = match language_provider_override {
             Some(provider) => provider,
@@ -1130,7 +1151,8 @@ impl DialogueSession {
                 .collect(),
             provider_timeout,
             provider_config: runtime.config().clone(),
-            identity_digest,
+            identity_digest: manifest.digest,
+            statement_ranker: None,
             language_providers,
             language_candidates,
             last_generated_candidates: Vec::new(),
@@ -1140,6 +1162,11 @@ impl DialogueSession {
             failure_cases: Vec::new(),
             budget_headroom_usd: 0.0,
         })
+    }
+
+    /// Install a local selector without a process-global socket or environment.
+    pub fn set_statement_ranker(&mut self, ranker: Arc<StatementRanker>) {
+        self.statement_ranker = Some(ranker);
     }
 
     /// Bound each provider stage independently, including decision and repair.
@@ -1913,7 +1940,17 @@ impl DialogueSession {
                     .store()
                     .utterance_index_sync(UTTERANCE_INDEX_SYNC_ROWS)
             });
-        let recall_pool = RecallPool::load(
+        let ranker: Option<&StatementRanker> =
+            if social.social_context.is_some() || self.privacy != PrivacyConstraint::LocalOnly {
+                None
+            } else if let Some(ranker) = &self.statement_ranker {
+                Some(ranker.as_ref())
+            } else if std::env::var("KAMIMUSUHI_FUSION_STATEMENTS").as_deref() == Ok("1") {
+                Some(&kamimusuhi_statements::selector::order)
+            } else {
+                None
+            };
+        let recall_pool = RecallPool::load_for_dialogue(
             runtime.store(),
             self.individual_id,
             &self.subject,
@@ -1922,6 +1959,7 @@ impl DialogueSession {
             &recall_params,
             &exclude,
             runtime.now(),
+            ranker,
         )?;
         let (mut memories, mut recalled_evidence) = recall_pool.baseline();
         if is_public {

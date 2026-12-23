@@ -17,6 +17,13 @@ name = "kamimusuhi"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
+quick-xml = { version = "0.41", features = ["escape-html"] }
+regex = "1"
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+time = { version = "0.3", features = ["parsing"] }
+url = "2"
 base64 = "0.23"
 httpdate = "1"
 kamimusuhi-core = { workspace = true }
@@ -35,7 +42,6 @@ rusqlite = { workspace = true }
 [dev-dependencies]
 kamimusuhi-testkit = { workspace = true }
 proptest = { workspace = true }
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

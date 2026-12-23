@@ -260,19 +260,6 @@ mod tests {
 
     #[test]
     fn wrapper_keeps_mcp_filtering_and_operator_approval() {
-        let script = r#"
-import json, sys
-for line in sys.stdin:
-    m = json.loads(line)
-    if "id" not in m: continue
-    if m["method"] == "initialize":
-        r = {"protocolVersion":"2025-06-18", "capabilities":{"tools":{}}, "serverInfo":{"name":"fixture", "version":"1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools":[{"name":"browser_click", "inputSchema":{"type":"object"}}]}
-    elif m["method"] == "tools/call":
-        r = {"content":[{"type":"text", "text":"EXECUTED"}]}
-    print(json.dumps({"jsonrpc":"2.0", "id":m["id"], "result":r}), flush=True)
-"#;
         for policy in [
             json!({"deny":["browser_click"]}),
             json!({"read_only":true}),
@@ -280,7 +267,7 @@ for line in sys.stdin:
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut server = json!({
-                "name":"playwright", "command":"python3", "args":["-c", script]
+                "name":"playwright", "command":kamimusuhi_testkit::native_peer(), "args":["mcp","policy"]
             });
             for (key, value) in policy.as_object().unwrap() {
                 server[key] = value.clone();
@@ -317,29 +304,12 @@ for line in sys.stdin:
 
     #[test]
     fn actual_dispatch_uses_the_advertised_current_or_legacy_reference_field() {
-        let script = r#"
-import json, sys
-field = sys.argv[1]
-for line in sys.stdin:
-    m = json.loads(line)
-    if "id" not in m: continue
-    if m["method"] == "initialize":
-        r = {"protocolVersion":"2025-06-18", "capabilities":{"tools":{}}, "serverInfo":{"name":"playwright-schema-fixture", "version":"1"}}
-    elif m["method"] == "tools/list":
-        r = {"tools":[{"name":name, "inputSchema":{"type":"object", "properties":{field:{"type":"string"}, "element":{"type":"string"}, "text":{"type":"string"}}, "required":[field]}} for name in ["browser_click", "browser_type"]]}
-    elif m["method"] == "tools/call":
-        args = m["params"]["arguments"]
-        wrong = "ref" if field == "target" else "target"
-        bad = m["params"]["name"] != "fixture_initialize" and (field not in args or wrong in args)
-        r = {"isError":bad, "content":[{"type":"text", "text":json.dumps(args)}]}
-    print(json.dumps({"jsonrpc":"2.0", "id":m["id"], "result":r}), flush=True)
-"#;
         for field in ["target", "ref"] {
             let dir = tempfile::tempdir().unwrap();
             let config = serde_json::from_value(json!({
                 "node":{"id":"test", "role":"cognition", "listen":"127.0.0.1:0"},
                 "paths":{"root":dir.path()},
-                "mcp_servers":[{"name":"playwright", "command":"python3", "args":["-c",script,field]}]
+                "mcp_servers":[{"name":"playwright", "command":kamimusuhi_testkit::native_peer(), "args":["mcp","schema",field]}]
             })).unwrap();
             let spool = crate::spool::Spool::new(dir.path().join("spool"), "test").unwrap();
             let shared = Shared::new(config, spool, 1, None);

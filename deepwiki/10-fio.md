@@ -1,6 +1,6 @@
 # 10 FIO の記憶設計から何を検証するか
 
-FIO は、継続的な会話と記憶を扱う別のシステムです。ここでは [2026-11-03 の計測記録](../docs/fio-memory-architecture-measurements-2026-11-03.md) と [2026-11-27 のソース調査](../docs/research/fio-source-reading-2026-11-27.md) を参照します。数値は当時の FIO の条件に限ったものです。両システムの優劣や現在の性能を示す比較試験は行っていません。
+FIO は、継続的な会話と記憶を扱う別のシステムです。ここでは [2026-11-03 の計測記録](../docs/fio-memory-architecture-measurements-2026-11-03.md) と [Takamimusuhi 側の 2026-11-27 ソース調査](https://github.com/eightman999/Takamimusuhi/blob/main/docs/research/fio-source-reading-2026-11-27.md) を参照します。数値は当時の FIO の条件に限ったものです。両システムの優劣や現在の性能を示す比較試験は行っていません。
 
 ## 観測から導ける問い
 

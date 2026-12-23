@@ -461,6 +461,67 @@ pub(crate) struct RecallInputs {
     pub evidence_pool: Vec<EvidenceRecord>,
 }
 
+/// Reorder a bounded subset only for the private local assistant. The model
+/// sees no source identifiers and has no way to supply a new record. The
+/// lexical winners have reserved space even in a busy conversation.
+fn fusion_order(
+    rank: &crate::dialogue::StatementRanker,
+    pool: &[EvidenceRecord],
+    lexical: &[EvidenceRecord],
+    source_id: &str,
+    query: &str,
+    limit: usize,
+    exclude: &BTreeSet<EvidenceId>,
+) -> Option<Vec<EvidenceRecord>> {
+    use kamimusuhi_statements::selector;
+    if limit == 0 || pool.is_empty() {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut records = vec![];
+    let mut texts = vec![];
+    for candidate in lexical.iter().chain(pool) {
+        if candidate.kind != EvidenceKind::UserUtterance
+            || candidate.source.source_id.as_deref() != Some(source_id)
+            || exclude.contains(&candidate.evidence_id)
+            || !seen.insert(candidate.evidence_id)
+        {
+            continue;
+        }
+        let text = candidate.payload.get("text")?.as_str()?;
+        texts.push(text.trim());
+        records.push(candidate);
+        if records.len() == selector::CAPACITY {
+            break;
+        }
+    }
+    if query.trim() == "/notes" {
+        return Some(records.into_iter().take(limit).cloned().collect());
+    }
+    if !selector::eligible(query)
+        || texts.is_empty()
+        || texts.iter().any(|s| !kamimusuhi_statements::safe(s))
+    {
+        return None;
+    }
+    let k = limit.min(texts.len());
+    let order = rank(query, &texts, k)?;
+    let mut used = [false; selector::CAPACITY];
+    if order.len() != k
+        || order
+            .iter()
+            .any(|&i| i >= records.len() || std::mem::replace(&mut used[i], true))
+    {
+        return None;
+    }
+    Some(order.into_iter().map(|i| records[i].clone()).collect())
+}
+
+type StatementFilter<'a> = (
+    fn(&mut Vec<EvidenceRecord>),
+    &'a crate::dialogue::StatementRanker,
+);
+
 /// Build one turn's recall inputs from a single read of each pool.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recall_inputs(
@@ -472,6 +533,7 @@ pub(crate) fn recall_inputs(
     params: &OperativeParams,
     exclude: &BTreeSet<EvidenceId>,
     facts: &mut FactCache,
+    statement_filter: Option<StatementFilter<'_>>,
 ) -> Result<RecallInputs, RuntimeError> {
     let relationships = MemoryRepository::retrieve(
         store,
@@ -514,13 +576,39 @@ pub(crate) fn recall_inputs(
         .into_iter()
         .filter(|memory| facts.current_sources(individual_id, &memory.record.evidence_refs))
         .collect();
-    let mut evidence_pool = if params.retrieval.evidence_top_k == 0 {
-        Vec::new()
-    } else {
-        fetch_evidence_pool(store, individual_id, params.retrieval.evidence_pool)?
-    };
+    let mut evidence_pool =
+        if params.retrieval.evidence_top_k == 0 || params.retrieval.evidence_pool == 0 {
+            Vec::new()
+        } else if statement_filter.is_some() {
+            // Limit this lane by subject-bound conversational records. Interleaved
+            // runtime events and unrelated conversations do not evict statements.
+            store.recent_conversation(
+                individual_id,
+                source_id,
+                params.retrieval.evidence_pool.min(128),
+            )?
+        } else {
+            fetch_evidence_pool(store, individual_id, params.retrieval.evidence_pool)?
+        };
     facts.retain_uncorrected_rooted(store, &mut evidence_pool)?;
-    let baseline_evidence = rank_evidence(evidence_pool.clone(), source_id, query, params, exclude);
+    if let Some((project, _)) = statement_filter {
+        project(&mut evidence_pool);
+        evidence_pool.reverse();
+    }
+    let lexical = rank_evidence(evidence_pool.clone(), source_id, query, params, exclude);
+    let baseline_evidence = statement_filter
+        .and_then(|(_, rank)| {
+            fusion_order(
+                rank,
+                &evidence_pool,
+                &lexical,
+                source_id,
+                query,
+                params.retrieval.evidence_top_k,
+                exclude,
+            )
+        })
+        .unwrap_or(lexical);
     Ok(RecallInputs {
         baseline_memories,
         baseline_evidence,

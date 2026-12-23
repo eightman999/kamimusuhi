@@ -321,13 +321,11 @@ fn optional_missing_backend_is_not_started_at_boot_and_fails_only_on_input() {
 #[test]
 fn subprocess_state_is_ephemeral_and_does_not_become_evidence() {
     let dir = init();
-    let script = dir.path().join("fixture.py");
-    std::fs::write(&script, "import json, sys\nr=json.load(sys.stdin)\nn=(r.get('state') or {}).get('n',0)+1\nprint(json.dumps({'payload':{'n':n},'state':{'n':n},'ttl_ms':1000,'evidence_refs':['forged']}))\n").unwrap();
     let config = KCoreConfig {
         organs: vec![ProcessBinding {
             key: "h0-regulation".to_owned(),
-            program: "python3".into(),
-            args: vec![script.to_string_lossy().into_owned()],
+            program: kamimusuhi_testkit::native_peer().into(),
+            args: vec!["organ".to_owned()],
             promotion: PromotionMode::Shadow,
             timeout_ms: 2_000,
         }],
@@ -363,15 +361,6 @@ fn operator_cannot_activate_unvalidated_experiments_before_spawn_or_mutation() {
     let before = core.inspect().unwrap();
     drop(core);
     let marker = dir.path().join("unexpected-child-spawn");
-    let script = dir.path().join("must-not-run.py");
-    std::fs::write(
-        &script,
-        format!(
-            "from pathlib import Path\nPath({:?}).touch()\n",
-            marker.to_str().unwrap()
-        ),
-    )
-    .unwrap();
     let mut keys: Vec<String> = validated_experiment_manifest()
         .into_iter()
         .map(|d| d.key.as_str().to_owned())
@@ -381,8 +370,8 @@ fn operator_cannot_activate_unvalidated_experiments_before_spawn_or_mutation() {
         let config = KCoreConfig {
             organs: vec![ProcessBinding {
                 key: key.clone(),
-                program: "python3".into(),
-                args: vec![script.to_string_lossy().into_owned()],
+                program: kamimusuhi_testkit::native_peer().into(),
+                args: vec!["marker".to_owned(), marker.to_string_lossy().into_owned()],
                 promotion: PromotionMode::Active,
                 timeout_ms: 100,
             }],

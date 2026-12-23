@@ -58,9 +58,14 @@ fn library_id(number: u128) -> LibraryArtifactId {
 fn bundled_catalog_has_valid_source_hashes_and_line_ranges() {
     let bundled = ResearchCatalog::bundled().unwrap();
     assert!(!bundled.findings.is_empty());
-    bundled
-        .validate_sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .unwrap();
+    // Full experiment sources live in the standalone Takamimusuhi repository.
+    // Validate pinned source hashes whenever the experiment tree is present.
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if let Ok(ext) = std::env::var("TAKAMIMUSUHI_ROOT") {
+        bundled.validate_sources(Path::new(&ext)).unwrap();
+    } else if repo_root.join("experiments").is_dir() {
+        bundled.validate_sources(&repo_root).unwrap();
+    }
     let (_dir, runtime) = runtime();
     bundled.sync(runtime.store()).unwrap();
     let context = bundled

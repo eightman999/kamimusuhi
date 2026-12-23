@@ -1,9 +1,0 @@
-<resources>
-    <string name="app_name">澪</string>
-    <string name="widget_name">澪と話す</string>
-    <color name="portrait">#C7EFEC</color>
-    <style name="Theme.Mio" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F6F8FC</item>
-        <item name="android:fontFamily">sans</item>
-    </style>
-</resources>

@@ -3,18 +3,13 @@ resolver = "3"
 members = [
     "crates/kamimusuhi-core",
     "crates/kamimusuhi-store-sqlite",
+    "crates/kamimusuhi-statements",
     "crates/kamimusuhi-persona-http",
     "crates/kamimusuhi-resource-http",
     "crates/kamimusuhi-testkit",
-    "crates/kamimusuhi-runtime",
-    "crates/kamimusuhi-desktop",
-    "crates/kamimusuhi-resident",
     "crates/kamimusuhi-node",
-    "crates/kamimusuhi-tui",
-    "crates/kamimusuhi-computer-mcp",
-    "crates/kamimusuhi-discord",
-    "crates/kamimusuhi-slack",
-    "crates/kamimusuhi-monitoring",
+    "crates/kamimusuhi-runtime",
+    "crates/kamimusuhi-resident",
 ]
 
 [workspace.package]
@@ -28,6 +23,7 @@ publish = false
 [workspace.dependencies]
 kamimusuhi-core = { path = "crates/kamimusuhi-core" }
 kamimusuhi-store-sqlite = { path = "crates/kamimusuhi-store-sqlite" }
+kamimusuhi-statements = { path = "crates/kamimusuhi-statements" }
 kamimusuhi-persona-http = { path = "crates/kamimusuhi-persona-http" }
 kamimusuhi-resource-http = { path = "crates/kamimusuhi-resource-http" }
 kamimusuhi-testkit = { path = "crates/kamimusuhi-testkit" }
@@ -36,10 +32,6 @@ kamimusuhi-node = { path = "crates/kamimusuhi-node" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"] }
-ratatui = { version = "0.30", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
-crossterm = "0.29"
-unicode-width = "0.2"
 uuid = { version = "1.26", features = ["v4"] }
 sha2 = "0.11"
 rusqlite = { version = "0.43", features = ["bundled"] }

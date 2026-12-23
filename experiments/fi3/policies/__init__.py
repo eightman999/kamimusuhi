@@ -1,1 +1,0 @@
-"""Component→classification policy tables."""

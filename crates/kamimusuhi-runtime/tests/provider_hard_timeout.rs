@@ -22,69 +22,15 @@ use kamimusuhi_runtime::provider_worker::{ProcessDecisionProvider, ProcessLangua
 use kamimusuhi_runtime::{ResourceImplementation, Runtime, RuntimeOptions};
 
 const PROCESS_TIMEOUT: Duration = Duration::from_millis(100);
-// Healthy interpreter/worker startup needs scheduling headroom on busy CI.
+// Healthy worker startup needs scheduling headroom on busy CI.
 const HOST_TIMEOUT: Duration = Duration::from_secs(1);
 const ALL_STOP_TIMEOUT: Duration = Duration::from_millis(250);
 const HEALTHY_TIMEOUT: Duration = Duration::from_secs(5);
 const REPEATED_HANGS: usize = 96;
 
-const FIXTURE: &str = r#"
-import json, os, signal, subprocess, sys, time
-mode, audit, worker = sys.argv[1:]
-def record(kind):
-    with open(audit, 'a', encoding='utf-8') as f:
-        f.write(json.dumps({'pid': os.getpid(), 'kind': kind, 'mode': mode})+'\n')
-        f.flush()
-def trace(stage, size=0):
-    with open(audit+'.trace', 'a', encoding='utf-8') as f:
-        f.write(json.dumps({'pid':os.getpid(),'mode':mode,'stage':stage,'size':size,'at':time.monotonic()})+'\n')
-def hang():
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    record('entered-hang')
-    while True: time.sleep(3600)
-record('root')
-if mode == 'never-read': hang()
-raw = sys.stdin.buffer.readline(1024*1024+1)
-request = json.loads(raw)
-trace('received', len(raw))
-operation = request.get('operation')
-if mode == 'probe':
-    print(json.dumps({'probe': 'usable'}), flush=True)
-    sys.exit(0)
-if mode == 'flood':
-    sys.stdout.write('X'*(2*1024*1024)); sys.stdout.flush(); hang()
-if mode in ('descendant', 'held-stdout'):
-    code = '''import json,os,signal,sys,time
-signal.signal(signal.SIGTERM,signal.SIG_IGN)
-with open(sys.argv[1], 'a') as f:
- f.write(json.dumps({'pid':os.getpid(),'kind':'descendant','mode':sys.argv[2]})+'\\n'); f.flush()
-while True: time.sleep(3600)
-'''
-    subprocess.Popen([sys.executable, '-u', '-c', code, audit, mode])
-    time.sleep(0.025)
-    if mode == 'held-stdout':
-        print(json.dumps({'probe': 'usable'}), flush=True)
-        sys.exit(0)
-    hang()
-if mode == 'hang' or mode == 'hang-'+str(operation): hang()
-if mode == 'hang-repair' and request.get('request',{}).get('persona_input',{}).get('envelope',{}).get('response_guidance'):
-    hang()
-if mode == 'healthy': time.sleep(0.025)
-if operation != 'language': request['config'] = {'backend': 'rule_based'}
-raw = (json.dumps(request)+'\n').encode('utf-8')
-env = os.environ.copy()
-env.pop('TYPESAFE_API_KEY', None)
-env['KAMIMUSUHI_LLM_PROVIDER'] = 'mock'
-trace('delegate')
-result = subprocess.run([worker, 'provider-worker'], input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-trace('complete', len(result.stdout))
-sys.stdout.buffer.write(result.stdout); sys.stdout.buffer.flush()
-sys.exit(result.returncode)
-"#;
-
 struct Fixture {
     _dir: tempfile::TempDir,
-    script: PathBuf,
+    peer: PathBuf,
     audit: PathBuf,
 }
 
@@ -93,22 +39,20 @@ impl Fixture {
         let dir = std::env::var_os("KAMIMUSUHI_PROCESS_TEST_ROOT")
             .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
             .unwrap();
-        let script = dir.path().join("provider.py");
+        let peer = PathBuf::from(kamimusuhi_testkit::native_peer());
         let audit = dir.path().join("children.jsonl");
-        std::fs::write(&script, FIXTURE).unwrap();
         Self {
             _dir: dir,
-            script,
+            peer,
             audit,
         }
     }
 
     fn command(&self, mode: &str) -> ProcessCommand {
         ProcessCommand {
-            program: PathBuf::from("python3"),
+            program: self.peer.clone(),
             args: vec![
-                "-u".to_owned(),
-                self.script.display().to_string(),
+                "provider".to_owned(),
                 mode.to_owned(),
                 self.audit.display().to_string(),
                 env!("CARGO_BIN_EXE_kamimusuhi-runtime").to_owned(),

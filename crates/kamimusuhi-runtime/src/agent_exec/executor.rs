@@ -752,14 +752,16 @@ mod tests {
             .expect("free port")
             .port();
         let spec = ServerSpec {
-            args: ["-m", "http.server", "{port}", "--bind", "127.0.0.1"]
-                .map(str::to_owned)
-                .to_vec(),
+            args: ["listen", "{port}"].map(str::to_owned).to_vec(),
             port,
             attach_args: vec!["--attach".to_owned(), "{url}".to_owned()],
             password_env: Some("SERVER_PASSWORD".to_owned()),
         };
-        let first = ServerSupervisor::new(spec.clone(), "python3".to_owned(), Vec::new());
+        let first = ServerSupervisor::new(
+            spec.clone(),
+            kamimusuhi_testkit::native_peer().to_owned(),
+            Vec::new(),
+        );
         let (args, env) = first.ensure().expect("started");
         assert_eq!(
             args,
@@ -775,7 +777,11 @@ mod tests {
         );
         // Simulate an unclean resident exit: the server is left running.
         std::mem::forget(first);
-        let second = ServerSupervisor::new(spec, "python3".to_owned(), Vec::new());
+        let second = ServerSupervisor::new(
+            spec,
+            kamimusuhi_testkit::native_peer().to_owned(),
+            Vec::new(),
+        );
         assert!(
             second.ensure().is_some(),
             "the orphan is recognised and replaced"
@@ -793,9 +799,7 @@ mod tests {
             .expect("free port")
             .port();
         let spec = ServerSpec {
-            args: ["-m", "http.server", "{port}", "--bind", "127.0.0.1"]
-                .map(str::to_owned)
-                .to_vec(),
+            args: ["listen", "{port}"].map(str::to_owned).to_vec(),
             port,
             attach_args: vec!["--attach".to_owned(), "{url}".to_owned()],
             password_env: None,
@@ -805,14 +809,8 @@ mod tests {
             .arg("30")
             .spawn()
             .expect("owner");
-        let mut server = std::process::Command::new("python3")
-            .args([
-                "-m",
-                "http.server",
-                &port.to_string(),
-                "--bind",
-                "127.0.0.1",
-            ])
+        let mut server = std::process::Command::new(kamimusuhi_testkit::native_peer())
+            .args(["listen", &port.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -821,7 +819,11 @@ mod tests {
         while !port_open(port) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let supervisor = ServerSupervisor::new(spec, "python3".to_owned(), Vec::new());
+        let supervisor = ServerSupervisor::new(
+            spec,
+            kamimusuhi_testkit::native_peer().to_owned(),
+            Vec::new(),
+        );
         std::fs::write(
             supervisor.pidfile(),
             format!("{} {}", server.id(), owner.id()),
