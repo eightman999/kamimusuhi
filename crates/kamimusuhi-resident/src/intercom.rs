@@ -48,6 +48,8 @@ const KEEP_OUTBOX_DONE: usize = 64;
 const MAX_INBOUND: usize = 256;
 const MAX_OUTBOX: usize = 512;
 const MAX_BODY: usize = 32 * 1024;
+const STORAGE_ERROR: &str = "intercom state unavailable";
+const QUEUE_FULL: &str = "outbound queue is full";
 /// Envelope ids / conversation ids are `m-`/`cv-` + node + ms + seq.
 const MAX_ID_CHARS: usize = 128;
 const RELAY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -286,8 +288,22 @@ struct DailyUse {
 /// The persisted view: `current_state/intercom.json`. Accepted-but-unread
 /// inbound envelopes live here too, so a restart does not lose a message
 /// that was already acknowledged to the sender.
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// A failed save before acceptance can be rolled back. After a turn or
+/// delivery, retain the new state in memory and flush it before more work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Storage {
+    #[default]
+    Ready,
+    Unreadable,
+    WriteFailed,
+    Pending,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct State {
+    #[serde(skip)]
+    storage: Storage,
     #[serde(default)]
     inbound: VecDeque<Envelope>,
     #[serde(default)]
@@ -334,10 +350,15 @@ pub struct Intercom {
 
 impl Intercom {
     pub fn load(path: PathBuf, cfg: IntercomConfig, node: String) -> Self {
-        let state: State = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let unreadable = || State {
+            storage: Storage::Unreadable,
+            ..State::default()
+        };
+        let state = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| unreadable()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(_) => unreadable(),
+        };
         Self {
             path,
             node,
@@ -349,7 +370,10 @@ impl Intercom {
         }
     }
 
-    fn persist(&self, s: &mut State) {
+    fn persist(&self, s: &mut State) -> bool {
+        if s.storage == Storage::Unreadable {
+            return false;
+        }
         while s.seen.len() > KEEP_SEEN {
             s.seen.pop_front();
         }
@@ -368,7 +392,7 @@ impl Intercom {
             .filter(|o| o.state != OutState::Queued)
             .count();
         let mut i = 0;
-        while done > KEEP_OUTBOX_DONE && i < s.outbox.len() {
+        while (done > KEEP_OUTBOX_DONE || s.outbox.len() > MAX_OUTBOX) && i < s.outbox.len() {
             if s.outbox[i].state != OutState::Queued {
                 s.outbox.remove(i);
                 done -= 1;
@@ -376,12 +400,27 @@ impl Intercom {
                 i += 1;
             }
         }
-        while s.outbox.len() > MAX_OUTBOX {
-            s.outbox.pop_front();
+        let stored = serde_json::to_vec_pretty(&*s)
+            .is_ok_and(|bytes| atomic_write(&self.path, &bytes).is_ok());
+        s.storage = if stored {
+            Storage::Ready
+        } else {
+            Storage::Pending
+        };
+        stored
+    }
+
+    /// Only make a newly accepted message, send, or operator change visible
+    /// to workers after replacing the state file under the same lock.
+    fn publish(&self, live: &mut State, mut next: State) -> Result<(), String> {
+        if self.persist(&mut next) {
+            *live = next;
+            return Ok(());
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&*s) {
-            let _ = atomic_write(&self.path, &bytes);
+        if live.storage == Storage::Ready {
+            live.storage = Storage::WriteFailed;
         }
+        Err(STORAGE_ERROR.to_owned())
     }
 
     fn next_id(&self, prefix: &str) -> String {
@@ -406,8 +445,8 @@ impl Intercom {
 
     /// Peer → this node (`POST /v1/intercom`). Validates, deduplicates,
     /// queues the turn; the inbound worker runs the dialogue turn itself.
-    /// `accepted:false` answers are permanent — the sender dead-letters
-    /// rather than retrying forever; transport failures stay retriable.
+    /// `dedup:true` acknowledges a previous acceptance. Other
+    /// `accepted:false` answers are permanent refusals.
     pub fn accept(&self, shared: &Shared, env: Envelope) -> (u16, Value) {
         if !self.cfg.enabled {
             return (503, json!({"error": "intercom is disabled"}));
@@ -462,13 +501,14 @@ impl Intercom {
                 json!({"accepted": false, "reason": "hop limit reached"}),
             );
         }
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if s.seen.iter().any(|id| id == &env.id) {
+        let mut live = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if live.seen.iter().any(|id| id == &env.id) {
             return (200, json!({"accepted": false, "dedup": true}));
         }
-        if s.inbound.len() >= MAX_INBOUND {
+        if live.inbound.len() >= MAX_INBOUND {
             return (503, json!({"error": "inbound queue is full"}));
         }
+        let mut s = live.clone();
         let now = unix_now();
         if let Some(conv_id) = env.conversation.clone() {
             if Self::conv_index(&s, &conv_id).is_none() {
@@ -516,6 +556,14 @@ impl Intercom {
                 conv.closed = true;
             }
         }
+        if !crate::dialogue::valid_subject(&format!("sister-{}", env.from))
+            || self.frame_incoming(&s, &env).len() > crate::dialogue::MAX_MESSAGE_BYTES
+        {
+            return (
+                200,
+                json!({"accepted": false, "reason": "outside dialogue limits"}),
+            );
+        }
         let (id, from, conversation, hop, kind, auto) = (
             env.id.clone(),
             env.from.clone(),
@@ -526,8 +574,10 @@ impl Intercom {
         );
         s.seen.push_back(id.clone());
         s.inbound.push_back(env);
-        self.persist(&mut s);
-        drop(s);
+        if let Err(reason) = self.publish(&mut live, s) {
+            return (503, json!({"error": reason}));
+        }
+        drop(live);
         self.changed.notify_all();
         let _ = shared.spool.append_sync(
             JOURNAL,
@@ -557,6 +607,18 @@ impl Intercom {
         // receiver's `accept` verifies, so both ends must agree here.
         peer_token: Option<String>,
     ) -> Result<Value, String> {
+        if s.outbox.len() >= MAX_OUTBOX
+            && s.outbox
+                .iter()
+                .filter(|o| o.state == OutState::Queued)
+                .count()
+                >= MAX_OUTBOX
+        {
+            return Err(QUEUE_FULL.to_owned());
+        }
+        if body.trim().is_empty() || body.len() > MAX_BODY {
+            return Err("body must be 1..32KiB".to_owned());
+        }
         {
             // Scoped: the whole-state borrows below cannot overlap a live
             // `&mut` into s.daily.
@@ -599,7 +661,7 @@ impl Intercom {
         }
         conv.updated_at = now;
         let hop = if auto {
-            conv.hop += 1;
+            conv.hop = conv.hop.saturating_add(1);
             conv.auto_left = conv.auto_left.saturating_sub(1);
             conv.hop
         } else {
@@ -678,9 +740,10 @@ impl Intercom {
         if in_reply_to.as_deref().is_some_and(|r| !valid_id(r)) {
             return Err("invalid in_reply_to id".to_owned());
         }
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let peer_token = peer_token_or_err(shared, to)?;
-        let result = self.queue_locked(
+        let mut live = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = live.clone();
+        let queued = self.queue_locked(
             &mut s,
             by,
             to,
@@ -690,19 +753,17 @@ impl Intercom {
             kind,
             false,
             peer_token,
+        )?;
+        self.publish(&mut live, s)?;
+        drop(live);
+        self.changed.notify_all();
+        let _ = shared.spool.append_sync(
+            JOURNAL,
+            json!({"kind": "queued", "id": queued["queued"], "to": to,
+                   "by": by, "conversation": queued["conversation"],
+                   "message_kind": kind.as_str()}),
         );
-        if let Ok(queued) = &result {
-            self.persist(&mut s);
-            drop(s);
-            self.changed.notify_all();
-            let _ = shared.spool.append_sync(
-                JOURNAL,
-                json!({"kind": "queued", "id": queued["queued"], "to": to,
-                       "by": by, "conversation": queued["conversation"],
-                       "message_kind": kind.as_str()}),
-            );
-        }
-        result
+        Ok(queued)
     }
 
     /// `/status` section.
@@ -723,6 +784,7 @@ impl Intercom {
             .clone();
         json!({
             "enabled": self.cfg.enabled,
+            "storage": s.storage,
             // Includes the envelope whose turn is running, if any.
             "inbound_queued": s.inbound.len(),
             "inbound_in_flight": s.in_flight.as_ref()
@@ -828,7 +890,7 @@ impl Intercom {
     ///
     /// The envelope stays at the head of the durable `inbound` queue for
     /// the whole turn and is removed only when the turn settles (answered,
-    /// requeued once after a 5xx, or `turn_failed`). A crash mid-turn
+    /// requeued once on a pre-dispatch 5xx, or `turn_failed`). A crash mid-turn
     /// therefore leaves it queued and the next start runs it again; the
     /// start count in `in_flight` bounds that to `MAX_TURN_STARTS`.
     fn drain_inbound(&self, shared: &Shared) {
@@ -838,6 +900,9 @@ impl Intercom {
         loop {
             let (env, starts, framed) = {
                 let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if s.storage == Storage::Pending && !self.persist(&mut s) {
+                    break;
+                }
                 let Some(env) = s.inbound.front().cloned() else {
                     break;
                 };
@@ -852,26 +917,37 @@ impl Intercom {
                     // duplicate `dead` line) rather than dropping it unseen.
                     // The whole envelope goes into the record — after this
                     // the journal is the only place the letter survives.
-                    let _ = shared.spool.append_sync(
-                        JOURNAL,
-                        json!({"kind": "dead", "direction": "inbound", "id": env.id,
+                    if shared
+                        .spool
+                        .append_sync(
+                            JOURNAL,
+                            json!({"kind": "dead", "direction": "inbound", "id": env.id,
                                "from": env.from, "conversation": env.conversation,
                                "attempts": starts - 1,
                                "error": format!(
                                    "dialogue turn started {} times without settling",
                                    starts - 1),
                                "envelope": env}),
-                    );
+                        )
+                        .is_err()
+                    {
+                        // The dead letter is the only remaining copy of the
+                        // body. Leave the envelope queued until it is safe.
+                        break;
+                    }
                     let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
                     Self::settle_locked(&mut s, &env.id);
                     self.persist(&mut s);
                     continue;
                 }
-                s.in_flight = Some(InFlight {
+                let previous = s.in_flight.replace(InFlight {
                     id: env.id.clone(),
                     starts,
                 });
-                self.persist(&mut s);
+                if !self.persist(&mut s) {
+                    s.in_flight = previous;
+                    break;
+                }
                 let mut framed = self.frame_incoming(&s, &env);
                 if starts > 1 {
                     framed = format!("{}\n{framed}", Self::redelivery_note(&s, &env, starts));
@@ -900,7 +976,7 @@ impl Intercom {
                     // means the reply could never authenticate, so it is
                     // skipped (journaled) rather than sent unsigned.
                     let peer_token = match peer_token_or_err(shared, &env.from) {
-                        Ok(token) => token,
+                        Ok(token) => Some(token),
                         Err(reason) => {
                             let _ = shared.spool.append_sync(
                                 JOURNAL,
@@ -915,6 +991,7 @@ impl Intercom {
                     // answered — auto-replying would reopen what was shut.
                     let mut closed_here = env.kind == Kind::Close;
                     let mut forwarded = None;
+                    let mut forward_error = None;
                     if !closed_here
                         && let Some(conv_id) = env.conversation.clone()
                         && let Some(i) = Self::conv_index(&s, &conv_id)
@@ -926,20 +1003,23 @@ impl Intercom {
                         } else {
                             Kind::Message
                         };
-                        if !body.is_empty() {
-                            forwarded = self
-                                .queue_locked(
-                                    &mut s,
-                                    "auto",
-                                    &env.from,
-                                    &body,
-                                    Some(conv_id),
-                                    Some(env.id.clone()),
-                                    kind,
-                                    true,
-                                    peer_token,
-                                )
-                                .ok();
+                        if !body.is_empty()
+                            && let Some(peer_token) = peer_token
+                        {
+                            match self.queue_locked(
+                                &mut s,
+                                "auto",
+                                &env.from,
+                                &body,
+                                Some(conv_id),
+                                Some(env.id.clone()),
+                                kind,
+                                true,
+                                peer_token,
+                            ) {
+                                Ok(queued) => forwarded = Some(queued),
+                                Err(reason) => forward_error = Some(reason),
+                            }
                         }
                         closed_here = wants_end;
                     }
@@ -959,15 +1039,16 @@ impl Intercom {
                         JOURNAL,
                         json!({"kind": "answered", "id": env.id, "from": env.from,
                                "conversation": env.conversation,
+                               "task_id": reply["task_id"], "history_saved": reply["history_saved"],
                                "forwarded": forwarded.as_ref().map(|f| f["queued"].clone()),
+                               "forward_error": forward_error,
                                "closed": closed_here}),
                     );
                     if forwarded.is_some() {
                         self.changed.notify_all();
                     }
                 }
-                s5xx if s5xx >= 500 && !env.retried => {
-                    // One retry — the intake record is durable either way.
+                _ if !env.retried && crate::dialogue::retryable_before_dispatch(status, &reply) => {
                     let mut env = env;
                     env.retried = true;
                     let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -983,7 +1064,8 @@ impl Intercom {
                     let _ = shared.spool.append_sync(
                         JOURNAL,
                         json!({"kind": "turn_failed", "id": env.id, "from": env.from,
-                               "conversation": env.conversation, "status": status}),
+                               "conversation": env.conversation, "status": status,
+                               "task_id": reply["task_id"], "dispatched": reply["dispatched"]}),
                     );
                 }
             }
@@ -1029,7 +1111,11 @@ impl Intercom {
         let Some(relay) = &self.cfg.relay else {
             return Err("no relay configured".to_owned());
         };
-        relay_post(relay, "/v1/send", &json!({"to": env.to, "envelope": env})).map(|_| ())
+        let receipt = relay_post(relay, "/v1/send", &json!({"to": env.to, "envelope": env}))?;
+        if receipt["seq"].as_u64().unwrap_or_default() == 0 {
+            return Err("missing relay sequence number".to_owned());
+        }
+        Ok(())
     }
 
     /// Deliver due outbox entries once: direct POST, then the relay
@@ -1037,7 +1123,10 @@ impl Intercom {
     fn drain_outbox(&self, shared: &Shared) {
         let now = unix_now();
         let due: Vec<String> = {
-            let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if s.storage == Storage::Pending && !self.persist(&mut s) {
+                return;
+            }
             s.outbox
                 .iter()
                 .filter(|o| o.state == OutState::Queued && o.next_at <= now)
@@ -1047,6 +1136,9 @@ impl Intercom {
         for id in due {
             let env = {
                 let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if s.storage == Storage::Pending {
+                    return;
+                }
                 match s.outbox.iter().find(|o| o.envelope.id == id) {
                     Some(o) if o.state == OutState::Queued => o.envelope.clone(),
                     _ => continue,
@@ -1054,6 +1146,9 @@ impl Intercom {
             };
             let outcome = match self.deliver_direct(shared, &env) {
                 Ok(via) => Ok(via.to_owned()),
+                // A relay is a transport fallback. A peer's explicit
+                // refusal must never be routed around or marked as sent.
+                Err(e) if permanent_refusal(&e) => Err(e),
                 Err(e) => match self.relay_send(&env) {
                     Ok(()) => Ok("relay".to_owned()),
                     Err(relay_err) => Err(format!("{e}; relay: {relay_err}")),
@@ -1079,8 +1174,7 @@ impl Intercom {
                     );
                 }
                 Err(e) => {
-                    let permanent =
-                        e.starts_with("rejected:") || e.starts_with("no peer in config");
+                    let permanent = permanent_refusal(&e);
                     let o = &mut s.outbox[index];
                     o.attempts += 1;
                     o.last_error = Some(e.clone());
@@ -1118,39 +1212,75 @@ impl Intercom {
         )?;
         let mut ingested = 0usize;
         let mut upto = cursor;
-        for message in reply["messages"].as_array().into_iter().flatten() {
-            let seq = message["seq"].as_u64().unwrap_or(0);
+        let mut blocked = None;
+        let messages = reply["messages"].as_array().ok_or("invalid relay inbox")?;
+        // The relay's cumulative ack deletes everything through `upto`.
+        // Verify ordering before ingesting or acknowledging any entry.
+        let mut previous = cursor;
+        for message in messages {
+            let seq = message["seq"]
+                .as_u64()
+                .ok_or("missing relay sequence number")?;
+            if seq <= previous {
+                return Err("unordered relay sequence numbers".to_owned());
+            }
+            previous = seq;
+        }
+        for message in messages {
+            let seq = message["seq"].as_u64().expect("sequence checked");
             match serde_json::from_value::<Envelope>(message["envelope"].clone()) {
                 Ok(env) => {
-                    // accept() deduplicates: redelivery after a crash
-                    // between ingest and ack is safe. A non-200 (e.g.
-                    // inbound queue full) leaves this and everything
-                    // behind it for the next poll.
-                    if self.accept(shared, env).0 != 200 {
+                    let (status, receipt) = self.accept(shared, env);
+                    if status != 200 {
+                        // A configuration or storage problem may be
+                        // repairable. Leave this and later entries intact.
+                        blocked = Some(status);
                         break;
                     }
-                    ingested += 1;
-                    upto = upto.max(seq);
+                    if receipt["accepted"] == true {
+                        ingested += 1;
+                    } else if receipt["dedup"] != true {
+                        shared
+                            .spool
+                            .append_sync(
+                                JOURNAL,
+                                json!({"kind": "dropped", "reason": "relay envelope refused",
+                                   "status": status, "seq": seq}),
+                            )
+                            .map_err(|_| "cannot record relay refusal")?;
+                    }
+                    upto = seq;
                 }
                 Err(_) => {
                     // Poisoned entry: drop it past the cursor so it does
                     // not block the mailbox forever.
-                    let _ = shared.spool.append_sync(
-                        JOURNAL,
-                        json!({"kind": "dropped", "reason": "malformed relay entry",
+                    shared
+                        .spool
+                        .append_sync(
+                            JOURNAL,
+                            json!({"kind": "dropped", "reason": "malformed relay entry",
                                "seq": seq}),
-                    );
-                    upto = upto.max(seq);
+                        )
+                        .map_err(|_| "cannot record malformed relay entry")?;
+                    upto = seq;
                 }
             }
         }
         if upto > cursor {
-            relay_post(relay, "/v1/ack", &json!({"node": self.node, "upto": upto}))?;
+            let ack = relay_post(relay, "/v1/ack", &json!({"node": self.node, "upto": upto}))?;
+            if ack["ok"] != true {
+                return Err("missing relay acknowledgement".to_owned());
+            }
             let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
             s.relay_cursor = upto;
-            self.persist(&mut s);
+            if !self.persist(&mut s) {
+                return Err(STORAGE_ERROR.to_owned());
+            }
         }
-        Ok(ingested)
+        match blocked {
+            Some(status) => Err(format!("relay intake paused (HTTP {status})")),
+            None => Ok(ingested),
+        }
     }
 
     fn relay_loop(&self, shared: &Shared, relay: RelayConfig) {
@@ -1170,7 +1300,12 @@ impl Intercom {
         loop {
             self.drain_inbound(shared);
             let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            drop(self.changed.wait(s).unwrap_or_else(|p| p.into_inner()));
+            // Bound the wait even if a sender notified just before we took
+            // the lock, or a failed disk write needs another attempt.
+            let _ = self
+                .changed
+                .wait_timeout(s, Duration::from_secs(5))
+                .unwrap_or_else(|p| p.into_inner());
         }
     }
 
@@ -1183,6 +1318,17 @@ impl Intercom {
                 .wait_timeout(s, Duration::from_secs(5))
                 .unwrap_or_else(|p| p.into_inner());
         }
+    }
+}
+
+fn permanent_refusal(error: &str) -> bool {
+    error.starts_with("rejected:") || error.starts_with("no peer in config")
+}
+
+fn send_error_status(error: &str) -> u16 {
+    match error {
+        STORAGE_ERROR | QUEUE_FULL => 503,
+        _ => 400,
     }
 }
 
@@ -1225,11 +1371,10 @@ fn relay_post(relay: &RelayConfig, suffix: &str, body: &Value) -> Result<Value, 
         &TrustAnchors::Webpki,
     )
     .map_err(|e| crate::probes::describe(&e))?;
-    let value: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
     if response.is_success() {
-        Ok(value)
+        serde_json::from_str(&response.body).map_err(|_| "invalid relay response".to_owned())
     } else {
-        Err(format!("HTTP {}: {value}", response.status))
+        Err(format!("relay HTTP {}", response.status))
     }
 }
 
@@ -1315,7 +1460,7 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
                 kind,
             ) {
                 Ok(v) => (200, v),
-                Err(e) => (400, json!({"error": e})),
+                Err(e) => (send_error_status(&e), json!({"error": e})),
             }
         }
         "open" => {
@@ -1330,7 +1475,8 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
                 .as_u64()
                 .unwrap_or(ic.cfg.auto_reply_turns)
                 .clamp(1, ic.cfg.max_hops.max(1));
-            let mut s = ic.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut live = ic.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut s = live.clone();
             let now = unix_now();
             let conv_id = s
                 .conversations
@@ -1357,8 +1503,10 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
             s.conversations[i].auto_left = s.conversations[i].auto_left.max(turns);
             s.conversations[i].closed = false;
             s.conversations[i].updated_at = now;
-            ic.persist(&mut s);
-            drop(s);
+            if let Err(reason) = ic.publish(&mut live, s) {
+                return (503, json!({"error": reason}));
+            }
+            drop(live);
             let _ = shared.spool.append_sync(
                 JOURNAL,
                 json!({"kind": "opened", "conversation": conv_id, "peer": peer,
@@ -1381,7 +1529,7 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
                     Ok(v) => v,
                     Err(e) => {
                         return (
-                            400,
+                            send_error_status(&e),
                             json!({"error": e, "conversation": conv_id, "opened": true}),
                         );
                     }
@@ -1396,13 +1544,16 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
         "close" => {
             let id = text("id");
             let peer = {
-                let mut s = ic.state.lock().unwrap_or_else(|p| p.into_inner());
+                let mut live = ic.state.lock().unwrap_or_else(|p| p.into_inner());
+                let mut s = live.clone();
                 match Intercom::conv_index(&s, &id) {
                     Some(i) => {
                         s.conversations[i].closed = true;
                         s.conversations[i].updated_at = unix_now();
                         let peer = s.conversations[i].peer.clone();
-                        ic.persist(&mut s);
+                        if let Err(reason) = ic.publish(&mut live, s) {
+                            return (503, json!({"error": reason}));
+                        }
                         peer
                     }
                     None => return (404, json!({"error": "no conversation with that id"})),
@@ -1414,14 +1565,21 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
             );
             // Optional final words travel as a close envelope.
             let body = request["body"].as_str().unwrap_or("");
-            if !body.is_empty() {
-                let _ = ic.queue_send(shared, by, &peer, body, Some(id.clone()), None, Kind::Close);
+            if !body.is_empty()
+                && let Err(e) =
+                    ic.queue_send(shared, by, &peer, body, Some(id.clone()), None, Kind::Close)
+            {
+                return (
+                    send_error_status(&e),
+                    json!({"error": e, "closed": id, "sent": false}),
+                );
             }
             (200, json!({"ok": true, "closed": id}))
         }
         "retry" => {
             let id = text("id");
-            let mut s = ic.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut live = ic.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut s = live.clone();
             let mut n = 0u64;
             for o in s.outbox.iter_mut() {
                 if o.state == OutState::Dead && (id.is_empty() || o.envelope.id == id) {
@@ -1431,8 +1589,10 @@ pub fn handle(shared: &Shared, request: &Value, by: &str) -> (u16, Value) {
                     n += 1;
                 }
             }
-            ic.persist(&mut s);
-            drop(s);
+            if let Err(reason) = ic.publish(&mut live, s) {
+                return (503, json!({"error": reason}));
+            }
+            drop(live);
             ic.changed.notify_all();
             (200, json!({"ok": true, "requeued": n}))
         }
@@ -1474,7 +1634,7 @@ pub fn tool(shared: &Shared, name: &str, request: &Value) -> (u16, Value) {
                 Ok(v) => (
                     200,
                     json!({"ok": true, "result": v,
-                           "note": "queued for delivery — retried until the peer answers"}),
+                           "note": "queued for delivery; peer acceptance and reply are not yet confirmed"}),
                 ),
                 Err(e) => (200, json!({"ok": false, "error": e})),
             }
@@ -1707,6 +1867,137 @@ mod tests {
     }
 
     #[test]
+    fn state_write_failure_does_not_acknowledge_or_leak_an_uncommitted_queue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (shared, _) = shared_with(dir.path(), "exit 1", json!({}));
+        let ic = &shared.intercom;
+        let obstruction = ic
+            .path
+            .with_extension(format!("tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&obstruction).unwrap();
+        let (status, body) = ic.accept(&shared, envelope("m-1", "hello"));
+        assert_eq!(status, 503);
+        assert!(body.get("accepted").is_none());
+        for request in [
+            json!({"action": "send", "to": "mac", "body": "hello"}),
+            json!({"action": "open", "peer": "mac"}),
+        ] {
+            assert_eq!(handle(&shared, &request, "operator").0, 503);
+        }
+        let state = ic.summary();
+        assert_eq!(state["storage"], "write_failed");
+        assert_eq!(state["inbound_queued"], 0);
+        assert_eq!(state["outbox"]["queued"], 0);
+        assert_eq!(state["conversations"], json!([]));
+        assert_eq!(state["daily"], json!({}));
+        assert!(intercom_journal(&shared).is_empty());
+        std::fs::remove_dir(&obstruction).unwrap();
+        assert_eq!(
+            ic.accept(&shared, envelope("m-1", "hello")).1["accepted"],
+            true
+        );
+        assert_eq!(ic.summary()["storage"], "ready");
+        // If the start marker cannot be saved, never run the turn.
+        std::fs::create_dir(&obstruction).unwrap();
+        ic.drain_inbound(&shared);
+        assert_eq!(shared.dialogue_hosts.total_spawns(), 0);
+        assert_eq!(ic.summary()["storage"], "pending");
+        assert!(ic.summary()["inbound_in_flight"].is_null());
+        assert_eq!(state_json(dir.path())["inbound"][0]["id"], "m-1");
+        std::fs::remove_dir(&obstruction).unwrap();
+        ic.drain_inbound(&shared);
+        assert_eq!(ic.summary()["inbound_queued"], 0);
+        assert_eq!(ic.summary()["storage"], "ready");
+    }
+
+    #[test]
+    fn unreadable_state_is_preserved_on_receive_and_operator_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("current_state/intercom.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let damaged = b"{\"outbox\":[";
+        std::fs::write(&path, damaged).unwrap();
+        let (shared, _) = shared_with(dir.path(), "exit 1", json!({}));
+        assert_eq!(shared.intercom.summary()["storage"], "unreadable");
+        assert_eq!(
+            shared.intercom.accept(&shared, envelope("m-1", "hi")).0,
+            503
+        );
+        assert_eq!(
+            handle(&shared, &json!({"action":"retry"}), "operator").0,
+            503
+        );
+        assert_eq!(std::fs::read(path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn framed_input_must_fit_before_the_envelope_is_accepted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (shared, _) = shared_with(dir.path(), "exit 1", json!({}));
+        let mut env = envelope("m-1", &"あ".repeat(crate::dialogue::MAX_MESSAGE_BYTES / 3));
+        env.conversation = Some("cv-1".to_owned());
+        let (status, reply) = shared.intercom.accept(&shared, env.clone());
+        assert_eq!(status, 200);
+        assert_eq!(reply["accepted"], false);
+        assert_eq!(shared.intercom.summary()["conversations"], json!([]));
+        env.body = "short".to_owned();
+        assert_eq!(shared.intercom.accept(&shared, env).1["accepted"], true);
+    }
+
+    #[test]
+    fn a_full_outbox_retains_the_oldest_queued_message() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (shared, _) = shared_with(dir.path(), "exit 1", json!({}));
+        let ic = &shared.intercom;
+        let send = || ic.queue_send(&shared, "operator", "mac", "hi", None, None, Kind::Message);
+        let first = send().unwrap();
+        {
+            let mut state = ic.state.lock().unwrap();
+            let template = state.outbox[0].clone();
+            for n in 1..MAX_OUTBOX {
+                let mut entry = template.clone();
+                entry.envelope.id = format!("m-{n}");
+                state.outbox.push_back(entry);
+            }
+            assert!(ic.persist(&mut state));
+        }
+        assert_eq!(send().unwrap_err(), QUEUE_FULL);
+        ic.state.lock().unwrap().outbox[MAX_OUTBOX - 1].state = OutState::Sent;
+        let next = send().unwrap();
+        let state = state_json(dir.path());
+        assert_eq!(state["outbox"].as_array().unwrap().len(), MAX_OUTBOX);
+        assert_eq!(state["outbox"][0]["envelope"]["id"], first["queued"]);
+        assert_eq!(
+            state["outbox"][MAX_OUTBOX - 1]["envelope"]["id"],
+            next["queued"]
+        );
+    }
+
+    #[test]
+    fn missing_peer_secret_after_restart_never_queues_an_unsigned_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (shared, _) = shared_with(dir.path(), "exit 1", json!({}));
+        let mut env = envelope("m-1", "hi");
+        env.conversation = Some("cv-1".to_owned());
+        env.auto_left = 2;
+        assert_eq!(shared.intercom.accept(&shared, env).1["accepted"], true);
+        drop(shared);
+        let (shared, _) = shared_with(
+            dir.path(),
+            "IFS= read -r frame; printf '%s\\n' '{\"response\":\"ok\",\"turn_id\":\"t1\"}'",
+            json!({"peers":[{"id":"mac","role":"cognition","url":"http://127.0.0.1:1",
+                            "token_env":"KAMIMUSUHI_TEST_UNSET_INTERCOM_6B7D"}]}),
+        );
+        shared.intercom.drain_inbound(&shared);
+        assert_eq!(shared.intercom.summary()["outbox"]["queued"], 0);
+        assert!(
+            intercom_journal(&shared)
+                .iter()
+                .any(|r| r["kind"] == "auto_reply_skipped")
+        );
+    }
+
+    #[test]
     fn inbound_turn_auto_replies_within_budget() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (shared, _) = shared_with(
@@ -1817,7 +2108,7 @@ mod tests {
     fn outbox_delivers_direct_and_dead_letters_rejections() {
         let dir = tempfile::tempdir().expect("tempdir");
         let accept = |_: &str| (200, r#"{"accepted": true}"#);
-        let (url, rx, server) = json_server(2, accept);
+        let (url, rx, server) = json_server(1, accept);
         let (shared, _) = shared_with(
             dir.path(),
             "exit 0",
@@ -1846,15 +2137,19 @@ mod tests {
             .expect("peer got the POST");
         assert!(request.contains("/v1/intercom"), "{request}");
         assert!(request.contains("ping"), "{request}");
-        let _ = server;
+        server.join().unwrap();
 
         // A peer that refuses permanently dead-letters without retrying.
         let reject = |_: &str| (200, r#"{"accepted": false, "reason": "hop limit reached"}"#);
-        let (url, _rx2, _s2) = json_server(1, reject);
+        let (url, _rx2, s2) = json_server(1, reject);
+        let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+        relay.set_nonblocking(true).unwrap();
+        let relay_url = format!("http://{}", relay.local_addr().unwrap());
         let (shared2, _) = shared_with(
             dir.path().join("two").as_path(),
             "exit 0",
-            json!({"peers": [{"id": "mac", "role": "cognition", "url": url}]}),
+            json!({"peers": [{"id": "mac", "role": "cognition", "url": url}],
+                   "intercom": {"relay": {"url": relay_url, "token_env": "PATH"}}}),
         );
         shared2
             .intercom
@@ -1869,6 +2164,11 @@ mod tests {
             )
             .expect("queued");
         shared2.intercom.drain_outbox(&shared2);
+        s2.join().unwrap();
+        assert_eq!(
+            relay.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         let s = shared2.intercom.state.lock().expect("state");
         assert_eq!(s.outbox[0].state, OutState::Dead);
     }
@@ -1916,6 +2216,60 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("relay got the POST");
         assert!(request.contains("Bearer "), "{request}");
+    }
+
+    #[test]
+    fn relay_requires_receipts_and_preserves_the_cursor_after_a_failed_ack() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (url, _rx, server) = json_server(3, |request| {
+            if request.contains("/v1/inbox") {
+                (
+                    200,
+                    r#"{"messages":[{"seq":4,"envelope":{"id":"m-4","from":"mac","to":"pi","body":"hi"}}]}"#,
+                )
+            } else {
+                (200, r#"{"ok":false}"#)
+            }
+        });
+        let (shared, _) = shared_with(
+            dir.path(),
+            "exit 0",
+            json!({
+                "intercom": {"relay": {"url": url, "token_env": "PATH"}},
+            }),
+        );
+        let relay = shared.config.intercom.relay.as_ref().unwrap();
+        let ic = &shared.intercom;
+        assert!(ic.relay_send(&envelope("m-3", "hi")).is_err());
+        assert!(ic.poll_relay(&shared, relay).is_err());
+        server.join().unwrap();
+        assert_eq!(ic.summary()["relay"]["cursor"], 0);
+        assert_eq!(ic.summary()["inbound_queued"], 1);
+        assert_eq!(ic.accept(&shared, envelope("m-4", "hi")).1["dedup"], true);
+    }
+
+    #[test]
+    fn relay_does_not_acknowledge_an_unordered_batch_or_failed_intake() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (index, inbox) in [
+            r#"{"messages":[{"seq":3},{"seq":2}]}"#,
+            r#"{"messages":[{"seq":3,"envelope":{"id":"m-3","from":"mac","to":"pi","body":"hi"}}]}"#,
+        ].into_iter().enumerate() {
+            let (url, _rx, server) = json_server(1, move |_| (200, inbox));
+            let (shared, _) = shared_with(&dir.path().join(index.to_string()), "exit 0", json!({
+                "intercom": {"relay": {"url": url, "token_env": "PATH"}},
+            }));
+            let ic = &shared.intercom;
+            let relay = shared.config.intercom.relay.as_ref().unwrap();
+            if index == 1 {
+                std::fs::create_dir_all(&ic.path).unwrap();
+            }
+            let error = ic.poll_relay(&shared, relay).unwrap_err();
+            assert!(error.contains(if index == 0 { "unordered" } else { "503" }));
+            server.join().unwrap();
+            assert_eq!(ic.summary()["relay"]["cursor"], 0);
+            assert_eq!(ic.summary()["inbound_queued"], 0);
+        }
     }
 
     #[test]
@@ -2050,19 +2404,22 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_turn_settles_the_envelope_and_clears_in_flight() {
+    fn a_lost_reply_settles_the_envelope_without_replaying_the_turn() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let (shared, _) = shared_with(dir.path(), "exit 1", json!({}));
+        let (shared, _) = shared_with(dir.path(), "IFS= read -r frame; exit 1", json!({}));
         shared.intercom.accept(&shared, envelope("m-1", "hi"));
         shared.intercom.drain_inbound(&shared);
+        assert_eq!(shared.dialogue_hosts.total_spawns(), 1);
         let state = state_json(dir.path());
         assert_eq!(state["inbound"], json!([]), "{state}");
         assert!(state.get("in_flight").is_none(), "{state}");
-        assert!(
-            intercom_journal(&shared)
-                .iter()
-                .any(|r| r["kind"] == json!("turn_failed") && r["id"] == json!("m-1"))
-        );
+        let failures: Vec<_> = intercom_journal(&shared)
+            .into_iter()
+            .filter(|r| r["kind"] == "turn_failed" && r["id"] == "m-1")
+            .collect();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0]["task_id"].is_string());
+        assert!(failures[0]["dispatched"].is_null());
     }
 
     #[test]

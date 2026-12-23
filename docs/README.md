@@ -1,5 +1,9 @@
 # Kamimusuhi Docs
 
+[日本語 README](../README.md) · [English](../README.en.md) · [Wiki ガイド](../deepwiki/README.md) · [ローカル起動](../deepwiki/02-quickstart.md) · [診断と復旧](../deepwiki/09-operations.md) · [V1 の確認項目](../deepwiki/11-v1-readiness.md)
+
+For current commands, start with the [local demo](../scripts/demo-local.py) and [HTTP reference](../deepwiki/03-api-reference.md). Dated reports and the [long-form design history](./README-full.md) describe the revisions they tested.
+
 This directory is a **living knowledge base** for the Kamimusuhi project.
 
 Research, implementation findings, useful external projects, benchmark results, and architecture decisions should be written down here rather than remaining only in chat history.

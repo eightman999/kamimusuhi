@@ -326,6 +326,13 @@ pub fn render(status: &Value) -> (String, bool) {
         s(node.get("local_llm")),
     );
     let _ = writeln!(out, "{self_line}");
+    if status["intercom"]["enabled"] == true
+        && let Some(storage) = status["intercom"]["storage"].as_str()
+        && storage != "ready"
+    {
+        all_ok = false;
+        let _ = writeln!(out, "  [{}] intercom storage={storage}", mark(false));
+    }
     if let Some(peers) = status["peers"].as_object() {
         for (id, peer) in peers {
             let ok = peer["healthy"].as_bool().unwrap_or(false);
@@ -461,24 +468,25 @@ pub fn render(status: &Value) -> (String, bool) {
         let _ = writeln!(out, "NAS  [----] not configured (spool only)");
     }
 
-    // HAI.
-    let _ = writeln!(out);
-    let hai_tier = &routing["tiers"]["hai"];
-    let hai_ok = hai_tier["healthy"].as_bool().unwrap_or(false);
-    let account = &status["hai_account"];
-    let _ = writeln!(
-        out,
-        "HAI  [{}] api latency={}ms  balance={} JPY{}",
-        mark(hai_ok),
-        s(hai_tier.get("latency_ms")),
-        s(account["detail"].get("balance_jpy")),
-        if account["detail"]["low_balance"].as_bool().unwrap_or(false) {
-            "  (LOW)"
-        } else {
-            ""
-        }
-    );
-    all_ok &= hai_ok;
+    // HAI is optional. A local-only node does not have a missing dependency.
+    if let Some(hai_tier) = routing["tiers"].get("hai") {
+        let _ = writeln!(out);
+        let hai_ok = hai_tier["healthy"].as_bool().unwrap_or(false);
+        let account = &status["hai_account"];
+        let _ = writeln!(
+            out,
+            "HAI  [{}] api latency={}ms  balance={} JPY{}",
+            mark(hai_ok),
+            s(hai_tier.get("latency_ms")),
+            s(account["detail"].get("balance_jpy")),
+            if account["detail"]["low_balance"].as_bool().unwrap_or(false) {
+                "  (LOW)"
+            } else {
+                ""
+            }
+        );
+        all_ok &= hai_ok;
+    }
 
     let kcore = &status["kcore"];
     if !kcore.is_null() {
@@ -805,6 +813,38 @@ mod tests {
         );
         // Unreported → no label at all.
         assert_eq!(route_cache_label(&json!({"prompt_tokens": 100})), None);
+    }
+
+    #[test]
+    fn intercom_storage_degrades_an_enabled_node_only() {
+        let mut status = json!({"routing": {
+            "active_primary":"local", "tiers":{"local":{"healthy":true}}
+        }, "intercom":{"enabled":true, "storage":"ready"}});
+        assert!(render(&status).1);
+        for problem in ["unreadable", "pending", "write_failed"] {
+            status["intercom"]["storage"] = json!(problem);
+            let (text, ok) = render(&status);
+            assert!(!ok);
+            assert!(text.contains(problem));
+        }
+        status["intercom"]["enabled"] = json!(false);
+        assert!(render(&status).1);
+    }
+
+    #[test]
+    fn local_node_does_not_require_a_hai_subscription() {
+        let mut status = json!({"routing":{
+            "active_primary":"local", "tiers":{"local":{"healthy":true}}
+        }});
+        let (text, ok) = render(&status);
+        assert!(ok);
+        assert!(!text.contains("HAI  ["));
+        status["routing"]["tiers"]["hai"] = json!({"healthy": false});
+        assert!(!render(&status).1);
+        status["routing"]["tiers"]["hai"]["healthy"] = json!(true);
+        assert!(render(&status).1);
+        status["routing"]["active_primary"] = Value::Null;
+        assert!(!render(&status).1);
     }
 
     #[test]

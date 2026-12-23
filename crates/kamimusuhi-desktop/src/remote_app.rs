@@ -1,7 +1,7 @@
 //! Resident-mode window: conversation with the always-on individual, its
 //! approval queue, system status and tool catalog.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use crate::ui_helpers::{
     Toast, centered_column, filter_chip, fmt_ts_compact, handle_zoom_shortcuts, icon_button,
     nav_item, render_markdown, section_header, show_toast, small_colored,
 };
-use kamimusuhi_resident::remote::{RemoteCommand, RemoteConfig, RemoteEvent};
+use kamimusuhi_resident::remote::{RemoteCommand, RemoteConfig, RemoteEvent, receipt_notice};
 
 /// The individual accepts at most this much per turn (runtime contract).
 const MAX_INPUT_BYTES: usize = kamimusuhi_runtime::dialogue::MAX_INPUT_BYTES;
@@ -155,6 +155,7 @@ struct RemoteApp {
     subject: String,
     subjects: Vec<String>,
     subject_draft: String,
+    drafts: HashMap<String, String>,
     history_subject: Option<String>,
     configured_url: Option<String>,
     url_draft: String,
@@ -242,6 +243,7 @@ impl RemoteApp {
             subject,
             subjects: Vec::new(),
             subject_draft: String::new(),
+            drafts: HashMap::new(),
             history_subject: None,
             configured_url: initial_url,
             url_draft,
@@ -331,21 +333,16 @@ impl RemoteApp {
                 at: turn["ts"].as_str().map(str::to_owned),
                 subject: subj,
             });
-            let response = turn["response"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| {
-                    turn["error"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|e| format!("⚠ {e}"))
-                })
-                .unwrap_or_default();
-            if !response.is_empty() {
+            if let Some(text) = turn["response"].as_str().filter(|s| !s.is_empty()) {
                 self.entries.push(Entry::Assistant {
-                    text: response,
+                    text: text.to_owned(),
                     meta: Some(turn.clone()),
+                });
+            }
+            if let Some(text) = receipt_notice(turn) {
+                self.entries.push(Entry::Notice {
+                    text: text.into(),
+                    color: pal::red(),
                 });
             }
         }
@@ -362,13 +359,50 @@ impl RemoteApp {
         if trimmed.is_empty() || trimmed == self.subject {
             return;
         }
-        self.subject = trimmed.clone();
+        if self.busy_since.is_some() {
+            self.error = Some("応答を待ってから会話を切り替えてください。".into());
+            return;
+        }
+        if !matches!(trimmed.as_str(), "*" | "all")
+            && !kamimusuhi_resident::dialogue::valid_subject(&trimmed)
+        {
+            self.error = Some(
+                "会話名は先頭を半角英数字にし、半角英数字と . _ - を64文字以内で使ってください。"
+                    .into(),
+            );
+            return;
+        }
+        if self
+            .commands
+            .send(RemoteCommand::SwitchSubject(trimmed.clone()))
+            .is_err()
+        {
+            self.error = Some("通信ワーカーが停止しています。".into());
+            return;
+        }
+        if !self.input.is_empty() {
+            self.drafts
+                .insert(self.subject.clone(), std::mem::take(&mut self.input));
+        }
+        self.input = self.drafts.remove(&trimmed).unwrap_or_default();
+        self.subject = trimmed;
         self.subject_draft.clear();
+        self.entries.clear();
+        self.history_subject = None;
+        self.memory = None;
+        self.self_notes = None;
+        self.last_failed_text = None;
+        self.history_cursor = None;
+        self.sent_history.clear();
+        self.chat_filter.clear();
         self.error = None;
-        let _ = self.commands.send(RemoteCommand::SwitchSubject(trimmed));
     }
 
     fn reconnect(&mut self, url_override: Option<String>) {
+        if self.busy_since.is_some() {
+            self.error = Some("応答待ちです。再接続の前に送信結果を確認してください。".into());
+            return;
+        }
         let _ = self.commands.send(RemoteCommand::Shutdown);
         self.configured_url = url_override.filter(|u| !u.trim().is_empty());
         self.url_draft = self.configured_url.as_deref().unwrap_or("").to_owned();
@@ -389,25 +423,41 @@ impl RemoteApp {
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                RemoteEvent::Connected { url, history } => {
+                RemoteEvent::Connected { url } => {
                     self.url = Some(url);
                     self.error = None;
-                    self.history_subject = Some(self.subject.clone());
-                    self.load_history_entries(&history);
                 }
                 RemoteEvent::History {
                     subject,
                     subjects,
                     turns,
+                    warning,
                 } => {
-                    self.subjects = subjects;
-                    if self.history_subject.as_deref() != Some(subject.as_str()) {
-                        self.subject = subject.clone();
-                        self.history_subject = Some(subject);
+                    if self.subject != subject || self.history_subject.is_some() {
+                        continue;
+                    }
+                    if !subjects.is_empty() || warning.is_none() {
+                        self.subjects = subjects;
+                    }
+                    self.history_subject = Some(subject);
+                    if !turns.is_empty() || warning.is_none() {
                         self.load_history_entries(&turns);
                     }
+                    if let Some(text) = warning {
+                        self.entries.push(Entry::Notice {
+                            text: text.into(),
+                            color: pal::red(),
+                        });
+                    }
                 }
-                RemoteEvent::Memory { memory, self_notes } => {
+                RemoteEvent::Memory {
+                    subject,
+                    memory,
+                    self_notes,
+                } => {
+                    if self.subject != subject {
+                        continue;
+                    }
                     if let Some(m) = memory {
                         self.memory = Some(m);
                     }
@@ -415,14 +465,33 @@ impl RemoteApp {
                         self.self_notes = Some(n);
                     }
                 }
-                RemoteEvent::Reply(reply) => {
+                RemoteEvent::Reply { subject, result } => {
+                    if self.subject != subject {
+                        continue;
+                    }
                     self.busy_since = None;
+                    let reply = match result {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            self.error = Some(format!(
+                                "応答に失敗しました。再送前にタスクと履歴を確認してください。{error}"
+                            ));
+                            continue;
+                        }
+                    };
                     self.error = None;
                     self.last_failed_text = None;
+                    let warning = receipt_notice(&reply);
                     self.entries.push(Entry::Assistant {
                         text: reply["response"].as_str().unwrap_or("").to_owned(),
                         meta: Some(reply),
                     });
+                    if let Some(text) = warning {
+                        self.entries.push(Entry::Notice {
+                            text: text.into(),
+                            color: pal::red(),
+                        });
+                    }
                 }
                 RemoteEvent::Status(status) => {
                     self.status = Some(status);
@@ -505,9 +574,6 @@ impl RemoteApp {
                     self.last_decisions.truncate(10);
                 }
                 RemoteEvent::Error(message) => {
-                    if message.starts_with("応答") {
-                        self.busy_since = None;
-                    }
                     // A failed request of the coding surface is shown there.
                     if !self.coding.on_error(&message) {
                         if self.mode == Mode::Coding || self.view != View::Chat {
@@ -543,11 +609,23 @@ impl RemoteApp {
             );
             return false;
         }
-        if text.is_empty() || self.busy_since.is_some() || self.url.is_none() {
+        if text.is_empty()
+            || self.busy_since.is_some()
+            || self.url.is_none()
+            || self.history_subject.is_none()
+        {
             return false;
         }
         if text.len() > MAX_INPUT_BYTES {
             self.error = Some(format!("入力が {MAX_INPUT_BYTES} bytes を超えています。"));
+            return false;
+        }
+        if self
+            .commands
+            .send(RemoteCommand::Send { text: text.clone() })
+            .is_err()
+        {
+            self.error = Some("通信ワーカーが停止しています。下書きは保持しました。".into());
             return false;
         }
         if self.sent_history.last().map(String::as_str) != Some(text.as_str()) {
@@ -565,10 +643,6 @@ impl RemoteApp {
         self.error = None;
         self.scroll_chat_bottom = true;
         self.busy_since = Some(Instant::now());
-        if self.commands.send(RemoteCommand::Send { text }).is_err() {
-            self.busy_since = None;
-            self.error = Some("通信ワーカーが停止しています。".to_owned());
-        }
         true
     }
 
@@ -1395,12 +1469,15 @@ impl RemoteApp {
                 let wildcard = matches!(self.subject.as_str(), "*" | "all");
                 let can_send = self.busy_since.is_none()
                     && self.url.is_some()
+                    && self.history_subject.is_some()
                     && !wildcard
                     && !self.input.trim().is_empty();
                 let hint = if wildcard {
                     "全 subject 横断表示中 — 送信するには上のプルダウンから具体的な subject を選択してください"
                 } else if self.url.is_none() {
                     "未接続（下書きのみ可能 — 右上の「↻」または ⌘R で接続）"
+                } else if self.history_subject.is_none() {
+                    "会話の履歴を確認しています…"
                 } else if self.busy_since.is_some() {
                     "応答待ち中… 次のメッセージを下書きできます"
                 } else if self.send_on_enter {
@@ -6941,6 +7018,79 @@ impl RemoteApp {
                     response.on_hover_text(t["title"].as_str().unwrap_or(""));
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod dialogue_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::mpsc;
+
+    #[test]
+    fn subject_changes_isolate_drafts_late_events_and_turns() {
+        let (commands, rx) = mpsc::channel();
+        let (tx, events) = mpsc::channel();
+        let mut app = RemoteApp::new(commands, events, "one".into(), None);
+        let ctx = egui::Context::default();
+        app.url = Some("http://127.0.0.1".into());
+        app.input = "only for one".into();
+        app.last_failed_text = Some("retry in one".into());
+        app.memory = Some(json!({"subject":"one"}));
+        app.sent_history.push("one".into());
+        app.switch_subject("two".into());
+        assert!(matches!(rx.recv().unwrap(), RemoteCommand::SwitchSubject(s) if s == "two"));
+        assert!(app.input.is_empty() && app.sent_history.is_empty());
+        assert!(app.last_failed_text.is_none() && app.memory.is_none());
+        assert!(!app.send_text("before history".into()));
+        for subject in ["two", "one"] {
+            tx.send(RemoteEvent::History {
+                subject: subject.into(),
+                subjects: vec!["one".into(), "two".into()],
+                turns: vec![json!({"message":subject,"response":"ok"})],
+                warning: None,
+            })
+            .unwrap();
+            tx.send(RemoteEvent::Memory {
+                subject: subject.into(),
+                memory: Some(json!({"subject":subject})),
+                self_notes: None,
+            })
+            .unwrap();
+        }
+        app.poll(&ctx);
+        assert_eq!(app.subject, "two");
+        assert_eq!(app.memory.as_ref().unwrap()["subject"], "two");
+        assert!(matches!(&app.entries[0], Entry::User {text, ..} if text == "two"));
+        assert!(app.send_text("reply to two".into()));
+        assert!(matches!(rx.recv().unwrap(), RemoteCommand::Send {text} if text == "reply to two"));
+        app.switch_subject("one".into());
+        assert_eq!(app.subject, "two");
+        tx.send(RemoteEvent::Reply {
+            subject: "one".into(),
+            result: Ok(json!({"response":"late"})),
+        })
+        .unwrap();
+        app.poll(&ctx);
+        assert!(app.busy_since.is_some());
+        tx.send(RemoteEvent::Reply {
+            subject: "two".into(),
+            result: Ok(json!({"response":"new","history_saved":false})),
+        })
+        .unwrap();
+        app.poll(&ctx);
+        assert!(app.busy_since.is_none());
+        assert!(
+            matches!(app.entries.last(), Some(Entry::Notice { text, .. }) if text.contains("履歴未保存"))
+        );
+        app.switch_subject("one".into());
+        assert_eq!(app.input, "only for one");
+        assert!(app.entries.is_empty() && app.memory.is_none());
+        app.history_subject = Some("one".into());
+        drop(rx);
+        app.send();
+        assert_eq!(app.input, "only for one");
+        assert!(app.entries.is_empty());
     }
 }
 

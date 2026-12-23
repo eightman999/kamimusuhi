@@ -18,7 +18,8 @@
 //!
 //! All responses carry `Access-Control-Allow-Origin: *` and OPTIONS
 //! preflights are answered before authentication, so the dashboard works
-//! from any origin (Pages, Xserver, another device on the tailnet).
+//! from another origin with an explicit bearer token. Only same-origin
+//! browser requests qualify for the direct loopback exception.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -103,6 +104,12 @@ struct Request {
 }
 
 impl Request {
+    fn object(&self) -> Option<Value> {
+        serde_json::from_slice::<Value>(&self.body)
+            .ok()
+            .filter(Value::is_object)
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -229,7 +236,9 @@ fn respond(
         413 => "Payload Too Large",
         416 => "Range Not Satisfiable",
         431 => "Request Header Fields Too Large",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "Error",
     };
     // Permissive CORS on every response: the bearer token still gates all
@@ -253,6 +262,10 @@ fn json_response(stream: TcpStream, status: u16, value: &Value, extra: &[(&str, 
     let _ = respond(stream, status, "application/json", &body, extra);
 }
 
+fn invalid_object(stream: TcpStream) {
+    json_response(stream, 400, &json!({"error":"JSON object required"}), &[]);
+}
+
 /// True when a request arrived via a local reverse proxy or tunnel
 /// (e.g. `cloudflared`, nginx, Caddy). Even though the TCP peer is loopback,
 /// the caller is remote and must present the bearer token.
@@ -268,33 +281,10 @@ fn is_proxied_request(request: &Request) -> bool {
     .any(|name| request.header(name).is_some())
 }
 
-fn authorized(shared: &Shared, stream: &TcpStream, request: &Request) -> bool {
-    if stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) && !is_proxied_request(request) {
-        return true;
-    }
-    let Some(token) = &shared.token else {
-        // No token configured: only direct loopback may use privileged endpoints.
-        return false;
-    };
-    request
-        .header("authorization")
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|given| secret_eq(given.trim().as_bytes(), token.as_bytes()))
-}
-
-fn token_presented(shared: &Shared, request: &Request) -> bool {
-    shared.token.as_ref().is_some_and(|token| {
-        request
-            .header("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|given| secret_eq(given.trim().as_bytes(), token.as_bytes()))
-    })
-}
-
 /// A browser on the same machine can be running a page from another site.
 /// Restrict its implicit local access to this listener and a loopback host.
 /// Native clients without browser headers continue to work as before.
-fn mio_local_context(request: &Request, stream: &TcpStream) -> bool {
+fn local_browser_context(request: &Request, stream: &TcpStream) -> bool {
     let origin = request.header("origin");
     let site = request.header("sec-fetch-site");
     if origin.is_none() && site.is_none() && request.header("referer").is_none() {
@@ -325,6 +315,25 @@ fn mio_local_context(request: &Request, stream: &TcpStream) -> bool {
         && request
             .header("referer")
             .is_none_or(|v| v.starts_with(&format!("{expected}/")))
+}
+
+fn authorized(shared: &Shared, stream: &TcpStream, request: &Request) -> bool {
+    if stream.peer_addr().is_ok_and(|a| a.ip().is_loopback())
+        && !is_proxied_request(request)
+        && local_browser_context(request, stream)
+    {
+        return true;
+    }
+    token_presented(shared, request)
+}
+
+fn token_presented(shared: &Shared, request: &Request) -> bool {
+    shared.token.as_ref().is_some_and(|token| {
+        request
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|given| secret_eq(given.trim().as_bytes(), token.as_bytes()))
+    })
 }
 
 fn handle(shared: &Shared, stream: TcpStream) {
@@ -376,7 +385,8 @@ fn handle(shared: &Shared, stream: TcpStream) {
                 &[("Cache-Control", "no-store".into())],
             );
         }
-        // Keep optional local 3D data out of the public asset handler.
+        // The optional editable sculpture is local project data. It follows
+        // the same access checks as /status, even though it lives beside UI assets.
         ("GET", p) if p != "/assets/mio/sculpt.gz" && static_asset(p).is_some() => {
             let (content_type, bytes) = static_asset(p).expect("checked is_some");
             // Studio scripts and their numbered atlases must update together.
@@ -429,9 +439,7 @@ fn handle(shared: &Shared, stream: TcpStream) {
         ),
         ("GET", "/assets/mio/sculpt.gz") => {
             let headers = [("Cache-Control", "private, no-store".into())];
-            if !token_presented(shared, &request) && !mio_local_context(&request, &stream) {
-                let _ = respond(stream, 401, "application/octet-stream", &[], &headers);
-            } else if let Some((mime, data)) = static_asset("/assets/mio/sculpt.gz") {
+            if let Some((mime, data)) = static_asset("/assets/mio/sculpt.gz") {
                 let _ = respond(stream, 200, mime, data, &headers);
             } else {
                 let _ = respond(stream, 404, "application/octet-stream", &[], &headers);
@@ -482,7 +490,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/tasks") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::tasks::handle(shared, &body, "operator");
             json_response(stream, status, &reply, &[]);
         }
@@ -509,7 +519,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
                 );
                 return;
             }
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::approvals::decide(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -517,7 +529,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
         ("POST", "/v1/chat/completions") => chat(shared, stream, &request),
         ("POST", "/v1/kamimusuhi/talk") => talk(shared, stream, &request),
         ("POST", "/v1/kamimusuhi/history") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::dialogue::history(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -526,7 +540,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/kamimusuhi/memory") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::memory::memory(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -535,13 +551,17 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/kamimusuhi/self_notes") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::self_notes::self_notes(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
         ("GET", "/v1/tools") => json_response(stream, 200, &crate::tools::list(shared), &[]),
         ("POST", "/v1/tools/list") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let local_only = body["local_only"].as_bool().unwrap_or(false);
             json_response(
                 stream,
@@ -551,7 +571,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             );
         }
         ("POST", "/v1/tools/call") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let turn = shared.turn_for(request.header(TURN_HEADER));
             let (status, reply) = crate::tools::call(shared, &body, turn.as_deref());
             json_response(stream, status, &reply, &[]);
@@ -562,7 +584,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/commitments") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::commitments::handle(shared, &body, "operator");
             json_response(stream, status, &reply, &[]);
         }
@@ -575,7 +599,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/agents") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply, _) =
                 crate::task_orchestrator::handle_or_forward(shared, &body, "operator");
             json_response(stream, status, &reply, &[]);
@@ -586,21 +612,27 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/intercom") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             // A body carrying `from`/`to` is a peer envelope; anything else
             // is an operator action (see intercom::handle).
             let (status, reply) = crate::intercom::handle(shared, &body, "operator");
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/library") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::library::handle(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
         // Typed node tasks: the light/heavy delegation protocol. See
         // delegation.rs and docs/light-heavy-node-architecture.md.
         ("POST", "/task") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::delegation::submit(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -618,7 +650,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/delegations") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::delegation::handle(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -627,7 +661,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/social") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::social::handle(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -636,20 +672,34 @@ fn handle(shared: &Shared, stream: TcpStream) {
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/social/verify") => {
-            let mut body =
-                serde_json::from_slice::<Value>(&request.body).unwrap_or_else(|_| json!({}));
-            if let Some(obj) = body.as_object_mut() {
-                obj.entry("action").or_insert_with(|| json!("verify"));
+            let Some(mut body) = request.object() else {
+                return invalid_object(stream);
+            };
+            if body.get("action").is_some_and(|v| v != "verify") {
+                return json_response(
+                    stream,
+                    400,
+                    &json!({"error":"action does not match path"}),
+                    &[],
+                );
             }
+            body["action"] = json!("verify");
             let (status, reply) = crate::social::handle(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
         ("POST", "/v1/social/delete") => {
-            let mut body =
-                serde_json::from_slice::<Value>(&request.body).unwrap_or_else(|_| json!({}));
-            if let Some(obj) = body.as_object_mut() {
-                obj.entry("action").or_insert_with(|| json!("delete"));
+            let Some(mut body) = request.object() else {
+                return invalid_object(stream);
+            };
+            if body.get("action").is_some_and(|v| v != "delete") {
+                return json_response(
+                    stream,
+                    400,
+                    &json!({"error":"action does not match path"}),
+                    &[],
+                );
             }
+            body["action"] = json!("delete");
             let (status, reply) = crate::social::handle(shared, &body);
             json_response(stream, status, &reply, &[]);
         }
@@ -663,7 +713,9 @@ fn handle(shared: &Shared, stream: TcpStream) {
             );
         }
         ("POST", "/v1/feed") => {
-            let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+            let Some(body) = request.object() else {
+                return invalid_object(stream);
+            };
             let (status, reply) = crate::feed::handle(shared, &body);
             json_response(
                 stream,
@@ -1039,6 +1091,21 @@ mod usage_tests {
                 vec!["Access-Control-Allow-Origin: *", "\"tasks\""],
             ),
             (
+                "POST /v1/tasks HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n{",
+                "400 Bad Request",
+                vec!["JSON object required"],
+            ),
+            (
+                "POST /v1/kamimusuhi/memory HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n[]",
+                "400 Bad Request",
+                vec!["JSON object required"],
+            ),
+            (
+                "POST /v1/social/verify HTTP/1.1\r\nHost: localhost\r\nContent-Length: 19\r\n\r\n{\"action\":\"delete\"}",
+                "400 Bad Request",
+                vec!["action does not match path"],
+            ),
+            (
                 "GET /v1/feed HTTP/1.1\r\nHost: localhost\r\n\r\n",
                 "200 OK",
                 vec![
@@ -1279,6 +1346,47 @@ mod wave2_pbt {
             path: "/v1/tasks".to_owned(),
             headers,
             body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn direct_browser_access_is_bound_to_the_actual_loopback_origin() {
+        let (shared, _dir) = shared_with_token();
+        let (stream, _client) = loopback_stream();
+        let host = stream.local_addr().unwrap().to_string();
+        let origin = format!("http://{host}");
+        for (authority, page, site, allowed) in [
+            (&host[..], &origin[..], "same-origin", true),
+            (&host, "null", "cross-site", false),
+            (&host, "http://127.0.0.1:1", "same-site", false),
+            (&host, "https://example.invalid", "cross-site", false),
+            (
+                "example.invalid",
+                "http://example.invalid",
+                "same-origin",
+                false,
+            ),
+        ] {
+            let mut r = request(vec![
+                ("Host".to_owned(), authority.to_owned()),
+                ("Origin".to_owned(), page.to_owned()),
+                ("Sec-Fetch-Site".to_owned(), site.to_owned()),
+            ]);
+            assert_eq!(authorized(&shared, &stream, &r), allowed);
+            r.headers
+                .push(("Authorization".to_owned(), "Bearer tok".to_owned()));
+            assert!(authorized(&shared, &stream, &r));
+        }
+        for (header, value) in [
+            ("Origin", "null"),
+            ("Sec-Fetch-Site", "cross-site"),
+            ("Referer", "http://example.invalid/"),
+        ] {
+            let r = request(vec![
+                ("Host".to_owned(), host.clone()),
+                (header.to_owned(), value.to_owned()),
+            ]);
+            assert!(!authorized(&shared, &stream, &r));
         }
     }
 

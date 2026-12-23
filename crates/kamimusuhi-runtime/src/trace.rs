@@ -31,7 +31,7 @@ use kamimusuhi_core::trace::{TraceCorrelation, TraceError, TraceEvent, TraceEven
 /// JSONL trace file.
 pub struct JsonlTraceSink {
     path: PathBuf,
-    file: Mutex<File>,
+    file: Option<Mutex<File>>,
     /// Correlates every event from this one runtime invocation.
     trace_id: TraceId,
     sequence: AtomicU64,
@@ -67,11 +67,23 @@ impl JsonlTraceSink {
         let file = open_append(&path)?;
         Ok(Self {
             path,
-            file: Mutex::new(file),
+            file: Some(Mutex::new(file)),
             trace_id: TraceId::generate(ids),
             sequence: AtomicU64::new(0),
             max_bytes,
         })
+    }
+
+    /// Dashboard snapshots are observations of an existing process. Do not
+    /// append synthetic boot/shutdown events or rotate its operational log.
+    pub(crate) fn silent(path: PathBuf, ids: &dyn IdGenerator) -> Self {
+        Self {
+            path,
+            file: None,
+            trace_id: TraceId::generate(ids),
+            sequence: AtomicU64::new(0),
+            max_bytes: 0,
+        }
     }
 
     /// Path of the one retained previous generation.
@@ -96,11 +108,14 @@ impl JsonlTraceSink {
 
 impl TraceSink for JsonlTraceSink {
     fn emit(&self, event: &TraceEvent) -> Result<(), TraceError> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
         let mut line = serde_json::to_string(event).map_err(|source| TraceError::Encode {
             message: source.to_string(),
         })?;
         line.push('\n');
-        let mut file = self.file.lock().map_err(|_| TraceError::Backend {
+        let mut file = file.lock().map_err(|_| TraceError::Backend {
             message: "trace file mutex poisoned by an earlier panic".to_owned(),
         })?;
         // Rotate between lines, never inside one.

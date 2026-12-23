@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::probes::{describe, get_json};
 
-/// Site-local list of resident URLs, one per line, tried in order when
+/// Site-local list of resident URLs, one per line, probed concurrently when
 /// neither `--url` nor `$KAMIMUSUHI_URL` is given. Kept outside the
 /// repository so host addresses are never committed.
 pub fn nodes_file() -> Option<std::path::PathBuf> {
@@ -17,6 +17,10 @@ pub fn nodes_file() -> Option<std::path::PathBuf> {
 
 /// `$KAMIMUSUHI_NODE_TOKEN`, else `~/.config/kamimusuhi/node_token`.
 pub fn token() -> Option<String> {
+    // The isolated local demo must never probe an existing node's credentials.
+    if std::env::var("KAMIMUSUHI_NO_CLIENT_CREDENTIALS").as_deref() == Ok("1") {
+        return None;
+    }
     if let Ok(t) = std::env::var("KAMIMUSUHI_NODE_TOKEN")
         && !t.trim().is_empty()
     {
@@ -60,6 +64,13 @@ pub fn history_full(
     let value: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
     if !response.is_success() {
         return Err(format!("HTTP {}", response.status));
+    }
+    if !value["turns"].is_array()
+        || value
+            .get("subject")
+            .is_some_and(|s| s.as_str() != Some(subject))
+    {
+        return Err("invalid dialogue history".to_owned());
     }
     Ok(value)
 }
@@ -149,7 +160,10 @@ pub fn task_action(url: &str, token: Option<&str>, body: &Value) -> Result<Value
 
 pub fn approvals(url: &str, token: Option<&str>) -> Result<Vec<Value>, String> {
     let v = get_json(url, "/v1/approvals", &auth(token), Duration::from_secs(10))?;
-    Ok(v["approvals"].as_array().cloned().unwrap_or_default())
+    v["approvals"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "invalid approvals response".to_owned())
 }
 
 /// Submit a typed node task (`POST /task`) — the light/heavy delegation
@@ -252,18 +266,20 @@ pub fn print_decision(reply: &Value) {
     }
 }
 
-fn pending(url: &str, token: Option<&str>) -> Vec<Value> {
-    approvals(url, token)
-        .unwrap_or_default()
+fn pending(url: &str, token: Option<&str>) -> Result<Vec<Value>, String> {
+    Ok(approvals(url, token)?
         .into_iter()
         .filter(|a| a["state"] == "pending")
-        .collect()
+        .collect())
 }
 
 /// Optional Cloudflare Access Service Token headers, read from
 /// `$CF_ACCESS_CLIENT_ID` / `$CF_ACCESS_CLIENT_SECRET` or
 /// `~/.config/kamimusuhi/cf_access` (`KEY=VALUE` lines).
 pub fn cf_access_headers() -> Vec<Header> {
+    if std::env::var("KAMIMUSUHI_NO_CLIENT_CREDENTIALS").as_deref() == Ok("1") {
+        return Vec::new();
+    }
     let env_pair = (
         std::env::var("CF_ACCESS_CLIENT_ID")
             .ok()
@@ -434,8 +450,106 @@ pub fn candidates(explicit: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A failed request may already have reached the individual. Keep the
+/// correlation ID and explicit dispatch information, never the raw error
+/// text or the host's private diagnostics.
+#[derive(Debug, serde::Serialize)]
+pub struct TalkFailure {
+    error: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatched: Option<bool>,
+}
+
+fn receipt_id(value: &Value) -> Option<&str> {
+    value["task_id"].as_str().filter(|id| {
+        let Some(rest) = id.strip_prefix('t') else {
+            return false;
+        };
+        let digits = rest.trim_end_matches('x');
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()) && id.len() <= 128
+    })
+}
+
+impl TalkFailure {
+    fn local(error: &'static str) -> Self {
+        Self {
+            error,
+            http_status: None,
+            task_id: None,
+            dispatched: Some(false),
+        }
+    }
+
+    fn response(status: u16, body: &Value) -> Self {
+        let error = match body["error"].as_str() {
+            Some("intake_unavailable") => "intake_unavailable",
+            Some("host_unavailable") => "host_unavailable",
+            Some("identity_review_required") => "identity_review_required",
+            Some("timeout") => "timeout",
+            Some("gate_refused") => "gate_refused",
+            Some("generation_failed") => "generation_failed",
+            Some("invalid_response") => "invalid_response",
+            _ if status == 401 => "unauthorized",
+            _ if status == 404 => "dialogue_unavailable",
+            _ if (200..300).contains(&status) => "invalid_response",
+            _ => "request_failed",
+        };
+        Self {
+            error,
+            http_status: Some(status),
+            task_id: receipt_id(body).map(str::to_owned),
+            dispatched: body["dispatched"].as_bool(),
+        }
+    }
+}
+
+impl std::fmt::Display for TalkFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "talk failed ({})", self.error)?;
+        if let Some(status) = self.http_status {
+            write!(f, " HTTP {status}")?;
+        }
+        if let Some(id) = &self.task_id {
+            write!(f, " task_id={id}")?;
+        }
+        if self.dispatched == Some(false) {
+            write!(f, " (not dispatched)")?;
+        }
+        write!(f, ". Check doctor, status and history before retrying.")
+    }
+}
+
+pub fn warn_if_unsaved(reply: &Value) {
+    if reply["history_saved"] == false {
+        eprintln!(
+            "Warning: reply received but the dialogue journal was not saved. Keep this reply and review task {} before retrying.",
+            receipt_id(reply).unwrap_or("(unknown)")
+        );
+    }
+}
+
 pub fn talk(url: &str, token: Option<&str>, subject: &str, message: &str) -> Result<Value, String> {
-    let endpoint = Endpoint::parse(url, "/v1/kamimusuhi/talk")?;
+    talk_with_receipt(url, token, subject, message).map_err(|e| e.to_string())
+}
+
+pub fn talk_with_receipt(
+    url: &str,
+    token: Option<&str>,
+    subject: &str,
+    message: &str,
+) -> Result<Value, TalkFailure> {
+    if !crate::dialogue::valid_subject(subject) {
+        return Err(TalkFailure::local("invalid_subject"));
+    }
+    if message.trim().is_empty() || message.len() > crate::dialogue::MAX_MESSAGE_BYTES {
+        return Err(TalkFailure::local("invalid_message"));
+    }
+    let endpoint = Endpoint::parse(url, "/v1/kamimusuhi/talk")
+        .map_err(|_| TalkFailure::local("invalid_endpoint"))?;
     let body = json!({"subject": subject, "message": message});
     let response = http::post_json(
         &endpoint,
@@ -444,13 +558,24 @@ pub fn talk(url: &str, token: Option<&str>, subject: &str, message: &str) -> Res
         Duration::from_secs(900),
         &TrustAnchors::Webpki,
     )
-    .map_err(|e| describe(&e))?;
+    .map_err(|_| TalkFailure {
+        error: "transport_error",
+        http_status: None,
+        task_id: None,
+        dispatched: None,
+    })?;
     let value: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
-    if response.is_success() {
-        Ok(value)
-    } else {
-        Err(format!("HTTP {}: {value}", response.status))
+    if !response.is_success()
+        || value["response"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+        || value
+            .get("subject")
+            .is_some_and(|s| s.as_str() != Some(subject))
+    {
+        return Err(TalkFailure::response(response.status, &value));
     }
+    Ok(value)
 }
 
 pub fn library(url: &str, token: Option<&str>, body: &Value) -> Result<Value, String> {
@@ -536,6 +661,7 @@ pub fn repl(url: &str, token: Option<&str>, subject: &str) -> Result<(), String>
         "Kamimusuhi @ {url} / subject={subject}  (/quit 終了, /status 状態, /approvals 承認待ち, /approve <id>, /reject <id>)"
     );
     let mut announced: std::collections::HashSet<String> = pending(url, token)
+        .unwrap_or_default()
         .iter()
         .filter_map(|a| a["id"].as_str().map(str::to_owned))
         .collect();
@@ -556,7 +682,10 @@ pub fn repl(url: &str, token: Option<&str>, subject: &str) -> Result<(), String>
             "" => continue,
             "/quit" | "/exit" => break,
             "/approvals" => {
-                let list = pending(url, token);
+                let Ok(list) = pending(url, token) else {
+                    eprintln!("承認一覧を取得できません。接続と認証を確認してください。");
+                    continue;
+                };
                 if list.is_empty() {
                     println!("承認待ちはありません。");
                 }
@@ -567,7 +696,11 @@ pub fn repl(url: &str, token: Option<&str>, subject: &str) -> Result<(), String>
             }
             cmd if cmd.starts_with("/approve ") || cmd.starts_with("/reject ") => {
                 let approve = cmd.starts_with("/approve ");
-                let id = cmd.split_whitespace().nth(1).unwrap_or("");
+                let mut words = cmd.split_whitespace().skip(1);
+                let Some(id) = words.next().filter(|_| words.next().is_none()) else {
+                    eprintln!("承認 ID を一つだけ指定してください。");
+                    continue;
+                };
                 match decide(url, token, id, approve) {
                     Ok(reply) => print_decision(&reply),
                     Err(e) => eprintln!("エラー: {e}"),
@@ -592,13 +725,18 @@ pub fn repl(url: &str, token: Option<&str>, subject: &str) -> Result<(), String>
                 eprintln!(
                     "  [{}ms via {}]",
                     reply.get("latency_ms").map_or(Value::Null, Clone::clone),
-                    reply.get("tier").and_then(Value::as_str).unwrap_or("?")
+                    reply["route"]["tier"].as_str().unwrap_or("?")
                 );
+                warn_if_unsaved(&reply);
             }
             Err(e) => eprintln!("エラー: {e}"),
         }
         // Surface approval requests this turn created.
-        for a in pending(url, token) {
+        let Ok(list) = pending(url, token) else {
+            eprintln!("承認一覧を更新できませんでした。");
+            continue;
+        };
+        for a in list {
             let id = a["id"].as_str().unwrap_or("").to_owned();
             if announced.insert(id.clone()) {
                 println!("  ⚠ 承認待ち: {}", crate::status::describe_approval(&a));

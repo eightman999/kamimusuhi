@@ -27,6 +27,11 @@ fn run() -> Result<(), String> {
             .subject_explicit
             .clone()
             .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "local-user".to_owned()));
+        if !matches!(subject.as_str(), "*" | "all")
+            && !kamimusuhi_resident::dialogue::valid_subject(&subject)
+        {
+            return Err(kamimusuhi_resident::dialogue::SUBJECT_ERROR.into());
+        }
         let (commands, events) = remote::spawn(remote::RemoteConfig {
             url: options.url.clone(),
             subject: subject.clone(),
@@ -99,17 +104,6 @@ impl DesktopOptions {
                 }
                 "--subject" => {
                     subject = value()?;
-                    if subject.is_empty()
-                        || subject.len() > 80
-                        || !subject.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                        })
-                    {
-                        return Err(
-                            "--subject must be 1-80 ASCII letters, digits, '.', '_' or '-'"
-                                .to_owned(),
-                        );
-                    }
                     subject_explicit = Some(subject.clone());
                 }
                 "--privacy" => {
@@ -130,6 +124,15 @@ impl DesktopOptions {
         }
         if privacy != PrivacyConstraint::LocalOnly {
             local = true;
+        }
+        if local
+            && (subject.is_empty()
+                || subject.len() > 80
+                || !subject
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+        {
+            return Err("--subject must be 1-80 ASCII letters, digits, '.', '_' or '-'".to_owned());
         }
         Ok(Self {
             runtime_dir,

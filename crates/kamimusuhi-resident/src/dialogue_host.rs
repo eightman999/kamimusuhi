@@ -19,8 +19,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ pub enum HostError {
     /// The child exited or its stdout closed mid-turn. Carries the reason
     /// and the child's last stderr lines for diagnostics.
     Dead(String, Vec<String>),
-    /// Writing to or flushing the child's stdin failed.
+    /// Failed before the first request byte was written. Safe to retry.
     Io(String),
     /// The child answered, but with a protocol `{"error": ...}` document —
     /// the second field is the child's stderr tail.
@@ -69,11 +69,20 @@ pub enum HostError {
     Refused(Value),
 }
 
-struct Host {
-    child: Child,
-    stdin: ChildStdin,
+struct Frame {
+    json_line: String,
+    written: Sender<Result<(), HostError>>,
+}
+
+struct Pipes {
+    requests: Sender<Frame>,
     lines: Receiver<Line>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+struct Host {
+    child: Child,
+    pipes: Pipes,
     last_used: Instant,
     turns: u64,
 }
@@ -97,7 +106,8 @@ impl Host {
     }
 
     fn stderr_tail(&self) -> Vec<String> {
-        self.stderr_tail
+        self.pipes
+            .stderr_tail
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
@@ -106,8 +116,8 @@ impl Host {
     }
 }
 
-/// Spawn one `chat --quiet` child. `env` carries spawn-time variables
-/// (none today — the per-turn task id travels inside the protocol).
+/// Spawn one `chat --quiet` child. `env` carries initial declarations.
+/// The task ID and refreshed declarations travel inside each frame.
 fn spawn(binary: &Path, args: &[String], env: &[(String, String)]) -> Result<Host, HostError> {
     let mut child = Command::new(binary)
         .args(args)
@@ -117,7 +127,39 @@ fn spawn(binary: &Path, args: &[String], env: &[(String, String)]) -> Result<Hos
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| HostError::Spawn(format!("could not start dialogue host: {e}")))?;
-    let stdin = child
+    // Any partial startup must also reap the child, including thread errors.
+    match attach_pipes(&mut child) {
+        Ok(pipes) => Ok(Host {
+            child,
+            pipes,
+            last_used: Instant::now(),
+            turns: 0,
+        }),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
+// The first failed write is proof of non-delivery. After a partial write,
+// the host may already have consumed enough input to cause a side effect.
+fn write_frame(stdin: &mut impl Write, frame: &[u8]) -> Result<(), HostError> {
+    let sent = stdin
+        .write(frame)
+        .map_err(|e| HostError::Io(format!("write to host stdin failed: {e}")))?;
+    if sent == 0 {
+        return Err(HostError::Io("host stdin closed".to_owned()));
+    }
+    stdin
+        .write_all(&frame[sent..])
+        .and_then(|()| stdin.flush())
+        .map_err(|e| HostError::Dead(format!("incomplete host write: {e}"), Vec::new()))
+}
+
+fn attach_pipes(child: &mut Child) -> Result<Pipes, HostError> {
+    let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| HostError::Spawn("child stdin was not piped".to_owned()))?;
@@ -130,9 +172,25 @@ fn spawn(binary: &Path, args: &[String], env: &[(String, String)]) -> Result<Hos
         .take()
         .ok_or_else(|| HostError::Spawn("child stderr was not piped".to_owned()))?;
 
-    // A dedicated reader turns the child's stdout into a channel of
-    // lines, which is what lets a turn wait with a deadline.
-    let (tx, lines) = channel::<Line>();
+    // A stopped child may not drain stdin. Keep writes off the serving
+    // thread so it can enforce the deadline and kill the child. Each host
+    // is checked out exclusively and has at most one outstanding frame.
+    let (requests, rx) = channel::<Frame>();
+    thread::Builder::new()
+        .name("dialogue-host-stdin".to_owned())
+        .spawn(move || {
+            while let Ok(frame) = rx.recv() {
+                let result = write_frame(&mut stdin, frame.json_line.as_bytes());
+                let failed = result.is_err();
+                if frame.written.send(result).is_err() || failed {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| HostError::Spawn(format!("stdin writer thread: {e}")))?;
+
+    // Backpressure also bounds unsolicited stdout between turns.
+    let (tx, lines) = sync_channel::<Line>(8);
     thread::Builder::new()
         .name("dialogue-host-stdout".to_owned())
         .spawn(move || {
@@ -161,13 +219,10 @@ fn spawn(binary: &Path, args: &[String], env: &[(String, String)]) -> Result<Hos
         })
         .map_err(|e| HostError::Spawn(format!("stderr reader thread: {e}")))?;
 
-    Ok(Host {
-        child,
-        stdin,
+    Ok(Pipes {
+        requests,
         lines,
         stderr_tail: tail,
-        last_used: Instant::now(),
-        turns: 0,
     })
 }
 
@@ -180,27 +235,37 @@ fn run_request(
     identity_context: Option<&Value>,
 ) -> Result<Value, HostError> {
     if !host.alive() {
-        return Err(HostError::Dead(
-            "host already exited".to_owned(),
-            host.stderr_tail(),
-        ));
+        return Err(HostError::Io("host already exited".to_owned()));
     }
     if let Some(context) = identity_context {
         request["identity_context"] = context.clone();
     }
-    let request = request.to_string();
-    host.stdin
-        .write_all(request.as_bytes())
-        .and_then(|()| host.stdin.write_all(b"\n"))
-        .and_then(|()| host.stdin.flush())
-        .map_err(|e| HostError::Io(format!("write to host stdin failed: {e}")))?;
-
-    let deadline = Instant::now() + timeout;
+    let mut request = request.to_string();
+    request.push('\n');
+    let started = Instant::now();
+    let (written, receipt) = channel();
+    host.pipes
+        .requests
+        .send(Frame {
+            json_line: request,
+            written,
+        })
+        .map_err(|_| HostError::Io("host input channel closed".into()))?;
+    match receipt.recv_timeout(timeout) {
+        Ok(result) => result?,
+        Err(RecvTimeoutError::Timeout) => return Err(HostError::Timeout),
+        Err(RecvTimeoutError::Disconnected) => {
+            return Err(HostError::Dead(
+                "no delivery receipt from host writer".into(),
+                host.stderr_tail(),
+            ));
+        }
+    }
     loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
             return Err(HostError::Timeout);
         };
-        match host.lines.recv_timeout(remaining) {
+        match host.pipes.lines.recv_timeout(remaining) {
             Ok(Ok(line)) => {
                 // Protocol lines are complete JSON documents; anything else
                 // (a stray log line on stdout) is skipped, never consumed
@@ -349,11 +414,8 @@ impl HostPool {
     /// warm host while it stays healthy, replaces it transparently when
     /// it dies or goes stale.
     ///
-    /// A `Dead` or `Io` failure is retried once on a fresh host: a child
-    /// that produced no reply line provably never answered, so the retry
-    /// cannot double-record the message. `Timeout` and protocol `error`
-    /// documents are *not* retried — the child may still have processed
-    /// (or refused) the message.
+    /// Retry only a stale host that received no bytes. A missing reply is
+    /// insufficient evidence that the request has not already been processed.
     pub fn turn(
         &self,
         spec: &HostSpec,
@@ -389,8 +451,7 @@ impl HostPool {
         timeout: Duration,
         identity_context: Option<&Value>,
     ) -> Result<TurnOutcome, HostError> {
-        // Up to two attempts: the second only after a provably-unanswered
-        // first, and always on a fresh process.
+        // The second attempt is allowed only before dispatch.
         for attempt in 0..2 {
             let mut host = self.checkout(spec)?;
             let reused = host.turns > 0;
@@ -411,9 +472,8 @@ impl HostPool {
                         .insert(spec.subject.clone(), host);
                     return Ok(outcome);
                 }
-                Err(error @ (HostError::Dead(..) | HostError::Io(_))) if attempt == 0 => {
+                Err(HostError::Io(_)) if attempt == 0 => {
                     host.kill();
-                    drop(error);
                     continue;
                 }
                 Err(error) => {
@@ -469,6 +529,25 @@ impl Drop for HostPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_write_that_delivered_no_bytes_can_be_retried() {
+        let frame = b"request\n";
+        let mut empty = [];
+        assert!(matches!(
+            write_frame(&mut &mut empty[..], frame),
+            Err(HostError::Io(_))
+        ));
+        let mut partial = [0; 3];
+        assert!(matches!(
+            write_frame(&mut &mut partial[..], frame),
+            Err(HostError::Dead(..))
+        ));
+        assert_eq!(partial, *b"req");
+        let mut complete = Vec::new();
+        write_frame(&mut complete, frame).unwrap();
+        assert_eq!(complete, frame);
+    }
 
     /// A fake `chat --quiet` child: a shell that echoes one JSON reply per
     /// input line, so pool lifecycle is exercised without a real runtime.
@@ -554,12 +633,77 @@ mod tests {
             .turn(&spec, "hi", "t1", Duration::from_secs(5))
             .expect("t1");
         assert_eq!(first.reply["response"], "one");
+        // A write racing with exit can succeed, in which case replay is unsafe.
+        {
+            let mut inner = pool.inner.lock().unwrap();
+            inner
+                .hosts
+                .get_mut(&spec.subject)
+                .unwrap()
+                .child
+                .wait()
+                .unwrap();
+        }
         let second = pool
             .turn(&spec, "hi", "t2", Duration::from_secs(5))
             .expect("t2");
         assert_eq!(second.reply["response"], "one");
         assert_ne!(first.pid, second.pid, "dead host was respawned");
         assert_eq!(pool.total_spawns(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_after_consuming_a_frame_never_replays_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("invocations");
+        let mut spec = fake_host_script(dir.path(), "echo processed >> \"$MARKER\"\nexit 1");
+        spec.env
+            .push(("MARKER".into(), marker.display().to_string()));
+        let pool = pool();
+        let error = pool
+            .turn(&spec, "one", "turn-1", Duration::from_secs(5))
+            .unwrap_err();
+        assert!(matches!(error, HostError::Dead(..)));
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "processed\n");
+        assert_eq!(pool.total_spawns(), 1);
+        assert_eq!(pool.host_count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_includes_a_host_that_never_reads_its_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = fake_host_script(dir.path(), ECHO);
+        std::fs::write(&spec.runtime_binary, "#!/bin/sh\nexec sleep 3\n").unwrap();
+        let pool = pool();
+        // Larger than a pipe even on systems that grow the buffer. A request
+        // also carries the current node declarations, not just user text.
+        let context = serde_json::json!({"declarations": "x".repeat(2 * 1024 * 1024)});
+        let started = Instant::now();
+        let failure = pool
+            .turn_with_identity(
+                &spec,
+                "hello",
+                "t1",
+                Duration::from_millis(250),
+                Some(&context),
+            )
+            .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "write exceeded the deadline"
+        );
+        assert!(matches!(failure, HostError::Timeout));
+        assert_eq!(pool.total_spawns(), 1);
+        assert_eq!(pool.host_count(), 0);
+        let fresh = fake_host_script(dir.path(), ECHO);
+        assert_eq!(
+            pool.turn(&fresh, "next", "t2", Duration::from_secs(3))
+                .unwrap()
+                .reply["response"],
+            "pong"
+        );
     }
 
     #[cfg(unix)]

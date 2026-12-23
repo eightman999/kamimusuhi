@@ -171,6 +171,13 @@ fn run() -> Result<String, RuntimeError> {
     let command = args
         .next()
         .ok_or_else(|| RuntimeError::Usage(format!("no command given\n\n{USAGE}")))?;
+    match command.as_str() {
+        "--help" | "-h" | "help" => return Ok(USAGE.to_owned()),
+        "--version" | "-V" => {
+            return Ok(format!("kamimusuhi-runtime {}", env!("CARGO_PKG_VERSION")));
+        }
+        _ => {}
+    }
     let options = Options::parse(args)?;
     let writeback_command = matches!(command.as_str(), "writeback-review" | "writeback-abort");
     let social_command = matches!(
@@ -400,7 +407,6 @@ fn run() -> Result<String, RuntimeError> {
         "social-verify" | "social-abort" | "social-redact" | "social-retention" => {
             run_social_command(&command, &options)
         }
-        "--help" | "-h" | "help" => Ok(USAGE.to_owned()),
         other => Err(RuntimeError::Usage(format!(
             "unknown command {other:?}\n\n{USAGE}"
         ))),

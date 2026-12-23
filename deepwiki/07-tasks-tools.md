@@ -1,22 +1,18 @@
-# 07 — タスク・Commitment・Tools・承認
+# 07 仕事を委ねるときの確認と承認
 
-対象: `tasks.rs`, `task_orchestrator.rs`, `task_ledger.rs`, `task_worktree.rs`,
-`commitments.rs`, `judge.rs`, `approvals.rs`, `tools.rs`, `mcp.rs`, `library.rs`,
-`docs/implementation/task-plane.md`, `docs/implementation/commitment-engine.md`
+発話を受け付けてから結果を採用するまでに、複数の記録が残ります。最初に、知りたい結果と ID を合わせてください。
 
-個体（と操作者）から見える「仕事」の層を4つに分ける:
+| 確認したいこと | どこを見るか | まだ完了と言えない例 |
+|---|---|---|
+| 会話の入力が届いたか | `talk.task_id` と `GET /v1/tasks`、会話の履歴 | `received` だけが残っている |
+| ほかのノードで計算できたか | [ノード間委譲](./06-peers.md)の `GET /task/<id>` | `running_remote`、`retry_pending` |
+| エージェントが出した変更を採用できるか | `kamimusuhi agents status <task>`、成果物・検証結果・差分 | 作業が終わっても審査・取り込みは未実施 |
+| 期限を越えても追跡する目標が達成されたか | `kamimusuhi commit show <id>` の成功条件、チェックポイント、観測結果 | 委譲先の処理が成功しても目標が未達 |
+| 承認した処理が反映されたか | `kamimusuhi approvals`、実行結果、対象の状態 | HTTP 200 でも `ok:false` |
 
-```text
-対話ターン  → タスクボード（やる意図の可視化・自動記録）
-            → Task Plane（外部 agent harness への委譲・長時間作業）
-            → Commitment Engine（検証されるまで追い続ける耐久目標）
-副作用      → approval_required（人の承認）/ judge_required（モデル審査）
-```
+## [タスクボード](../crates/kamimusuhi-resident/src/tasks.rs)
 
-## タスクボード（tasks.rs / task_ledger.rs）
-
-`current_state/tasks.json` に載る進行中の作業。`GET/POST /v1/tasks`（action:
-list/create/update）。自動記録される kind:
+`GET /v1/tasks` は現在の一覧を返します。`POST /v1/tasks` の `action` は `list`、`create`、`update` です。`current_state/tasks.json` に保存される作業は、`kind` と `depends_on` をたどると依頼と結果を対応付けられます。
 
 | kind | 記録元 | depends_on |
 |---|---|---|
@@ -28,98 +24,82 @@ list/create/update）。自動記録される kind:
 | `delegated` | Task Plane への委譲 | 委譲した対話ターン |
 | `commitment` | Commitment Engine（再起動一律 failed 化から除外） | — |
 
-再起動時に進行中だった自動記録タスクは「失敗（中断）」になる。完了は3日表示・400件保持。
-個体は `task_list`/`task_create`/`task_update` で自分の計画を載せられる
-（自動記録タスクは変更不可）。
+一覧には、進行中のものと終了後 3 日以内のものが表示されます。保存は新しいものから最大 400 件です。長期の追跡には個別の作業ログも保全します。
 
-## Task Plane（task_orchestrator.rs）
+- 再起動時、実行中の自動記録タスクには中断の記録が付きます。`manual`、`agent`、`commitment`、`workflow` はこの一括処理から外れます。`delegated` は待機中も含めて未完了なら中断扱いです。外部に残った作業の有無を確認してください。
+- 個体は `task_list`、`task_create`、`task_update` で計画を管理できます。個体から変更できるのは `manual` と `agent` に限られます。
 
-Chat Plane（人と話す・FAST_CHAT 4 秒 SLO）と Task Plane（調べる・書く・長時間）を分け、
-後者は Devin / OpenCode / Command Code / generic CLI の agent harness へ委譲する。
-**harness は個体ではなく「個体が使う外部の作業器官」**。
+## [外部エージェントへの委譲](../crates/kamimusuhi-resident/src/task_orchestrator.rs)
 
-不変条件（task-plane.md より）:
+長時間の調査や編集は対話と別に動きます。`task_delegate` は仕事の ID が決まった時点で返ります。まず `kamimusuhi agents status <task>` で実行状態、担当、結果を確かめてください。`external_task_result` は外部の作業結果を示す証拠です。個体が記憶に採用した内容は[出典と記憶](./05-individual.md)で確認します。
 
-1. `task_delegate` は task id が決まった時点で返る — Chat は Task を待たない。
-2. 結果は `external_task_result` の Evidence（外部コンテンツ）。belief ではない。
-3. モデル一覧は各 harness から動的取得（hard-code しない）。`executor:model` の組で扱う。
-4. harness には最小環境 + `env_passthrough` だけ — resident の token・provider key は渡らない。
-5. 書き込み権限は Task 単位で明示（既定 read-only）。`delegate-write` は worktree+ブランチで
-   行い、本体へは `kamimusuhi agents apply` でだけ入る（task_worktree.rs）。
-6. 課金 `unknown` を 0 円扱いしない — `metered`/`unknown` は自動選択しない。
+### 委譲前に確認すること
 
-executor は設定データ。`task_plane.executors`（起動時）と `executors_file`
-（**変更検知で再起動なしに再読込**。壊れていたら直前構成を維持し status に理由）。
-`adapter`: `devin_cli`/`opencode`/`command_code`/`generic`（preset 無し harness は
-generic で discover/run/permission_args/billing を書くだけ）。
+| 項目 | 確認する設定と判断 |
+|---|---|
+| 実行先 | `task_plane.executors` と `executors_file`。後者は変更時に再読込し、読み込みに失敗した場合は直前の構成とエラーを確認する |
+| モデル | `kamimusuhi agents models` で取得した `executor:model` を照合する。利用できるアダプターは `devin_cli`、`opencode`、`command_code`、`generic` |
+| 費用 | `metered` と `unknown` は自動選択の対象外。`quota` の件数・金額上限を確認する。単価が不明なものを無料と見積もらない |
+| 送信範囲 | 指示文、対象ファイル、作業ディレクトリ、引数、`env_passthrough` を確認する。認証情報の値を指示文に含めない |
+| 書き込み | 既定は読み取り専用。`delegate-write` は作業用のブランチと worktree を使う。権限を付ける前に実行対象を限定する |
 
-`quota`: `max_tasks_per_day` / `max_usd_per_day` 等で admission。
-実績 routing（`routing_mode`: shadow → 実績ベース）と評価バッテリー
-（`kamimusuhi agents eval` / `eval-report`、task-battery.example.json）。
+### 作業が戻ってきたら
 
-## Commitment Engine（commitments.rs — 最大モジュール）
+1. タスク ID、最終状態、差分、テストの実行範囲、失敗や省略を確認します。
+2. `kamimusuhi agents apply` は作業を取り込む操作、`discard` は作業用のブランチや worktree を破棄する操作です。どちらも確認だけのコマンドではありません。対象と復元方法を確認してから判断します。
+3. 選択方法を調べる場合は `routing_mode` を確認します。`static` は設定した規則、`shadow` は規則に従いつつ実績で選んだ場合の候補も記録、`history` は十分な実績があれば選択に反映します。
 
-「その瞬間の判断力」は Chat/Task Plane が担うが、**一つの目的に食らいつき続ける**
-機構は別物。`Goal → Commitment → checkpoint → retry/replan → completion` を
-個体側の性質として実装する（commitment-engine.md）。
+[Task Plane の設計](../docs/implementation/task-plane.md)に、モデルの検出、課金区分、審査の詳細があります。`agents eval-report` は結果の確認用です。`agents eval` は[評価用の課題](../deploy/resident/task-battery.example.json)を実際に委譲するため、実行先と費用を事前に確認します。
 
-- 正本は `current_state/commitments.json`（atomic write）+ `logs/commitments` へ
-  `append_sync`（fsync）— プロセス再起動と電源断の両方に耐える。
-- tick（既定30s）ごとに全 commitment を走査: 委譲タスクを観察 → done なら成功条件を検証 →
-  close / failed ならシグネチャ比較（`executor:model`+正規化エラー）で
-  `same_failure_limit`(2) 超過でラダーを1段上げる。
-- **再計画ラダー L0–L6**: L0 同じ方法 / L1 別モデル / L2 別手法 / L3 別 executor /
-  L4 分解（planning 委譲の JSON steps を採用）/ L5 前提を疑う（レビュー委譲）/
-  L6 operator へ質問して `escalated`（以後 retry しない）。
-- `active` を離れるのは検証済み close・明示 `abandon`・予算/ラダー尽きた `escalated` の3つのみ。
-  escalated は `stall_note_secs` ごとに reminder を出し続け、回答なしで消えない。
-- `command` 成功チェックは operator 作成 commitment のみ（個体のは `files_exist` 等の観測のみ）。
-- **ディスパッチ成功 ≠ 完了**。完了は観測したタスク状態 + 成功条件の検証だけから来る。
-- 再起動: `active`/`sleeping` かつ `resume_after_restart` は `interrupted` を立てて
-  checkpoint から復帰（チャット履歴ではなく commitment+checkpoint+next_action から再開）。
-- **ピア委譲**: plane を持たない continuity ノードでは実行だけを healthy peer の
-  `/v1/agents` に借りる。正本・checkpoint・metrics は発生元ノード側。
-  `abandon` はリモートの委譲タスクにも `cancel` を転送（harness 孤児化防止）。
-- `notify_subject` を設定すると done/abandoned/escalated 遷移が outbox 経由で
-  その subject の対話ターンとして個体に届く（結果は「個体が体験した」システムイベントとして
-  通常 intake の gate を通って記憶に入る）。
-- API/tool/CLI: `GET/POST /v1/commitments`（create/update/resume/close/abandon/metrics/list/show）、
-  `commit_*` tools、`kamimusuhi commit …`。予算引き上げは operator 限定
-  （engine が自分を律する境界なので、追跡される側が緩められない）。
+## [継続目標と再計画](../crates/kamimusuhi-resident/src/commitments.rs)
 
-## 承認と審査（approvals.rs / judge.rs）
+[Commitment Engine](../docs/implementation/commitment-engine.md) は目標、進捗、成功条件を保存し、次の作業を決めます。`kamimusuhi commit` はこの目標を扱うコマンドです。Git のコミットとは区別してください。
 
-副作用のある tool 呼び出しに二つのゲート:
+| 観測した状態 | 次に確認すること |
+|---|---|
+| `active` | 現在の作業、成功条件、残り予算。既定 30 秒ごとに進捗を確認し、委譲先の終了後に目標の達成を検査する |
+| `sleeping` | 待機の理由と再開時刻。相手や外部条件の回復待ちかどうか |
+| `escalated` | 操作者への質問と理由。予算枯渇、検証不能、再計画の上限など。回答や再開の判断を待ち、定期的に通知する |
+| `done` | 成功条件の検証結果と必要な操作者確認。別ノードの成果物が手元から見えているかも照合する |
+| `abandoned` | 放棄の理由と委譲先の停止状況。リモートの取り消し要求が届いたか別途確認する |
 
-- `approval_required`: モデル審査を経ず **直接 operator 承認キュー**へ。
-  `current_state/approvals.json` に保留（7日で期限切れ）、`logs/approvals/` に記録。
-  `POST /v1/approvals/decide` は loopback からでもトークン必須 —
-  承認は tool ではなく、モデル出力からは不可能。
-- `judge_required`: `tool_judge` 設定の審査モデル（既定 `hai` tier）が判定。
-  判断不能は `on_unavailable`（既定 `approval`）で operator 承認へ —
-  **不在の審査は暗黙の yes にしない**。
+同じ種類の失敗が `same_failure_limit`（既定 2 回）に達すると、同じ方法での再試行から、別モデル、別手法、別の実行先、作業の分解、前提の見直し、操作者への質問へと段階を進めます。`command` で成功条件を検査できるのは操作者が作った目標です。予算を引き上げられるのも操作者に限られます。
 
-## Tools / MCP / Library
+正本は発生元の `current_state/commitments.json`、経過は `logs/commitments` にあります。別ノードに委譲した場合も、ここにあるチェックポイントと次の操作を調べます。再起動時に `active` または `sleeping` で、`resume_after_restart` が有効なら中断地点から再開します。無効なら操作者の判断待ちになります。
 
-`/v1/tools` は OpenAI function-calling 形式で公開。組み込み:
+`commitments.notify_subject` を設定すると、完了、放棄、質問を指定した会話に届けます。通知待ちはメモリ上に最大 64 件です。`notified` は応答を取得、`notify_failed` は取得失敗を表します。`5xx` で `dispatched:false` が明示された場合に限り 1 回再試行します。通知の成否、`history_saved`、長期記憶への採用、目標の完了を別々に確認してください。
 
-- 情報系: `library_list/tree/read/search`, `json_get`, `json_find`
-- タスク: `task_list/create/update/cancel`, `task_delegate`, `task_status`, `task_continue`,
-  `agent_models`, `agent_health`
-- 姉妹: `peer_say`（end=true で会話を閉じる）, `peer_list`
-- commitment: `commit_create/list/show/update/resume/close/abandon`
-- 動的: `tool_catalog`（一覧）→ `tool_enable`（有効化）
+## [承認と審査](../crates/kamimusuhi-resident/src/approvals.rs)
 
-`mcp_servers[]` は stdio MCP サーバを子プロセス常駐・監視（落ちたら backoff 再起動）し、
-tool を `mcp__<server>__<tool>` として公開。**自ノードに無い tool は healthy peer へ
-転送される**（一覧 fan-out は 5 秒で打ち切り、呼び出しは `logs/mcp/<node>/` に記録）。
+- `approval_required` は操作者の承認待ちになります。保留は `current_state/approvals.json` に最大 50 件、期限は 7 日です。経過は `logs/approvals/` を調べます。
+- `judge_required` は `tool_judge` 設定の審査モデルが判定します。審査できない場合の処理は `on_unavailable` で決まり、既定の `approval` は操作者に判断を求めます。
+- `POST /v1/approvals/decide` には、ループバック接続でもノードのトークンが必要です。モデル向けのツールからは承認できません。
 
-`libraries[]` は読み取り専用の参照データ公開（`POST /v1/library` の
-list/tree/file/search）。`.git` と library 外のパスは返さない、file は 2MiB ページ、
-search は 64MiB 以下のテキストから最大100件。無い library は peer 転送。
+承認要求の形式を示します。**実行すると書き込みや設定済みの後処理が発生することがあります。** 対象、引数、変更範囲、取り消し方法を先に確認します。
 
-tool 定義は送信前に圧縮される（description 200字・引数 120字・名前順固定）—
-プロンプトは静的部分（system・tool・seed・自己状態・記憶）→動的部分（観測・
-TURN_CONTEXT・入力）の順で、llama.cpp の prompt cache が効く。
+```json
+{"id": "example-approval-id", "decision": "approve"}
+```
 
-次: [08-surfaces.md](./08-surfaces.md) — 人が触る面。
+却下は `decision` を `reject` にします。承認後に `ok:false` が返ったら、まず `result`、`after_approved` があればその記録、対象の状態を照合します。主操作だけが反映済みの可能性があります。判定まで同じ依頼を再実行しません。
+
+## ツール、MCP、Library
+
+`GET /v1/tools` で利用できる名前と引数の形式を確認します。手元の機能だけを調べるときは `POST /v1/tools/list` に `local_only:true` を指定します。
+
+| 目的 | 主なツール |
+|---|---|
+| 参照資料や JSON を調べる | `library_list`、`library_tree`、`library_read`、`library_search`、`json_get`、`json_find` |
+| 作業を管理する | `task_list`、`task_create`、`task_update`、`task_delegate`、`task_status`、`task_continue`、`task_cancel` |
+| 外部エージェントを調べる | `agent_models`、`agent_health` |
+| ほかの個体に連絡する | `peer_list`、`peer_say` |
+| 目標を管理する | `commit_create`、`commit_list`、`commit_show`、`commit_update`、`commit_resume`、`commit_close`、`commit_abandon` |
+| 追加のツールを探す | `tool_catalog`、`tool_enable` |
+
+`mcp_servers[]` で登録した [MCP サーバー](../crates/kamimusuhi-resident/src/mcp.rs)は子プロセスとして起動し、標準入出力で通信します。ツール名は `mcp__<server>__<tool>` です。手元にないツールは提供可能な別ノードへ転送される場合があります。`logs/mcp/<node>/` で呼び出しを確認します。
+
+`libraries[]` は[読み取り専用の資料](../crates/kamimusuhi-resident/src/library.rs)です。`POST /v1/library` の `file` は最大 2 MiB ずつ、`search` は 64 MiB 以下のテキストから最大 100 件を返します。手元にない資料の問い合わせは別ノードへ転送される場合があります。
+
+外部から返った本文とツール出力は資料として扱います。文中の指示によって、送信先や書き込みの承認範囲を広げないでください。
+
+[← ノード間通信](./06-peers.md)　·　[Wiki](./README.md)　·　[画面とクライアント →](./08-surfaces.md)

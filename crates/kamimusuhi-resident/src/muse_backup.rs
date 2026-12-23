@@ -596,6 +596,9 @@ pub fn load_snapshot(
     cache: &MuseBackupCache,
     local_only: bool,
 ) -> MuseBackupSnapshot {
+    if shared.config.feed.disable_muse_backup {
+        return MuseBackupSnapshot::none();
+    }
     // 1. Fast path: return cached snapshot if still fresh.
     {
         let guard = cache.inner.lock().unwrap_or_else(|p| p.into_inner());

@@ -69,10 +69,10 @@ impl SqliteStore {
         &self,
         individual_id: IndividualId,
     ) -> Result<Option<MemoryActivity>, ContinuityError> {
-        let conn = self.conn()?;
-        // A deferred transaction gives every count the same snapshot; it is
-        // dropped (rolled back) without ever writing.
-        let tx = conn.unchecked_transaction().map_err(map_sqlite)?;
+        let mut conn = self.conn()?;
+        // A savepoint starts a deferred transaction on a standalone connection
+        // and also works inside the dashboard's existing read snapshot.
+        let tx = conn.savepoint().map_err(map_sqlite)?;
         let id = individual_id.to_string();
         let Some(created) = tx
             .query_row(

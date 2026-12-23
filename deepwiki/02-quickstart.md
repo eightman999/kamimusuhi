@@ -1,167 +1,130 @@
-# 02 — クイックスタート: tailnet 内の1台に立てて API で使う
+# 02　ローカルで動かす
 
-対象: `crates/kamimusuhi-resident/`（main.rs, config.rs, server.rs）,
-`crates/kamimusuhi-runtime/`（main.rs）, `deploy/resident/*.example.json`
+[← 全体図](./01-overview.md)　·　[Wiki](./README.md)　·　[HTTP と CLI →](./03-api-reference.md)
 
-このページの目標: **Tailscale が入ったマシン1台に `kamimusuhi` を常駐させ、
-tailnet 内のどのマシンからも HTTP API で個体と話せる状態**を最短で作る。
-外部サービス・NAS・relay は一切不要（必要になった時だけ足す）。
+| 手元の状態 | 始める場所 | 残るデータ |
+|---|---|---|
+| モデルも認証キーもない | [A 一時デモ](#a-一時デモ) | 終了時に片付ける |
+| この PC に OpenAI 互換のモデルがある | [B 個体を作成](#b-個体を作成) | 自分で指定した新しいディレクトリに保存 |
+| すでに `resident.json` がある | [C 再開](#c-再開) | 既存の保存先を使用。`setup` は不要 |
 
-## 前提
+以下は macOS / Linux のシェルを想定しています。リポジトリ直下で作業します。必要なものは Rust 1.92.0 と Cargo、デモと文書検査には Python 3.9 以降です。`rustup` は [rust-toolchain.toml](../rust-toolchain.toml) を読みます。初回はツールチェーンと依存の取得、コンパイルに時間がかかります。
 
-- Rust toolchain（`rust-toolchain.toml` にピン。`rustup` で自動取得）
-- LLM の OpenAI 互換エンドポイントを1つ。tailnet 完結なら同じ台の
-  llama.cpp / Ollama / LM Studio が手軽（例: `http://127.0.0.1:11434/v1`）。
-  外部プロバイダも tier として後から足せる（[04](./04-resident.md)）。
-- Tailscale が入っていて `tailscale ip -4` で `100.x.y.z` が取れること
-
-## 1. ビルド
+## A 一時デモ
 
 ```bash
-cargo build --release -p kamimusuhi-resident -p kamimusuhi-runtime
-# バイナリ: target/release/kamimusuhi (resident+CLI), target/release/kamimusuhi-runtime
+python3 scripts/demo-local.py
 ```
 
-## 2. 個体を初期化する
+[スクリプト](../scripts/demo-local.py) が二つの実行ファイルをビルドし、一時ディレクトリと空きポートを使います。認証情報やモデル設定を引き継がない環境で、次を実行します。
 
-個体の正本は `<root>/runtime/individual/` の SQLite。resident は個体を初期化**しない**
-ので、最初に一度だけ `kamimusuhi-runtime init` を回す。
+1. 別プロセスが模擬資源を切り替え、同じ個体、保存済みの変更、関係の証拠と Library の資料片を復元します。
+2. 新しい個体を作り、二重作成を拒否します。モデル名を変えた設定は `doctor` が検出します。
+3. ループバックの固定応答サーバーに対して、モデルへの問い合わせと個体との対話をそれぞれ実行します。
+4. 停止したノードのディレクトリを退避し、同じ場所に復元します。再起動後、`reader` の会話には入力と返答の根拠が戻り、`visitor` には混ざらないことを検査します。
+
+最後の `PASS  Temporary local demo complete.` と終了コード 0 が合格の目安です。`KAMIMUSUHI_NODE_TOKEN unset` の警告は、このデモがローカル限定で動いているときにも出ます。
+
+### 画面も開く
 
 ```bash
-ROOT=/srv/kamimusuhi   # 任意の書き込み可能な場所
-mkdir -p $ROOT/runtime/bin $ROOT/config
-install -m 755 target/release/kamimusuhi $ROOT/runtime/bin/
-install -m 755 target/release/kamimusuhi-runtime $ROOT/runtime/bin/
-
-$ROOT/runtime/bin/kamimusuhi-runtime init --dir $ROOT/runtime/individual
+python3 scripts/demo-local.py --interactive
 ```
 
-次に persona（個体が喋る LLM backend）を登録する。`init` は persona を設定しないので、
-**最初の `talk` に `--persona-*` を付けて1回呼ぶと runtime.json に永続化される**
-（resident の `/v1/kamimusuhi/talk` はフラグを付けないので、この事前登録が必須）:
+端末に表示された URL を開いてください。ポートは実行ごとに変わります。左上の会話一覧から `reader` を選ぶと引き継いだ例が読めます。`/admin` ではタスク、記憶、推論経路を確認できます。一般の入力には固定文が返ります。Ctrl+C で終了するとこのデモの会話も消えます。
+
+![一時デモで reader を選んだ画面。再起動の前後で本棚のラベルについて二往復している](./images/local-reader.png)
+
+「薄明色」は、再起動後に推論先へ渡した履歴を検査するための合言葉です。別の会話 `visitor` にはこの記録が入らないことも確認します。
+
+この確認で測っているのは、履歴の出典と送受信の経路です。ローカル LLM の品質を確かめるには次の手順を使います。従来の実験出力を手元に残す場合は `bash scripts/demo-v0.1.sh .local/handoff-01` を実行します。再実行には別の空のパスを指定してください。
+
+## B 個体を作成
+
+### 1 推論先を確認する
+
+この PC ですでに動いている、認証不要の OpenAI 互換 HTTP サーバーを使います。標準の接続先は `127.0.0.1:11434` です。`GET /v1/models` が `data[].id` を返し、`POST /v1/chat/completions` で応答できることを確認します。
 
 ```bash
-$ROOT/runtime/bin/kamimusuhi-runtime talk --dir $ROOT/runtime/individual \
-  --persona openai-compatible \
-  --persona-url http://127.0.0.1:11434/v1 \
-  --persona-model llama3.2 \
-  --persona-locality local-host \
-  --privacy local-only \
-  --message "動作確認"
+curl --noproxy '*' -fsS http://127.0.0.1:11434/v1/models
 ```
 
-`<dir>/runtime.json` を直接編集してもよい（tool を個体に見せる設定例は
-`deploy/resident/runtime-reference.example.json`）。`--privacy` は既定 `local-only` —
-`--persona-locality` が `local-host`/`local-network` なら通る。
+返ってきたモデル ID をシェル変数 `MODEL` に設定します。下の `your-local-id` は置き換えてください。`setup` はモデルを導入・起動せず、通信も行いません。推論先自体の外部転送設定は別途確認してください。
 
-## 3. resident.json を書く
-
-`$ROOT/config/resident.json`（`deny_unknown_fields` — 綴り違いは `check-config` で弾ける）:
-
-```json
-{
-  "node": { "id": "myhost", "role": "continuity", "listen": "0.0.0.0:7860" },
-  "paths": { "root": "/srv/kamimusuhi" },
-  "tiers": [
-    {
-      "name": "local",
-      "base_url": "http://127.0.0.1:11434/v1",
-      "model": "llama3.2",
-      "billing": "local",
-      "node_local": true
-    }
-  ],
-  "dialogue": {
-    "runtime_binary": "/srv/kamimusuhi/runtime/bin/kamimusuhi-runtime",
-    "dir": "/srv/kamimusuhi/runtime/individual",
-    "privacy": "local-only"
-  }
-}
-```
-
-- `role: continuity` は「このノードが個体の正本を持つ」の意味。単ノードではこれ。
-- `dialogue` を付けたノードだけが `/v1/kamimusuhi/talk` を受け付ける。
-- **tailnet だけに閉じたい**なら `"listen": "100.x.y.z:7860"`（tailscale IP）にすると
-  LAN/WAN には一切開かない。`0.0.0.0` でも `/health`・`/capabilities` 以外は
-  bearer token 必須なので実害は小さい。
-
-## 4. 共有トークンを決めて起動
-
-tailnet 内の全ノード・全クライアントで共有する bearer を1つ作る
-（設定ファイルには**環境変数名**だけを書き、値は置かない設計）:
+### 2 初回のみ作成する
 
 ```bash
-TOKEN=$(openssl rand -hex 32)
-KAMIMUSUHI_NODE_TOKEN=$TOKEN kamimusuhi check-config --config $ROOT/config/resident.json
-KAMIMUSUHI_NODE_TOKEN=$TOKEN kamimusuhi serve --config $ROOT/config/resident.json
+cargo build --locked -p kamimusuhi-resident -p kamimusuhi-runtime \
+  --bin kamimusuhi --bin kamimusuhi-runtime
+unset KAMIMUSUHI_LLM_PROVIDER
+K=./target/debug/kamimusuhi
+ROOT="$PWD/.local/my-local"
+MODEL='your-local-id'
+"$K" setup --root "$ROOT" --model "$MODEL"
 ```
 
-常駐化は `deploy/resident/` の systemd unit / `install-node.sh` / mac 向け
-`install-mac.sh`（LaunchAgent）を使う（[09](./09-operations.md)）。
-
-## 5. API で使う
-
-ノード上（loopback はトークン不要）:
-
-```bash
-curl http://127.0.0.1:7860/health
-curl http://127.0.0.1:7860/v1/models
-curl http://127.0.0.1:7860/v1/chat/completions \
-  -d '{"model":"kamimusuhi","messages":[{"role":"user","content":"こんにちは"}]}'
-```
-
-tailnet の別マシンから（`Authorization` 必須）:
-
-```bash
-export KAMIMUSUHI_NODE_TOKEN=<同じトークン>
-H=http://100.x.y.z:7860          # その台の tailscale IP or MagicDNS 名
-
-# OpenAI 互換 proxy（ルータ経由で tier へ）
-curl $H/v1/chat/completions -H "Authorization: Bearer $KAMIMUSUHI_NODE_TOKEN" \
-  -d '{"model":"kamimusuhi","messages":[{"role":"user","content":"要約して"}]}'
-
-# 個体と話す（記憶・連続性・tool つき。continuity ノードのみ）
-curl $H/v1/kamimusuhi/talk -H "Authorization: Bearer $KAMIMUSUHI_NODE_TOKEN" \
-  -d '{"subject":"eightman","message":"覚えてる？"}'
-```
-
-OpenAI 互換なので、既存の OpenAI クライアント/ライブラリは `base_url` と
-`api_key` を差し替えるだけでそのまま使える。
-
-## 6. CLI / GUI から使う
-
-別マシンの `~/.config/kamimusuhi/` に:
+- 例は標準のビルド先です。`CARGO_TARGET_DIR` を変更している場合は、その中の `debug/kamimusuhi` を使います。`kamimusuhi-runtime` は同じ場所に置きます。
+- `--port 7860` は resident、`--provider-port 11434` はモデルの待受ポートです。両方とも `1..65535` で、異なる番号を指定します。モデルのポートが違う場合は上の `curl` も合わせます。
+- `--root` は**存在しないディレクトリ**を指定します。空の既存ディレクトリも拒否します。設定と個体の ID、ローカル URL が表示されます。設定には絶対パスが入ります。
+- 生成する設定には、ループバックの推論先を一つだけ登録します。個体の送信範囲は `local-only`、判断はルールベース、フィードは手動生成、Muse バックアップ連携は無効です。
 
 ```text
-nodes       … 接続先 URL を1行ずつ（例: http://100.x.y.z:7860）
-node_token  … 同じトークン（mode 600）
+.local/my-local/
+├── config/resident.json                  起動に使う設定
+├── runtime/individual/
+│   ├── kamimusuhi.sqlite                 個体と根拠、正式に採用した記録
+│   ├── runtime.json                       個体の設定
+│   ├── identity-manifest.json             確認済みの構成
+│   └── trace.jsonl                        実行の記録
+├── current_state/                         起動後の状態、ロック、起動番号
+└── spool/                                 対話の受付と結果、運用ログ
 ```
+
+## C 再開
+
+### 1 端末 A で確認して起動する
+
+初回と再開時で同じコマンドを使います。以前に作成した場合は設定ファイルのパスを合わせてください。
 
 ```bash
-kamimusuhi chat                      # REPL。/status /approvals /quit
-kamimusuhi status --url http://100.x.y.z:7860
-kamimusuhi ask "テスト" --url http://100.x.y.z:7860
-kami                                 # TUI（crates/kamimusuhi-tui）
-./scripts/build-macos-app.sh --install   # macOS ネイティブ GUI
+unset KAMIMUSUHI_LLM_PROVIDER
+K=./target/debug/kamimusuhi
+export KAMIMUSUHI_CONFIG="$PWD/.local/my-local/config/resident.json"
+"$K" doctor && "$K" serve
 ```
 
-## 最小構成の動作イメージ
+`doctor` はモデルに問い合わせません。`fail` があれば [診断と復旧](./09-operations.md) で原因を切り分けます。`skip` は検査対象外です。複数ノード構成の宣言など、実行中にしか分からない項目があります。
 
-```mermaid
-graph LR
-    Client["tailnet 内の任意クライアント<br/>(curl / CLI / GUI / OpenAI SDK)"]
-    R["kamimusuhi-resident :7860<br/>myhost (continuity)"]
-    RT["kamimusuhi-runtime talk<br/>(1ターン=1プロセス)"]
-    DB[("kamimusuhi.sqlite<br/>個体の正本")]
-    LLM["Ollama/llama.cpp<br/>127.0.0.1:11434"]
-    Client -->|"Bearer token"| R
-    R -->|"POST /v1/kamimusuhi/talk"| RT
-    RT --> DB
-    RT -->|"OpenAI互換 chat"| R
-    R -->|"tier local"| LLM
-    R -->|"tier local (直接)"| LLM
+### 2 端末 B で順番に確かめる
+
+```bash
+K=./target/debug/kamimusuhi
+export KAMIMUSUHI_CONFIG="$PWD/.local/my-local/config/resident.json"
+
+"$K" status --json
+"$K" ask "OK と一言で答えてください"
+"$K" talk --subject local-user --json "本棚のラベルは薄明色です。"
 ```
 
-ここまでで「個体が住む tailnet 内ノード + API 面」が完成。
-2台目以降の追加（認知ノード・peer 転送・intercom）は [06](./06-peers.md)、
-運用・障害時挙動は [09](./09-operations.md)。
+| 段階 | 成功の目安 | 失敗したら |
+|---|---|---|
+| `status` | `routing.active_primary` が `local`。起動直後は最初の疎通確認まで少し待つ | 端末 A の待受アドレス、推論先の `/v1/models`、設定したモデル ID を照合 |
+| `ask` | 返答が空でなく経路が表示される | 推論先が要求と返答の形式に対応しているか確認 |
+| `talk` | `response`、`individual_id`、`turn_id`、`task_id` があり、`history_saved` が `true` | [エラーごとの対応](./03-api-reference.md) を参照。結果不明のまま同じ操作を再送しない |
+
+`ask` と `talk` は実際に推論を行います。設定済みの常設環境では外部送信や課金の可能性があるため、先に送信先を確認してください。
+
+### 3 同じ会話を再開する
+
+端末 A で Ctrl+C を押し、再度 [端末 A の手順](#1-端末-a-で確認して起動する) を実行します。端末 B では次を実行します。
+
+```bash
+"$K" talk --subject local-user --json "本棚のラベルは何色でしたか？"
+"$K" chat --subject local-user
+```
+
+個体 ID が同じで、ターン ID は変わったことを確認します。`history_messages` は今回使えた履歴の件数です。答えが期待通りかどうかと、履歴が与えられたかどうかは分けて判断します。対話モードは `/quit` で抜けます。
+
+標準の [チャット](http://127.0.0.1:7860/) は `local-user` をメインの会話に使います。[管理画面](http://127.0.0.1:7860/admin) で同じ名前の履歴を照合してください。`subject` を省略した CLI は `USER` を使うため、画面と同じ会話を見るには明示します。
+
+[← 全体図](./01-overview.md)　·　[HTTP と CLI →](./03-api-reference.md)　·　[診断と復旧](./09-operations.md)

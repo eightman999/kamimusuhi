@@ -1,108 +1,64 @@
-# 09 — 運用: デプロイ・secrets・NAS・障害時挙動
+# 09 診断と復旧
 
-対象: `deploy/resident/`（README.md, install-*.sh, *.service, *.example.json,
-site.env, push-secrets.sh, discord_bot.py, monitoring/）
+**既存の個体が開けないときは、同じ場所で初期化をやり直さないでください。** 設定、データベース、起動中のプロセスを特定し、元のデータを保全します。停止・再起動、承認、送信、書き戻しの打ち切りにはそれぞれ影響があります。
 
-## 参考構成（実運用の写し）
+## 最初の切り分け
 
-```text
-             NAS (NFS export → /mnt/kamimusuhi)
-          ↗       ↖
-        pi ←────→ llm_master            peer: tailnet IP :7860 (/health)
-        │            │
-   continuity     cognition
-   scheduler      local LLM (llama.cpp :8080)
-   K-CORE監督     GPU状態・Task Plane
-   state/snapshot
-        └──── HAI ───┘  https://hai-api.hcloud.ltd/v1 (任意の外部 tier)
-        └ mac (cognition・Task Plane・computer use・desktop/TUI の置き場)
-```
-
-| ノード | role | 担当 | 書くもの |
-|---|---|---|---|
-| pi | `continuity` | 24h継続・scheduler・K-CORE監督・authoritative state・routing | `current_state/`・個体DB・NASの `*/pi/` |
-| llm_master | `cognition` | local LLM・GPU・将来の reflection/embedding/学習評価 | NASの `*/llm_master/` のみ |
-| mac | `cognition` | Task Plane（Devin/OpenCode等）・GUI・computer use | ローカルのみ（NAS 不使用・正本なし） |
-
-- 正本 state（個体DB）は continuity ノードだけが持つ。cognition ノードは個体を
-  初期化・更新しない。
-- NAS journal は `<category>/<node>/<date>.jsonl` のノード別パス — 2ノードが同じ
-  ファイルへ追記しない single writer 規則。
-- resident は個体を**初期化しない**。初期化は `install-node.sh` が
-  「DB も runtime.json も無い場合のみ」一度だけ行う。
-
-## 導入の型（install スクリプト）
-
-サイト固有値（ホスト/IP・NAS・リポジトリ名）は `deploy/resident/local/`（git 管理外）へ。
-追跡されるのは `*.example.*` と `site.env.example` のみ。
+[単一ノードの例](./02-quickstart.md)を使う場合の確認です。常設環境の場合は実際の実行ファイルと設定のパスを使い、運用時と同じユーザー・環境で調べます。
 
 ```bash
-# 1) ソースをノードへ（例: Mac から）
-rsync -az --exclude target --exclude .git Cargo.toml Cargo.lock rust-toolchain.toml crates deploy knowledge <host>:src/kamimusuhi/
-# 2) root 作業を一度だけ（ノード上）
-sudo ~/src/kamimusuhi/deploy/resident/install-root.sh <node>
-# 3) secrets（値は ssh stdin のみで転送。ファイルに残らない）
-deploy/resident/push-secrets.sh <host>
-KEY_FILES="GROQ_API_KEY=<file>" deploy/resident/push-secrets.sh <host>   # 追加キー
-# 4) ビルド・配置・起動（ノード上, 要 rustup）
-~/src/kamimusuhi/deploy/resident/install-node.sh <node>
-# 5) NAS 初回だけ
-mkdir -p /mnt/kamimusuhi/{memory,conversations,logs,artifacts,experiments,datasets,models,checkpoints}
-touch /mnt/kamimusuhi/.kamimusuhi-nas
+K=./target/debug/kamimusuhi
+export KAMIMUSUHI_CONFIG="$PWD/.local/my-local/config/resident.json"
+"$K" --version
+"$K" check-config
+"$K" doctor --json
 ```
 
-- `install-node.sh`/`install-root.sh` は任意の node id（`[a-z0-9_]+`）を受ける —
-  pi/llm_master 以外の追加ノード（6f・tb250 等）も同じ手順。
-  `k-core` は continuity ノードにだけ配置される（config の `node.role` で判定）。
-- mac 向けは `install-mac.sh`（release build → `~/Library/Application Support/Kamimusuhi/node`
-  → LaunchAgent。再実行で更新、`--uninstall` で解除）。
-  launchd 配下の resident は macOS のローカルネットワーク許可が無いと LAN 宛てに出られないため、
-  peers の `alt_urls` に tailnet を入れておく。
-- systemd unit: `kamimusuhi-resident.service`（`Restart=always`）・`kamimusuhi-discord.service`。
-  rsync -a で古い target の rlib/rmeta が混ざる時はノード上で
-  `find crates -name '*.rs' -exec touch {} +` してから再ビルド。
+[doctor](../crates/kamimusuhi-resident/src/local.rs) はネットワークを使わず、通常の起動やデータベース移行を行いません。`fail` が一つでもあれば終了 1 です。`skip` は検査対象外です。検査が順に進められない場合、後続項目は出力されません。
 
-## secrets の置き方
+| 検査名 | 確認すること |
+|---|---|
+| `config` | JSON の形式、待受アドレス、ポート、モデル名、パス、各機能の設定 |
+| `tier_credentials` / `persona_credentials` | 指定された環境変数がサービスから利用できるか。値の表示や転記は不要 |
+| `dialogue` / `runtime_binary` | 対話機能の有無、バイナリのパス、実行可否。プロキシ専用ノードは個体の検査を省略する |
+| `provider_override` | `KAMIMUSUHI_LLM_PROVIDER` が個体の設定を上書きしていないか |
+| `runtime_config` / `persona` | `dialogue.dir`、`runtime.json`、モデルの接続先、送信範囲、初期設定 |
+| `continuity` | 個体の DB、スキーマ、系譜の起点と現在の更新位置、個体の設定の整合性 |
+| `identity` | 保存された宣言と現在の構成の差。ピアがある場合は稼働中の宣言も必要 |
 
-- `/srv/kamimusuhi/config/secrets.env`（mode 600・git 管理外）。
-  resident.json には値ではなく**環境変数名**を書く（`auth_env`・`token_env`）。
-- `KAMIMUSUHI_NODE_TOKEN`: ノード・クライアント共有の bearer。
-- 各 provider key（`HAI_API_KEY` 等）は `push-secrets.sh` の `KEY_FILES` で ssh stdin 配布。
-- GitHub MCP 用 token は `GITHUB_TOKEN_FILE=` 経由（fine-grained・read-only・期限付き推奨）。
-- Obsidian mirror 用の git credential は `GIT_CONFIG_*` 環境変数で git に渡し、
-  argv・`.git/config`・出力には出さない。
+すでに起動している場合は `"$K" status --json` を追加します。正常は終了 0、劣化は 1、ノードの状態を取得できない場合は 2 です。`GET /health` が成功しても、推論、記憶への書き戻し、外部サービスへの配送は未確認です。`ask` や `talk` は実際の生成を伴います。
 
-## NAS と spool の規則
+## 症状から調べる
 
-- マーカー `.kamimusuhi-nas` がある時だけ NAS 扱い — 未マウントで空のマウントポイントが
-  見えている時に SSD へ誤書き込みしない。mount は `soft,nofail,x-systemd.automount`。
-- journal は追記配送（at-least-once・行ごとに一意 `id`）。snapshot 等は tmp+rename。
-- `current_state/*.json` も `state/<node>/` へ定期的にステージ配送 —
-  SSD 全損は「イベントジャーナル + 最新 state の複製」でカバー。
-
-## 監視
-
-- `/metrics`（Prometheus, `kamimusuhi_usage_*`）と `/v1/usage`、`/v1/usage/history`。
-  Grafana ダッシュボード・収集設定は `deploy/resident/monitoring/README.md`。
-- `kamimusuhi status`（exit 0/1/2）は peers・tiers・NAS（書込 probe・spool backlog・
-  最終同期）・HAI 残高・K-CORE・snapshot・commitments escalated を表示。
-
-## 障害時の挙動
-
-| 事象 | 挙動 | 復帰 |
+| 症状 | 最初に確認 | その後の対応 |
 |---|---|---|
-| continuity ノード再起動 | systemd `Restart=always`、boot_epoch +1、K-CORE 再開。in-flight 委譲は `retry_pending` へ | 自動 |
-| cognition ノード停止 | routing が他 tier へ、peer は DOWN 表示。queue 中の委譲は `retry_pending` 待機（light 側 event loop は止まらない） | probe 成功で自動・冪等再送 |
-| NAS 断/ハング | spool に蓄積、probe は別スレッド timeout | マーカー確認後に自動配送 |
-| 外部 tier 断 | 他 tier のみ。全滅なら 503 | probe 成功で自動 |
-| MCP server 死亡 | backoff で再起動 | 自動 |
-| 個体 runtime プロセス timeout/クラッシュ | `received` + `failed` が journal に残る | 次ターンは新プロセス |
+| `setup` が既存ディレクトリを拒否 | `config/resident.json` の有無 | 既存なら同じ設定で `doctor`。新規作成は別の未使用パスを選ぶ |
+| `serve` が起動しない | ポート、`paths.root`、`current_state/boot_epoch`、同じ保存先のプロセス | 重複起動を避ける。ファイルが残っているだけでロック中とは判断できない。ロックや起動番号を削除しない |
+| 401 / 操作できない | URL、オリジン、プロキシ、認証設定 | [認証条件](./03-api-reference.md)を照合。承認はループバックでも認証が必要 |
+| `identity_review_required` | 意図したモデル、構成、個体 ID、`root_commit_id`、宣言の差 | [個体の検査](./05-individual.md)で差分を確認。勝手にマニフェストを差し替えたり承認したりしない |
+| `ask` が失敗 | `routing.active_primary`、`routing.tiers`、接続先のモデル一覧 | 起動直後のプローブ完了を待ち、設定したモデルと[経路の条件](./04-resident.md)を照合 |
+| `ask` は成功、`talk` は失敗 | `services.dialogue`、`doctor`、`task_id`、[エラー一覧](./03-api-reference.md) | 個体の構成、受付、生成、評価、結果記録のどこまで進んだかを切り分ける |
+| 送信後に接続が切れた | 同じ会話の履歴と `/v1/tasks` | `received` だけでは実行の有無は分からない。ツールや外部操作の結果を調べてから再送を判断 |
+| [個体間の通信](./06-peers.md)が止まった | `intercom.storage`、`current_state/intercom.json`、保存先の空きと権限 | `write_failed` は新規変更の保存失敗、`pending` は未保存の状態あり。先に保存先を復旧。`unreadable` は既存ファイルを保全し、停止して正常なコピーを確認してから復元・再起動 |
+| `history_saved:false` | 受信した返答、`turn_id`、`task_id` を非公開で保全 | タスクと書き戻し状態を照合し、保存先の容量・権限・入出力エラーを確認。履歴の復旧を目的に同じ発話を送らない |
+| 履歴にない、または `partial:true` | 接続ノード、会話名、直近のファイル、NAS と spool の状態 | [履歴 API](./03-api-reference.md)は直近の範囲を返す。古いログは別に保全・照合し、空の結果だけで消失と判断しない |
+| 引き継いだはずの事実を答えない | [根拠と想起](./05-individual.md) | 受付、証拠の保存、変更案の採否、想起、実際の応答を別々に見る |
+| 承認後に失敗した | `ok`、後処理、対象側の記録 | [主操作と後処理](./07-tasks-tools.md)のどちらが完了したか確認する |
 
-## 設定変更の運用
+対話の結果記録と、個体側の記憶への書き戻しは別の処理です。未完了の書き戻しが残る場合は [書き戻しの復旧手順](../docs/implementation/memory-writeback-recovery.md) を使います。`writeback-review` の確認結果やトークンを公開ログへ貼りません。`writeback-abort` は監査記録を伴う失敗終端で、書き込み成功として扱えません。
 
-- `kamimusuhi check-config` で `resident.json` を検証してから再起動。
-- `task_plane.executors_file`・runtime.json の `avatar_name`/`avatar_aliases`/
-  `tools.allowed` は**再起動不要**（変更検知・ターンごと読み込み）。
-- 再起動は実行中 Task Plane タスクを中断させる — executors 変更は file 経由にする。
+## バックアップと復元の確認
 
-次: [10-fio.md](./10-fio.md) — 参照系 FIO との対応。
+1. 対象の設定と版を記録します。`paths.root`、`dialogue.dir`、外部の保存先、シンボリックリンクの参照先を確認します。新しい依頼を止め、実行中の操作と承認待ちを確認してから全書き手を停止します。サービスの自動再起動にも注意します。
+2. `config/`、個体ディレクトリ全体、`current_state/`、`spool/`、別の保存先を一組として非公開で保全します。SQLite 本体と存在する `-wal`、`-shm`、設定、個体の宣言、自己メモ、実行記録をばらばらに扱わないでください。認証情報は既存の秘密管理手順に従います。
+3. 元データとバックアップを残し、隔離した環境の空の復元先を使います。設定には絶対パスが含まれるため、**コピーした設定で元の保存先を開かないこと**を最初に確認します。ローカルデモは一時領域で停止後に退避し、同じパスに復元します。
+4. バックアップと復元先のファイルを照合し、対象の版で `doctor` を実行します。個体 ID、系譜の起点と更新位置、直近の履歴・証拠を照合します。復元中に別の個体の生成、未送信の外部操作、定期ジョブを発生させないでください。
+5. 本稼働に戻すときは書き手を一つに限定します。起動番号の更新、履歴、記憶、保留中の仕事を確認します。複数ノード、移行、電源断の試験はこのデモの範囲外です。
+
+## 常設・複数ノードで追加する確認
+
+- サービス、更新、秘密情報の配置は [導入手順](../deploy/resident/README.md)へ。実際のホスト名、接続先、環境ファイルを公開設定に入れません。ログには本文や操作引数が含まれ得ます。
+- NAS のマーカー、到達性、書き込み、未同期件数、最後の同期を確認します。追記配送は重複し得るため ID で照合します。ログの配送や状態の複製だけで個体 DB を復元できるとは限りません。
+- [監視設定](../deploy/resident/monitoring/README.md)、`GET /metrics`、`GET /v1/usage` で健全性を確認します。ピアの通信と委譲は [06](./06-peers.md)、長時間タスクの再開条件は [07](./07-tasks-tools.md) を参照してください。
+
+[← 画面とクライアント](./08-surfaces.md)　·　[Wiki](./README.md)　·　[FIO と比較する →](./10-fio.md)

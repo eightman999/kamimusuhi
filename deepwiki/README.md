@@ -1,43 +1,36 @@
-# Kamimusuhi DeepWiki
+# Kamimusuhi Wiki
 
-このディレクトリは、Kamimusuhi リポジトリの**現在のコードベース**から生成した
-構造化ドキュメント（DeepWiki）です。正本はコードと `spec.md` / `architecture.md` であり、
-ここは「今どうなっているか」を最短で把握するための読み物です。
+[かみむすびの概要](../README.md) · [English quickstart](../README.en.md) · [日本語仕様](../spec.md) · [研究・設計資料](../docs/README.md)
 
-> English note: this wiki is written in Japanese, the project's primary language.
-> For an English entry point see `../README.en.md` and `../spec.en.md`.
-> The API reference (page 03) and quickstart (page 02) are mostly self-explanatory
-> JSON/HTTP and shell snippets.
+**初めての方は [02 ローカルで動かす](./02-quickstart.md) から。** 実モデルを持っていなくても、会話の再開と記憶の引き継ぎを試せます。すでに個体がある場合は、同じ設定を使い、[09 診断と復旧](./09-operations.md) で保存先を確認してください。
 
-## ページ索引
+## いま知りたいこと
 
-| ページ | 内容 |
+| 質問 | 読む順番 |
 |---|---|
-| [01-overview.md](./01-overview.md) | プロジェクトとは何か・現在の姿（常設ノード群と個体）・リポジトリ地図 |
-| [02-quickstart.md](./02-quickstart.md) | **tailnet 内の1台に resident を立てて API で使う最短ルート**（導入はここから） |
-| [03-api-reference.md](./03-api-reference.md) | resident HTTP API の全エンドポイントと CLI 対応表 |
-| [04-resident.md](./04-resident.md) | resident デーモンの内部: 設定、ルーティング、プローブ、spool、メトリクス |
-| [05-individual.md](./05-individual.md) | 個体 runtime: continuity kernel・証拠/記憶ドメイン・対話ターン・persona envelope |
-| [06-peers.md](./06-peers.md) | 複数ノード構成: peers/alt_urls・light/heavy 委譲・intercom と relay |
-| [07-tasks-tools.md](./07-tasks-tools.md) | タスクボード・Task Plane（外部エージェント）・Commitment Engine・承認/審査・MCP/Library |
-| [08-surfaces.md](./08-surfaces.md) | 接続面: デスクトップ GUI・TUI・CLI・Discord bot |
-| [09-operations.md](./09-operations.md) | デプロイ構成・systemd/launchd・secrets・NAS・障害時挙動 |
-| [10-fio.md](./10-fio.md) | 参照系: FIO 記憶アーキテクチャの実測と Kamimusuhi への写像 |
+| 何が再起動を越えて残る？ | [01 全体図](./01-overview.md) → [05 記憶と出典](./05-individual.md) |
+| 手元のモデルで話したい | [02 起動](./02-quickstart.md) → [08 画面とクライアント](./08-surfaces.md) |
+| アプリから会話を送るには？ | [03 HTTP と CLI](./03-api-reference.md) → [04 推論先と送信範囲](./04-resident.md) |
+| 送信は成功したのに履歴が空 | [09 症状別の切り分け](./09-operations.md) → [03 応答の読み方](./03-api-reference.md) |
+| 別のマシンで処理したい | [06 ノード間通信](./06-peers.md) → [07 仕事の委譲と承認](./07-tasks-tools.md) |
+| 記憶の設計を評価したい | [05 記録と想起](./05-individual.md) → [10 FIO との比較](./10-fio.md) |
+| リリースできる状態か判断したい | [11 V1 の確認項目](./11-v1-readiness.md) → [今回の検証記録](../docs/verification/v1-local-2026-12-18.md) |
 
-## 読み方の目安
+## 言葉を引く
 
-- **まず動かしたい**: [02](./02-quickstart.md) → [03](./03-api-reference.md)
-- **構造を理解したい**: [01](./01-overview.md) → [04](./04-resident.md) → [05](./05-individual.md)
-- **複数台で組みたい**: [06](./06-peers.md) → [09](./09-operations.md)
-- **個体に仕事を任せたい**: [07](./07-tasks-tools.md)
+| 用語 | このプロジェクトでの意味 |
+|---|---|
+| 個体 / individual | ひとつの ID と変更履歴を持つ継続の単位。モデルの選択やプロセスとは別に管理する |
+| 正本 / canonical state | 個体が正式に採用した状態とその系譜。`head` は現在の更新位置、`root_commit_id` は起点 |
+| resident | HTTP を受け付け、対話、推論先の選択、記録、監視を担当する常駐サービス |
+| runtime | 個体を復元し、根拠を選び、変更の提案・検査・確定を行う処理系 |
+| subject | 会話の区別に使う名前。同じノードの操作権限を持つ人は別の会話も参照できる |
+| tier | モデルの接続先と利用条件をまとめた設定。`local` などの名前だけでは送信範囲は決まらない |
+| spool | 同期先に接続できないときも受け付ける、ノード上の記録置き場 |
+| Library | 個体が参照できる外部資料。個体が実際に経験した出来事と区別する |
 
-## 規範文書との関係
+## この Wiki の読み方
 
-| 層 | 文書 | 役割 |
-|---|---|---|
-| 規範（正本） | `spec.md` / `architecture.md` / `model-ecology-architecture.md` | 変わらないはずの要求・境界 |
-| 実装記録 | `docs/implementation/`・`deploy/resident/README.md` | 実装済みの事実と運用 |
-| この deepwiki | `deepwiki/` | コードから逆引きした現状地図 |
-| 調査知見 | `docs/` その他 | 採用・棄却・仮説の記録 |
+このディレクトリはリポジトリと同じ版で管理します。[仕様](../spec.md) は目標と制約、各ページの実装リンクは現状、[検証記録](../docs/verification) は特定の条件での観測です。外部サービス、別ノード、実機の結果は実施条件ごとに扱います。
 
-矛盾を見つけたらコードが正です。deepwiki の記述は各ページ冒頭の対象ファイルで確認できます。
+更新時は `python3 scripts/check-docs.py` でリンク、JSON 例、HTTP ルート表と CLI 一覧を確認できます。手順の動作確認は [11](./11-v1-readiness.md) にあります。

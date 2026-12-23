@@ -12,7 +12,7 @@
 //!    never shared, never cited as a post source).
 //!
 //! Generation runs quietly in the background on a system-managed adaptive
-//! schedule (no off-switch, no push/chat notifications), plus on-demand triggers
+//! schedule (unless `manual_only`), plus on-demand triggers
 //! (`brief` change, `generate_now`, `generate_topic`).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -434,24 +434,28 @@ pub fn spawn(shared: &Arc<Shared>) {
         .name("feed-worker".to_owned())
         .spawn(move || {
             loop {
+                // Never take the state lock while holding the queue lock.
+                // A concurrent feed read must not stall the generation worker.
+                let due = !worker.config.feed.manual_only
+                    && !worker.config.tiers.is_empty()
+                    && worker
+                        .feed
+                        .state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .next_scheduled_at
+                        <= unix_now();
                 let next_job = {
                     let mut q = worker.feed.queue.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(job) = q.jobs.pop_front() {
                         q.running = true;
                         Some(job)
+                    } else if due {
+                        q.running = true;
+                        Some(GenJob::Scheduled)
                     } else {
-                        let due = {
-                            let st = worker.feed.state.lock().unwrap_or_else(|p| p.into_inner());
-                            st.next_scheduled_at <= unix_now()
-                                && (!st.brief.trim().is_empty() || !worker.config.tiers.is_empty())
-                        };
-                        if due && !worker.config.tiers.is_empty() {
-                            q.running = true;
-                            Some(GenJob::Scheduled)
-                        } else {
-                            let _ = worker.feed.wake.wait_timeout(q, Duration::from_secs(30));
-                            None
-                        }
+                        let _ = worker.feed.wake.wait_timeout(q, Duration::from_secs(30));
+                        None
                     }
                 };
                 if let Some(job) = next_job {
@@ -941,10 +945,11 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
             let muse_backup =
                 crate::muse_backup::load_snapshot(shared, &shared.feed.muse_cache, local_only)
                     .status_view();
+            let generating = shared.feed.is_generating();
             let st = shared.feed.state.lock().unwrap_or_else(|p| p.into_inner());
             let non_starter_count = st.posts.iter().filter(|p| !p.starter).count();
             let unread_count = st.posts.iter().filter(|p| !p.read).count();
-            let generating = shared.feed.is_generating();
+            let next = (!shared.config.feed.manual_only).then_some(st.next_scheduled_at);
             (
                 200,
                 json!({
@@ -954,8 +959,9 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
                     "taste_summary": st.taste_summary,
                     "generating": generating,
                     "last_generated": if st.last_generated_at > 0 { Value::String(iso8601(st.last_generated_at)) } else { Value::Null },
-                    "next_scheduled": iso8601(st.next_scheduled_at),
-                    "next_scheduled_at": st.next_scheduled_at,
+                    "manual_only": shared.config.feed.manual_only,
+                    "next_scheduled": next.map(iso8601),
+                    "next_scheduled_at": next,
                     "last_error": st.last_error,
                     "total_posts": st.posts.len(),
                     "user_posts_count": non_starter_count,
@@ -1014,7 +1020,7 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
                     true
                 }
             };
-            let queued = if changed {
+            let queued = if changed && !shared.config.feed.manual_only {
                 shared.feed.enqueue(GenJob::BriefChange)
             } else {
                 false
@@ -1029,23 +1035,25 @@ pub fn handle(shared: &Shared, request: &Value) -> (u16, Value) {
                 }),
             )
         }
-        "generate_now" => {
-            let queued = shared.feed.enqueue(GenJob::ManualNow);
-            (
-                202,
-                json!({"ok": true, "accepted": true, "queued": queued, "generating": true}),
-            )
-        }
-        "generate_topic" => {
-            let topic = clip(&text("topic"), 400);
-            if topic.is_empty() {
-                return (400, json!({"error": "topic is required"}));
+        "generate_now" | "generate_topic" => {
+            let mut reply = json!({"ok":true, "accepted":true, "queued":true, "generating":true});
+            let job = if action == "generate_topic" {
+                let topic = clip(&text("topic"), 400);
+                if topic.is_empty() {
+                    return (400, json!({"error": "topic is required"}));
+                }
+                reply["topic"] = json!(topic);
+                GenJob::Topic(topic)
+            } else {
+                GenJob::ManualNow
+            };
+            if !shared.feed.enqueue(job) {
+                return (
+                    503,
+                    json!({"error":"feed_queue_full","ok":false,"accepted":false,"queued":false}),
+                );
             }
-            let queued = shared.feed.enqueue(GenJob::Topic(topic.clone()));
-            (
-                202,
-                json!({"ok": true, "accepted": true, "queued": queued, "topic": topic, "generating": true}),
-            )
+            (202, reply)
         }
         "create_post" => {
             let title = clip(&text("title"), MAX_TITLE_CHARS);
@@ -1276,7 +1284,7 @@ pub fn tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "feed",
-            "description": "Manage Mio's personal newspaper Feed: read status/posts (list/status), search read-only user context in the NAS Muse backup (muse_backup), read or rewrite the plain-text brief (update_brief — triggers immediate background generation when text actually changes), trigger immediate generation (generate_now) or a topic article (generate_topic), or create/update/delete posts. Never fabricates URLs and never changes the system schedule.",
+            "description": "Manage Mio's personal newspaper Feed: read status/posts (list/status), search read-only user context in the NAS Muse backup (muse_backup), read or rewrite the plain-text brief (update_brief — changed text can queue generation unless manual_only), trigger immediate generation (generate_now) or a topic article (generate_topic), or create/update/delete posts. Never fabricates URLs and never changes the system schedule.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1509,6 +1517,36 @@ mod tests {
             "eightman".into(),
         ];
         assert_eq!(main_chat_subject(&list).as_deref(), Some("eightman"));
+    }
+
+    #[test]
+    fn manual_feed_never_imports_disabled_backups_or_claims_full_queue_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("USER.md"), "private fixture").unwrap();
+        let config = serde_json::from_value(json!({
+            "node": {"id":"test","role":"continuity","listen":"127.0.0.1:0"},
+            "paths": {"root":dir.path()},
+            "feed":{"manual_only":true,"disable_muse_backup":true,"muse_backup_paths":[dir.path()]}
+        }))
+        .unwrap();
+        let spool = crate::spool::Spool::new(dir.path().join("spool"), "test").unwrap();
+        let shared = Shared::new(config, spool, 1, None);
+        let (_, edited) = handle(&shared, &json!({"action":"update_brief","brief":"local"}));
+        assert_eq!(edited["changed"], true);
+        assert_eq!(edited["queued"], false);
+        let (_, status) = handle(&shared, &json!({"action":"status"}));
+        assert!(status["next_scheduled"].is_null());
+        assert_eq!(status["muse_backup"]["available"], false);
+        assert_eq!(status["generating"], false);
+        for _ in 0..8 {
+            assert_eq!(handle(&shared, &json!({"action":"generate_now"})).0, 202);
+        }
+        for action in ["generate_now", "generate_topic"] {
+            let (code, body) = handle(&shared, &json!({"action":action,"topic":"local"}));
+            assert_eq!(code, 503);
+            assert_eq!(body["accepted"], false);
+            assert_eq!(body["queued"], false);
+        }
     }
 
     #[test]

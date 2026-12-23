@@ -702,7 +702,8 @@ impl SqliteStore {
         let mut conn = self.conn().map_err(|e| C0Error::Backend {
             message: e.to_string(),
         })?;
-        let tx = conn.transaction().map_err(backend)?;
+        // A report may already be holding a read transaction across domains.
+        let tx = conn.savepoint().map_err(backend)?;
         let head = tx
             .query_row(
                 "SELECT activation_seq FROM c0_head WHERE individual_id = ?1",

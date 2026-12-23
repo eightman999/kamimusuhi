@@ -1,70 +1,62 @@
-# 06 — 複数ノード: peers・委譲・intercom
+# 06 ノードを増やす
 
-対象: `crates/kamimusuhi-node/src/lib.rs`, `crates/kamimusuhi-resident/src/`
-（delegation.rs, intercom.rs, remote.rs, probes.rs）, `relay/`,
-`docs/light-heavy-node-architecture.md`, `docs/implementation/intercom.md`
+[単一ノードでの起動](./02-quickstart.md)には、ここで説明する設定は不要です。別のマシンで推論やファイル参照を行いたいときは、相手の resident を `peers` に登録します。**同じ個体の SQLite を複数台で同時に開かないでください。** 処理の委譲と、別の個体への発話は異なる操作です。
 
-Kamimusuhi の分散は「**個体を複製する**」のではなく「**ノードを増やして
-器官・実行・出入口を足す**」。ノード間はすべて同一の HTTP API + bearer token で、
-LAN と tailnet の複数アドレスを自動で使い分ける。
+| 目的 | 入口 | 確認するもの |
+|---|---|---|
+| どの処理を頼めるか調べる | `GET /capabilities` | `node_id`、`mode`、`capabilities` |
+| 到達性を調べる | `GET /health`、手元の `GET /status` | 接続先のノード名と、直近のプローブ結果 |
+| 型付き処理を依頼する | `POST /task` | 返った `task_id` で `GET /task/<id>` を引く |
+| 別の個体に話しかける | `POST /v1/intercom` | 送信待ち、配送結果、相手の応答を別々に確認する |
+| 調査やコード変更を依頼する | [外部エージェント](./07-tasks-tools.md) | 実行先、課金、権限、成果物の審査 |
 
 ## peers の設定と到達性
 
+以下は設定の一部です。`.invalid` は例示用の無効なドメインです。信頼する接続先と通信経路を確認し、別名は必ず同じノードを指すようにします。
+
 ```json
-"peers": [
-  {"id": "llm_master", "role": "cognition",
-   "url": "http://192.168.x.y:7860",
-   "alt_urls": ["http://100.x.y.z:7860"],
-   "capabilities": ["llm.generate"], "priority": 100}
-]
+{
+  "peers": [
+    {
+      "id": "compute",
+      "role": "cognition",
+      "url": "https://compute.example.invalid",
+      "alt_urls": ["https://compute-alt.example.invalid"],
+      "capabilities": ["llm.generate"],
+      "priority": 100
+    }
+  ]
+}
 ```
 
-- health probe は `url` → `alt_urls` の順に試し、**最後に応答した先**を転送・library・
-  tool 呼び出しに使う。LAN が切れても tailnet で継続できる（逆も同じ）。
-- `capabilities` は未到達 peer への静的宣言（タスクを reject せず queue に置ける）。
-  probe 成功後は peer の `/health` の宣言で上書きされる。
-- `peer_healthy` が立たない peer への転送・tool 呼び出しは行わない
-  （不通の接続は呼び出しを数分ブロックするだけ）。
-- **信頼境界**: `KAMIMUSUHI_NODE_TOKEN` は fleet 共有の bearer。envelope の
-  `from`/`to` は「申告」であって、トークンは送信者証明をしない — 同じトークンを
-  持つノード同士の相互信頼モデル。
+[ヘルスチェック](../crates/kamimusuhi-resident/src/probes.rs)は `url` と `alt_urls` を並行して調べます。最初の成功から最大 150 ms の猶予を取り、応答した候補のうち所要時間の短い経路を記録します。接続先の列挙順では固定されません。未到達の間は設定に書いた能力を参照でき、到達後は [ノードの能力宣言](../crates/kamimusuhi-resident/src/capabilities.rs)を使います。
 
-## Light / Heavy 委譲（`POST /task`）
+共有 bearer トークンだけでは、保有者のうち誰が送ったのかを区別できません。Intercom では `peers[].token_env` に相手別の秘密を入れた環境変数の名前を指定すると、手紙に付けた認証コードを受信時に照合します。両端で対応する秘密を設定してください。指定した環境変数が空の場合や照合に失敗した場合は拒否します。省略すると従来どおり送信元の申告を信頼します。プローブの成功だけでは認証付きの操作やモデルの生成は確認できません。
 
-`role: continuity` → `Light`（状態とスケジュール。イベントループをリモート作業で
-塞がない）、それ以外 → `Heavy`（実行機。正本は持たない）。
-wire 契約は `kamimusuhi-node` のみにあり、両向きが同じ型を話す。
+## ノード間で処理を委譲する
 
-```text
-POST /task {"task_id?","type","requires":[],"payload","timeout_ms?","target_node?","wait_ms?"}
-  → TaskRecord
-GET /task/<id>        → 現在の TaskRecord
-GET /capabilities     → {"node_id","role","mode","capabilities"}（無認証、/health 同値）
-GET/POST /v1/delegations → list / show / retry / cancel
+`POST /task` の本文例です。疎通確認でも委譲記録が残ります。
+
+```json
+{
+  "task_id": "local-probe-001",
+  "type": "node.ping",
+  "requires": ["node.ping"],
+  "payload": {},
+  "wait_ms": 1000
+}
 ```
 
-- `task_id` は冪等キー: 再送は既存レコードを返す（再試行が安全な理由）。
-- `target_node` を名指しすると受信側は local 実行、別ノード名なら 409 —
-  **委譲ループを防ぐ**。`wait_ms` は long-poll。
-- 状態: light 側 `queued→delegating→running_remote→completed|failed|timeout`、
-  `retry_pending→delegating` で回復。heavy 側 `queued→running→…`。
-  in_flight は再起動で信用されず `retry_pending` に倒れ、冪等再送で整合。
-- キューは `current_state/delegations.sqlite`（WAL）。payload/result は node-local のみ —
-  journal/metrics に載るのは id・type・state・latency だけ（private 内容を外に出さない）。
-- 分類は rule-based `delegation::decide`: `node.*`/`state.*` は常に local。
-  `requires` と advertised capability で宛先を決めるので、将来の GPU/V100/cloud API
-  ノードも **capability を advertise するだけで同一プロトコルに載る**。
-- 既定の境界: workers 2・max_attempts 6・retry 15s・poll 1500ms・
-  timeout 120s（上限 900s）・max_queue 256・HTTP timeout 10s。
+- `task_id` は同じ仕事の再照会に使えます。同じ ID の再提出は既存の記録を返すため、**別の仕事には新しい ID** を使ってください。`wait_ms` を過ぎても実行が続く場合があります。`talk` に同じ再送保証はありません。
+- 自動選択で `node.*` と `state.*` は自ノードを対象にします。ほかの処理では `continuity`（Light）は能力のある健全な相手を優先し、Heavy は自ノードでの処理を優先します。`target_node` を指定すると自分か、指定した既知の相手が対象になります。
+- 依頼先の能力が不足している場合は 422、送信キューが満杯なら 429、委譲機能が利用できなければ 503 です。候補が一時的に不通なら `retry_pending` 等を確認します。`POST /v1/delegations` の `retry` や `cancel` は状態を変更します。
+- キューは `current_state/delegations.sqlite` にあります。依頼の本文や結果を含むため、バックアップも非公開で扱います。既定値はワーカー 2、再試行を含む試行上限 6、間隔 15 秒、ポーリング 1.5 秒、既定タイムアウト 120 秒、キュー上限 256 件です。
 
-型と capability: `node.ping`/`state.read`/`llm.generate` が実装済み。
-`embedding`/`vision`/`web.research`/`plan.deep`/`agent.delegate`/`library.read`/
-`dialogue.turn` は将来 executor 用に予約済み。
+[通信の型](../crates/kamimusuhi-node/src/lib.rs)と[委譲先の決定・実行](../crates/kamimusuhi-resident/src/delegation.rs)を参照してください。予約された型がすべて実行可能とは限りません。
 
 ## Intercom（姉妹個体どうしの会話）
 
-各ノードの `dialogue` に住む個体は互いに**別個体（姉妹）**。intercom は
-その間で envelope（手紙）を運ぶ郵便。集約点はどこにも無い。
+別々の個体を持つノードがメッセージをやり取りします。通常は相手に直接送ります。[通信の実装](../crates/kamimusuhi-resident/src/intercom.rs)と[設計](../docs/implementation/intercom.md)も参照してください。
 
 ```mermaid
 sequenceDiagram
@@ -82,48 +74,43 @@ sequenceDiagram
     B->>B: dialogue::talk(subject="sister-<from>")
 ```
 
-- **受信は個体の通常 intake を通る** — memory gate・writer epoch・タスクボードを
-  迂回しない。subject は `sister-<from>`、発言者は姉妹個体と明記される
-  （peer の言葉が self の記録と混ざらない）。
-- **返信は個体の能動行為**（`peer_say` tool）。例外は operator が
-  `intercom open <peer> <turns>` で開いた会話の自動返信のみ — `auto_left` が
-  envelope と共に減り、`max_hops` が無人連鎖の絶対上限。個体は `[end]` 行で閉じられる。
-- 重複は `seen` id で排除 — 直接配送と relay 経由の二重到着は無害。
-  `accepted:false` は恒久拒否（hop 超過・宛先違い・個体不在）で dead-letter。
-- `per_peer_daily_limit`（既定200/日）が送信量を上限化（tool でも operator でも同じ枠）。
-- `sisters` マップは姉妹の表示名（例: 長女=mac・次女=pi・三女=llm_master）。
-  キーは `peers` の id でなければならない（validate で検査）。
+### 手紙の状態を追う
 
-envelope: `id`（dedup キー）・`from`/`to`・`conversation`・`in_reply_to`・`hop`・
-`kind`(message|close)・`body`(32KiB 上限)・`sent_at`・`auto_left`・`auto`・`retried`。
+`kamimusuhi intercom status` でキューを見て、`kamimusuhi intercom show <会話ID>` で送信待ちを調べます。詳しい経過は `spool/conversations/intercom/<ノード名>/` にあります。手紙の `id`、会話の `conversation`、受信側の対話の `task_id` を区別します。
 
-## Relay（任意の fallback）
+| 記録・応答 | 読み方 |
+|---|---|
+| `queued` | 送信ノードが手紙を保存。まだ相手の受付は確認できない |
+| `sent` | `via:direct` は相手が受理済み。`via:relay` は中継先が受付番号を返した段階 |
+| `received` | 受信ノードが保存。直近 1,024 件の ID は重複を除き、再到着には `dedup:true` を返す |
+| `answered` | 個体が応答。`history_saved` は結果の記録、`forwarded` は自動返信のキュー ID。`forward_error` も確認する |
+| `turn_failed` | 個体の応答を取得できなかった。`task_id` で受付と実行状況を確認する |
+| `dead` | 配送の試行上限、明示的な拒否、または再起動を繰り返した手紙。原因と方向を確認する |
 
-`relay/` は Cloudflare Worker + Durable Object のメールボックス — **直接到達できない
-向きの中継**。tailnet/LAN が張れていれば不要で、既定は無し。
+`accepted:false` でも `dedup:true` なら既に受理しています。それ以外の明示的な拒否を、中継先へ転送してやり直すことはありません。`5xx` で `dispatched:false` を確認できた対話だけを 1 回再試行します。**受信ノード自体が処理中に落ちた場合**は別です。未決着の手紙を再起動後に再配達し、中断の注記を付けます。開始は最大 3 回です。個体の記録やツールの副作用が重複する可能性があります。
 
-```
-POST /v1/send  {"to":"<node>","envelope":{…}} → {"seq":n}   (envelope.id で冪等)
-POST /v1/inbox {"node":"<node>","after":n,"limit":m} → {"messages":[…]}
-POST /v1/ack   {"node":"<node>","upto":n} → {"ok":true}
-GET  /health
-```
+### 本文と返信の制限
 
-- 受信者ノードごとに DO が1つ。ack で削除、TTL 7 日、512 件上限。
-- 共有トークン `RELAY_TOKEN`（worker）/ `KAMIMUSUHI_RELAY_TOKEN`（resident の `relay.token_env`）。
-- **内容は E2E 暗号化されない** — Cloudflare に素通しで良い会話だけを流す。
-- resident 側は `relay_cursor` を `current_state/intercom.json` に保持し、
-  ポーリング再開位置を再起動で失わない。
-- crash で ingest 後 ack 前に死んでも再配信されるだけ（受信側が dedup）。
+- `body` の通信上限は 32 KiB です。受信時には送信元、会話 ID、注意文を付けた入力全体が [対話の上限](./03-api-reference.md)の 8,192 バイトに収まり、`sister-<送信ノード名>` が有効な会話名になることも検査します。長文は要点を絞ってください。
+- 個体が `peer_say` を呼ぶと返信を送ります。`intercom open <peer> <turns>` で自動返信を許可した会話では、残り回数 `auto_left` と中継回数の上限 `max_hops` を確認します。応答に `[end]` だけの行を入れると会話が閉じます。
+- `per_peer_daily_limit` は相手ごとの 1 日の送信上限です。既定は UTC の日付ごとに 200 件で、操作者とツールの共通枠です。`sisters` では `peers` に登録した ID に表示名を付けられます。
+- 受信待ちは 256 件、送信待ちは 512 件までです。満杯のときは新しい受付を止めます。`storage` が `ready` 以外なら[保存先の診断](./09-operations.md)を優先してください。終了操作で `closed` と `sent:false` が同時に返る場合、会話は閉じていますが最後の本文は送信待ちに入りませんでした。
 
-## どこまで「tailnet で完結」するか
+## 中継サービスを使う場合
 
-| 要素 | tailnet 完結 | 備考 |
-|---|---|---|
-| resident 間 HTTP・委譲・library・tool 転送 | ✅ | peers の url/alt_urls に tailnet IP |
-| intercom 直接配送 | ✅ | relay 無しで成立 |
-| intercom relay | ❌ Cloudflare | 片方向が開かない時だけの任意 fallback |
-| LLM tier | 任意 | local llama.cpp だけでも動く。外部 tier は追加オプション |
-| 監視・metrics | ✅ | /metrics は tailnet 内から scrape 可 |
+[relay](../relay/README.md) は直接通信できないときに使える任意のメールボックスです。Cloudflare Worker と Durable Object で動作します。**中継サービスが本文を読める構成です。** 本文の取り扱いを許可できる場合だけ有効にします。
 
-次: [07-tasks-tools.md](./07-tasks-tools.md) — 個体に任せる仕事と道具。
+| 操作 | 確認する応答 |
+|---|---|
+| `POST /v1/send` | 受信側のメールボックスに付いた連番 `seq` |
+| `POST /v1/inbox` | `after` より後の `messages`。連番の昇順を確認してから取り込む |
+| `POST /v1/ack` | `upto` まで削除したことを示す `ok:true` |
+| `GET /health` | 中継サービスの稼働状態 |
+
+メールボックスは受信ノードごとに分かれ、保持は最長 7 日、最大 512 件です。Worker の `RELAY_TOKEN` と resident の `relay.token_env`（既定 `KAMIMUSUHI_RELAY_TOKEN`）を対応させます。受信処理が保存に失敗した項目より先へ受領確認を進めません。`current_state/intercom.json` の `relay_cursor` は最後に確認した位置です。
+
+## 外部との通信範囲
+
+直接配送と委譲は私設ネットワーク内に限定できます。`GET /metrics` も他ホストからの取得には認証が必要です。relay、LLM の接続先、外部エージェント、MCP の通信範囲は個別に決まります。[推論設定](./04-resident.md)と各実行先を点検してください。
+
+[← 記憶と出典](./05-individual.md)　·　[Wiki](./README.md)　·　[仕事の委譲と承認 →](./07-tasks-tools.md)

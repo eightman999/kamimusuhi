@@ -152,7 +152,7 @@ fn journal() -> Vec<Vec<String>> {
             .replace("\"turn_id\":\"turn-99003\"", "\"turn_id\":\"subject-07\""),
     );
 
-    // A truncated line is skipped by both pipelines.
+    // Both pipelines should skip the truncated line and signal a partial result.
     days[last].push("{\"kind\":\"answered\",\"subject\":\"subject-07\"".to_owned());
 
     days
@@ -217,10 +217,12 @@ fn reference_history(shared: &Shared, request: &Value) -> Value {
         lines
     })
     .unwrap_or_default();
+    let record_count = collected.len();
     let mut parsed: Vec<Value> = collected
         .into_iter()
         .filter_map(|(_, line)| serde_json::from_str::<Value>(&line).ok())
         .collect();
+    let partial = parsed.len() != record_count;
     let mut latest_by_subject: BTreeMap<String, String> = BTreeMap::new();
     for v in &parsed {
         if let Some(sub) = v["subject"].as_str().filter(|s| !s.is_empty()) {
@@ -268,7 +270,7 @@ fn reference_history(shared: &Shared, request: &Value) -> Value {
                    "routes": t["routes"], "routes_truncated": t["routes_truncated"]})
         })
         .collect();
-    json!({"subject": subject, "subjects": subjects, "turns": turns})
+    json!({"subject": subject, "subjects": subjects, "turns": turns, "partial":partial})
 }
 
 fn median(samples: Vec<Duration>) -> Duration {
@@ -317,6 +319,7 @@ fn filtered_history_is_identical_to_a_full_parse_and_much_faster() {
 
     // The escaped pair really did round-trip through the prefiltered path.
     let (_, body) = history(&shared, &json!({"subject": TARGET, "limit": 200}));
+    assert_eq!(body["partial"], true);
     let turns = body["turns"].as_array().expect("turns");
     let escaped = turns
         .iter()

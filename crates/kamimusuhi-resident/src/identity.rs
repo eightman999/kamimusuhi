@@ -298,6 +298,23 @@ pub fn context(shared: &Shared) -> Result<Value, String> {
     if before != encoded {
         crate::util::atomic_write(&path, &encoded).map_err(|_| "IDENTITY_CACHE_IO")?;
     }
+    assemble_context(&shared.config, own, &cached)
+}
+
+/// For a new single-node installation no peer discovery or cache is needed.
+/// Use the same declaration as the running dialogue hosts.
+pub fn single_node_context(config: &Config) -> Result<Value, String> {
+    if !config.peers.is_empty() {
+        return Err("IDENTITY_PEER_CONTEXT_REQUIRED".to_owned());
+    }
+    assemble_context(config, declaration(config)?, &BTreeMap::new())
+}
+
+fn assemble_context(
+    config: &Config,
+    own: Value,
+    cached: &BTreeMap<String, CachedPeer>,
+) -> Result<Value, String> {
     let mut models: BTreeSet<String> = own["model_hashes"]
         .as_array()
         .unwrap()
@@ -306,11 +323,11 @@ pub fn context(shared: &Shared) -> Result<Value, String> {
         .collect();
     let mut pins = BTreeMap::new();
     let own_digest = own["digest"].as_str().unwrap().to_owned();
-    for endpoint in local_endpoints(&shared.config) {
+    for endpoint in local_endpoints(config) {
         pins.insert(endpoint, own_digest.clone());
     }
     let mut peers = BTreeMap::new();
-    for peer in &shared.config.peers {
+    for peer in &config.peers {
         match cached.get(&peer.id) {
             Some(entry) => {
                 let digest = entry.declaration["digest"].as_str().unwrap().to_owned();

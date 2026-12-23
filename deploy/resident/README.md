@@ -1,5 +1,7 @@
 # Kamimusuhi resident（常設構成）
 
+1 台で試す場合は [ローカル導入](../../deepwiki/02-quickstart.md) へ。既存ノードで問題があれば [診断と復旧](../../deepwiki/09-operations.md) を先に確認してください。[HTTP と CLI](../../deepwiki/03-api-reference.md) に現行の認証条件と入出力をまとめています。
+
 現行 fleet は**常時稼働の姉妹個体ノード**を中心に構成します。各ノードで
 `kamimusuhi-resident`（バイナリ名 `kamimusuhi`）を systemd 常駐させ、tailnet 内の
 peer として接続します。
@@ -172,7 +174,9 @@ Grafanaでモデル別の呼び出し、成功率、応答時間、トークン�
 
 **サイト固有の設定（ホスト/IP・NAS・private リポジトリ名）は `deploy/resident/local/`（git 管理外）に置く。** 追跡されるのは `*.example.json` と `site.env.example` のテンプレートのみ。Mac などのクライアントは `~/.config/kamimusuhi/nodes` に resident の URL を 1 行ずつ書く。
 
-```bash
+次は端末と対象ホストを切り替えながら行う作業の書式です。サービスの配置や認証情報の配布を含むため、対象と実行権限を確認し、ブロック全体を一括実行しないでください。
+
+```text
 # 1) ソースをノードへ (Mac から)
 rsync -az --exclude target --exclude .git Cargo.toml Cargo.lock rust-toolchain.toml crates deploy knowledge <host>:src/kamimusuhi/
 # 2) root 作業を一度だけ (ノード上)
@@ -217,7 +221,9 @@ token は `$KAMIMUSUHI_NODE_TOKEN` または `~/.config/kamimusuhi/node_token`�
 - `sisters` マップは姉妹の表示名（長女=Mac, 次女=Pi, 三女=llm_master）。キーは `peers` の id でなければならない。
 - relay: 直接到達できない向きの中継。[relay/](../../relay/README.md)（Cloudflare Worker + Durable Object）。既定は無し — tailnet/LAN が張れていれば不要。
 
-```bash
+`<conv>` は会話 ID、角括弧の部分は省略可能です。送信、会話の開始、再送は相手のノードにメッセージを届けます。
+
+```text
 kamimusuhi intercom                 # status: outbox/inbox/conversations/relay
 kamimusuhi intercom list [--all]    # 会話一覧（--all で閉じたものも）
 kamimusuhi intercom show <conv>     # 会話と未配送分
@@ -393,14 +399,11 @@ journalctl -u kamimusuhi-resident -f
 
 ## Dashboard（記憶・思考・タスクの閲覧）
 
-`deploy/resident/dashboard/index.html` はビルド不要の単一ファイル SPA。resident がバイナリに埋め込んで `GET /` と `GET /dashboard` で配信するので、tailnet/LAN から `http://<pi>:7860/` を開くだけで使える（ページ自体は無認証、API 呼び出しには node token が必要。token はページ内で一度入力すると localStorage に保存される）。
+[会話画面](./dashboard/index.html) は `GET /`、管理画面は `GET /admin` または `GET /dashboard` です。HTML とアセットを resident に組み込むため、配信する内容を変更したら resident を再ビルドします。[画面の使い方](../../deepwiki/08-surfaces.md) と [HTTP の認証条件](../../deepwiki/03-api-reference.md) を参照してください。
 
-表示: ノード健全性/tier/peer、タスクボード（カンバン）、commitments、agents/delegations、最近の対話ターン（thoughts、`subject` 切替可）、記憶レポート。10-60 秒周期でポーリング。
-
-- `GET|POST /v1/kamimusuhi/memory` — 個体の記憶の読み取り専用ビュー。resident は stock runtime では in-process、fixture / wrapper では bounded child process で `memory` report（writer epoch を取らない SELECT のみ）を読み、結果を ~20 秒キャッシュする。`{"subject": "…", "limit": n}` で絞り込み。`dialogue` 設定のあるノードのみ。
-- 全レスポンスに `Access-Control-Allow-Origin: *` を付け、OPTIONS preflight は認証の前に処理する。token 認証は変わらないので、外部オリジンに置いたページからでも token 所持者だけが読める。
-- Cloudflare Pages などへの静的デプロイ: `npx wrangler pages deploy deploy/resident/dashboard --project-name kamimusuhi-dashboard`。
-  ただし https 配信のページから `http://<pi>:7860` への fetch はブラウザの mixed content 規則でブロックされる。hosted 版を使うには API 側を https にする必要がある（例: Pi で `tailscale serve`）。**注意**: `tailscale serve` は 127.0.0.1 からの接続に見えるため loopback 扱いになり token 認証をバイパスする — tailnet 全端末が認証なしで API を読める点を許容できる場合のみ使う。Xserver 等の http 配信なら同一 LAN/tailnet 宛てのまま動く。
+- 画面自体は公開ルートです。トークンを入力するとブラウザの localStorage に保存されます。直接ループバックで開く場合と、別オリジンやプロキシを経由する場合で API の認証条件が変わります。外部に置いた画面からの接続は HTTPS で保護してください。
+- `OPTIONS` は認証前に処理します。ブラウザの事前要求が通っても、操作には別途認証が必要です。プロキシでは転送元を示すヘッダーが正しく付くことと、トークンを持たない別端末から `/status` が 401 になることを確認してください。
+- `GET|POST /v1/kamimusuhi/memory` は個体の記憶を表示します。標準 runtime では読み取り専用のスナップショットを利用し、結果をノード内で一時的にキャッシュします。独自ラッパーの場合は子プロセスの実装も確認してください。対話が無効なノードでは利用できません。
 
 ## Node Task（Light/Heavy 委譲プロトコル）
 
@@ -413,10 +416,10 @@ Pi (light) ↔ llm_master (heavy) 間の typed task 委譲。詳細は
 - `GET /capabilities` — `{"node_id","role","mode","capabilities":[...]}`（無認証、
   `/health` にも同じ capabilities が載るので既存 probe が discovery を兼ねる）。
 - `GET /v1/delegations` / `POST /v1/delegations` — 一覧 / show / retry / cancel。
-- `kamimusuhi node` — spec形状の node_state。`kamimusuhi task …` — submit/status/list/retry/cancel。
+- `kamimusuhi node` — spec形状の node_state。`kamimusuhi task …` — submit/show/list/retry/cancel。
 
 分類は LOCAL / DELEGATE / QUEUE / REJECT の rule-based（`delegation::decide`）。
-`node.*`/`state.*` は常に local。`requires` と各ノードの advertised capability で
+`target_node` がないとき、`node.*`/`state.*` は local。`requires` と各ノードの advertised capability で
 宛先を決めるので、将来の GPU/V100/cloud API ノードも同一プロトコルに載る。
 light node は healthy な capable peer を優先し、heavy node は local を優先する。
 

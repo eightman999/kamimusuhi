@@ -39,20 +39,7 @@ impl Options {
             match flag.as_str() {
                 "--url" => url = Some(value()?),
                 "--view" => view = Some(value()?),
-                "--subject" => {
-                    subject = value()?;
-                    if subject.is_empty()
-                        || subject.len() > 80
-                        || !subject.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                        })
-                    {
-                        return Err(
-                            "--subject must be 1-80 ASCII letters, digits, '.', '_' or '-'"
-                                .to_owned(),
-                        );
-                    }
-                }
+                "--subject" => subject = value()?,
                 "--help" | "-h" => {
                     println!(
                         "kami [--url <resident-url>] [--subject <id>] [--view chat|tasks|approvals|status|tools|agents]\n\nTerminal dialogue with the always-on Kamimusuhi individual (澪).\nResident URL: --url, $KAMIMUSUHI_URL or ~/.config/kamimusuhi/nodes.\nToken: $KAMIMUSUHI_NODE_TOKEN or ~/.config/kamimusuhi/node_token.\n\nKeys: Tab/Shift+Tab or F1-F6 switch views, Enter sends, Alt+Enter or\nCtrl+N inserts a newline, Ctrl+C quits. Per-view keys are in the footer."
@@ -71,6 +58,9 @@ impl Options {
             return Err(
                 "--view must be chat, tasks, approvals, status, tools or agents".to_owned(),
             );
+        }
+        if !kamimusuhi_resident::dialogue::valid_subject(&subject) {
+            return Err(kamimusuhi_resident::dialogue::SUBJECT_ERROR.into());
         }
         Ok(Self { url, subject, view })
     }

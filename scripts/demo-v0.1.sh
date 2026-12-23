@@ -8,32 +8,31 @@
 #
 #   ./scripts/demo-v0.1.sh [runtime-dir]
 #
-# Default runtime directory: .local/demo. Delete it to start over.
+# Default runtime directory: .local/demo. Choose a new directory to repeat.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 DIR="${1:-.local/demo}"
-RUNTIME="cargo run --quiet --release -p kamimusuhi-runtime --"
+RUNTIME=(cargo run --locked --quiet --release -p kamimusuhi-runtime --bin kamimusuhi-runtime --)
 
-echo "==> building"
-cargo build --quiet --release -p kamimusuhi-runtime
-
-if [ -e "$DIR/runtime.json" ]; then
-  echo "==> $DIR is already initialized; remove it to start from scratch" >&2
+if [[ -L "$DIR" || ( -e "$DIR" && ! -d "$DIR" ) || ( -d "$DIR" && -n "$(ls -A -- "$DIR")" ) ]]; then
+  echo "==> $DIR is not a fresh demo directory. Keep it and choose another path." >&2
   exit 1
 fi
+unset KAMIMUSUHI_LLM_PROVIDER KAMIMUSUHI_IDENTITY_DECLARATIONS
+echo "==> building"
+cargo build --locked --quiet --release -p kamimusuhi-runtime --bin kamimusuhi-runtime
 
 echo
 echo "==> 1. init: create the runtime directory and one individual"
-echo "    (an existing individual is adopted, never replaced; a runtime that"
-echo "     cannot restore its individual fails instead of minting a new one)"
-$RUNTIME init --dir "$DIR" --resource fake-a --seed 1
+echo "    (this demo refuses to run in a nonempty directory)"
+"${RUNTIME[@]}" init --dir "$DIR" --resource fake-a --seed 1
 
 echo
 echo "==> 2. process A: interaction, evidence, proposal, activation,"
 echo "       Library import, Fake A invocation, typed workspace, exit"
-$RUNTIME demo-continuity --dir "$DIR" --phase first --resource fake-a --seed 10
+"${RUNTIME[@]}" demo-continuity --dir "$DIR" --phase first --resource fake-a --seed 10
 
 echo
 echo "==> process A has exited. Nothing from its heap survives."
@@ -42,11 +41,11 @@ echo
 echo "==> 3. process B: a fresh PID restores the same individual from disk,"
 echo "       swaps the cognitive resource to Fake B, retrieves durable memory"
 echo "       and the Library, and answers — with no previous chat buffer"
-$RUNTIME demo-continuity --dir "$DIR" --phase resume --resource fake-b --seed 20
+"${RUNTIME[@]}" demo-continuity --dir "$DIR" --phase resume --resource fake-b --seed 20
 
 echo
-echo "==> 4. inspect (read-only: claims no writer epoch, changes no row)"
-$RUNTIME inspect --dir "$DIR"
+echo "==> 4. inspect the stored identity and commit head"
+"${RUNTIME[@]}" inspect --dir "$DIR"
 
 echo
 echo "==> operational trace (separate from the canonical audit in the DB):"

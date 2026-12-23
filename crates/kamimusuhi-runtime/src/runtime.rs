@@ -185,6 +185,11 @@ impl RuntimePaths {
     }
 }
 
+enum OpenMode {
+    Operational { trace_max_bytes: Option<u64> },
+    Snapshot,
+}
+
 /// An opened runtime: canonical store, configuration and trace, plus the
 /// identity restored from disk.
 pub struct Runtime {
@@ -223,12 +228,39 @@ impl Runtime {
         options: RuntimeOptions,
         general: crate::config::ResourceImplementation,
     ) -> Result<Self, RuntimeError> {
-        let paths = RuntimePaths::new(dir.as_ref());
+        Self::bootstrap(dir.as_ref(), options, general, None)
+    }
+
+    /// Seed a new local resident with its actual persona and routing
+    /// declaration *before* the first identity manifest is enrolled. Never
+    /// accept a change to an existing identity or reuse a canonical store.
+    pub fn init_local_resident(
+        dir: &Path,
+        persona: crate::PersonaSetting,
+        declarations: serde_json::Value,
+    ) -> Result<Self, RuntimeError> {
+        persona.check_privacy(kamimusuhi_core::routing::PrivacyConstraint::LocalOnly)?;
+        persona.build()?;
+        Self::bootstrap(
+            dir,
+            RuntimeOptions::default(),
+            crate::ResourceImplementation::FakeA,
+            Some((persona, declarations)),
+        )
+    }
+
+    fn bootstrap(
+        dir: &Path,
+        options: RuntimeOptions,
+        general: crate::config::ResourceImplementation,
+        local: Option<(crate::PersonaSetting, serde_json::Value)>,
+    ) -> Result<Self, RuntimeError> {
+        let paths = RuntimePaths::new(dir);
         std::fs::create_dir_all(&paths.dir).map_err(|source| RuntimeError::DirectoryIo {
             path: paths.display(),
             message: source.to_string(),
         })?;
-        if paths.config().exists() {
+        if paths.config().exists() || (local.is_some() && paths.database().exists()) {
             return Err(RuntimeError::AlreadyInitialized {
                 path: paths.display(),
             });
@@ -267,14 +299,28 @@ impl Runtime {
         // Fails closed on a database that cannot account for its own head.
         store.load_head(individual.individual_id)?;
 
-        let config = RuntimeConfig::new(node_id, general);
+        let mut config = RuntimeConfig::new(node_id, general);
+        let context = if let Some((persona, declarations)) = local {
+            if !newly_created {
+                return Err(RuntimeError::AlreadyInitialized {
+                    path: paths.display(),
+                });
+            }
+            config.persona = persona;
+            // The first identity uses a single local generation endpoint.
+            // No additional provider for preparation or assessment.
+            config.decision = crate::config::DecisionSetting::RuleBased;
+            Some(declarations)
+        } else {
+            None
+        };
         config.save(&paths.config())?;
         // A fresh individual gets a neutral genome. It is infrastructure beside
         // the config, not canonical state: nothing in the store refers to it.
         let genome = Genome::new_default();
         genome.save(&paths.genome())?;
 
-        let runtime = Self::assemble(
+        let mut runtime = Self::assemble(
             paths,
             config,
             genome,
@@ -283,8 +329,11 @@ impl Runtime {
             ids,
             boot_id,
             individual,
-            trace_max_bytes,
+            OpenMode::Operational { trace_max_bytes },
         )?;
+        if let Some(context) = context {
+            runtime.set_identity_context(context)?;
+        }
         if newly_created {
             crate::identity_gate::Gate::enroll_new(
                 &runtime.paths.dir,
@@ -294,13 +343,45 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Lightweight, non-migrating diagnostics. Unlike opening a runtime this
+    /// creates no trace or writer epoch and never updates the identity gate.
+    pub fn inspect_continuity(dir: &Path) -> Result<(Individual, ContinuityHead), RuntimeError> {
+        let paths = RuntimePaths::new(dir);
+        if paths.genome().exists() {
+            Genome::load(&paths.genome())?;
+        }
+        Ok(SqliteStore::inspect_continuity(&paths.database())?)
+    }
+
     /// Open an initialized runtime and restore its individual from disk.
     ///
     /// This does not claim the writer epoch, so it is safe for read-only
     /// commands. A command that intends to mutate calls
     /// [`Runtime::claim_writer`] explicitly.
     pub fn open(dir: impl AsRef<Path>, options: RuntimeOptions) -> Result<Self, RuntimeError> {
-        let paths = RuntimePaths::new(dir.as_ref());
+        let mode = OpenMode::Operational {
+            trace_max_bytes: options.trace_max_bytes,
+        };
+        Self::open_existing(dir.as_ref(), options, mode)
+    }
+
+    /// Read a short report against a single current-schema SQLite snapshot.
+    /// The callback cannot keep the runtime alive after the read. No migrations,
+    /// new operational trace or writer epoch are created by opening the view.
+    pub fn with_read_snapshot<T>(
+        dir: &Path,
+        report: impl FnOnce(&Self) -> T,
+    ) -> Result<T, RuntimeError> {
+        let runtime = Self::open_existing(dir, RuntimeOptions::default(), OpenMode::Snapshot)?;
+        Ok(report(&runtime))
+    }
+
+    fn open_existing(
+        dir: &Path,
+        options: RuntimeOptions,
+        mode: OpenMode,
+    ) -> Result<Self, RuntimeError> {
+        let paths = RuntimePaths::new(dir);
         if !paths.config().exists() || !paths.database().exists() {
             return Err(RuntimeError::NotInitialized {
                 path: paths.display(),
@@ -312,11 +393,14 @@ impl Runtime {
         } else {
             Genome::new_default()
         };
-        let trace_max_bytes = options.trace_max_bytes;
         let clocks = options.clocks();
         let ids = options.ids();
-        let store = open_store(&paths, Arc::clone(&clocks.wall), Arc::clone(&ids))?;
-
+        let store = match mode {
+            OpenMode::Operational { .. } => {
+                open_store(&paths, Arc::clone(&clocks.wall), Arc::clone(&ids))?
+            }
+            OpenMode::Snapshot => SqliteStore::open_read_snapshot(&paths.database())?,
+        };
         let existing = store.individuals()?;
         let individual = match existing.len() {
             0 => {
@@ -340,15 +424,7 @@ impl Runtime {
 
         let boot_id = BootId::generate(ids.as_ref());
         Self::assemble(
-            paths,
-            config,
-            genome,
-            store,
-            clocks,
-            ids,
-            boot_id,
-            individual,
-            trace_max_bytes,
+            paths, config, genome, store, clocks, ids, boot_id, individual, mode,
         )
     }
 
@@ -362,17 +438,20 @@ impl Runtime {
         ids: Arc<dyn IdGenerator>,
         boot_id: BootId,
         individual: Individual,
-        trace_max_bytes: Option<u64>,
+        mode: OpenMode,
     ) -> Result<Self, RuntimeError> {
-        let sink = JsonlTraceSink::open_with_limit(
-            paths.trace(),
-            ids.as_ref(),
-            trace_max_bytes.unwrap_or(JsonlTraceSink::DEFAULT_MAX_BYTES),
-        )
-        .map_err(|source| RuntimeError::DirectoryIo {
-            path: paths.trace().display().to_string(),
-            message: source.to_string(),
-        })?;
+        let sink = match mode {
+            OpenMode::Snapshot => JsonlTraceSink::silent(paths.trace(), ids.as_ref()),
+            OpenMode::Operational { trace_max_bytes } => JsonlTraceSink::open_with_limit(
+                paths.trace(),
+                ids.as_ref(),
+                trace_max_bytes.unwrap_or(JsonlTraceSink::DEFAULT_MAX_BYTES),
+            )
+            .map_err(|source| RuntimeError::DirectoryIo {
+                path: paths.trace().display().to_string(),
+                message: source.to_string(),
+            })?,
+        };
         let trace = TraceRecorder::new(
             sink,
             Arc::clone(&clocks.wall),
@@ -747,6 +826,31 @@ mod tests {
         assert!(runtime.paths().config().exists());
         assert!(runtime.paths().database().exists());
         assert!(runtime.paths().trace().exists());
+    }
+
+    #[test]
+    fn read_snapshot_stays_consistent_across_another_writers_epoch_change() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Runtime::inspect_continuity(dir.path()).is_err());
+        assert!(!RuntimePaths::new(dir.path()).database().exists());
+        let runtime = Runtime::init(dir.path(), options(1), ResourceImplementation::FakeA).unwrap();
+        let initial = runtime.head().unwrap();
+        let trace = std::fs::read(runtime.paths().trace()).unwrap();
+        Runtime::with_read_snapshot(dir.path(), |snapshot| {
+            assert!(snapshot.claim_writer().is_err());
+            assert_eq!(snapshot.head().unwrap(), initial);
+            runtime.claim_writer().unwrap();
+            assert_ne!(runtime.head().unwrap().writer_epoch, initial.writer_epoch);
+            assert_eq!(snapshot.head().unwrap(), initial);
+            let report = crate::inspect::memory_report(snapshot, None, 1).unwrap();
+            assert_eq!(report["activation_seq"], 0);
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(runtime.paths().trace()).unwrap(), trace);
+        assert_eq!(
+            Runtime::inspect_continuity(dir.path()).unwrap().1,
+            runtime.head().unwrap()
+        );
     }
 
     #[test]

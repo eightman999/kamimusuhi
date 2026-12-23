@@ -167,6 +167,9 @@ pub fn check(shared: &Shared) -> Value {
         Err(ReportFailure::TimedOut) => {
             return unavailable(shared, "MEMORY_STALL_TIMEOUT_OR_START_FAILED");
         }
+        Err(ReportFailure::Snapshot) => {
+            return unavailable(shared, "MEMORY_STALL_SNAPSHOT_FAILED");
+        }
         Err(ReportFailure::Child(output)) if !output.success => {
             return unavailable(shared, "MEMORY_STALL_PROCESS_FAILED");
         }
@@ -422,11 +425,22 @@ mod tests {
         .unwrap();
         // The configured binary does not exist: only the in-process path can
         // produce either report.
+        let trace = runtime.join("trace.jsonl");
+        let before = std::fs::read(&trace).unwrap();
         assert_eq!(check(&shared)["state"], "ok");
         let (status, memory) = crate::memory::memory(&shared, &json!({}));
         assert_eq!(
             (status, memory["cached_for_secs"].as_u64()),
             (200, Some(20))
+        );
+        assert_eq!(
+            crate::memory::memory(&shared, &json!({"subject": null})).0,
+            400
+        );
+        assert_eq!(
+            std::fs::read(trace).unwrap(),
+            before,
+            "polling must not log artificial boots"
         );
     }
 

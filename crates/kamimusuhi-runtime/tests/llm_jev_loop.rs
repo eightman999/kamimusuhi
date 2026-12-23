@@ -310,7 +310,14 @@ fn failed_or_oversized_organs_are_excluded_without_losing_healthy_candidates() {
         (FixtureResponse::WrongShape, "MALFORMED_RESPONSE"),
     ] {
         let primary = FixtureServer::always(failure).unwrap();
-        let backup = FixtureServer::always(FixtureResponse::ok("healthy response")).unwrap();
+        // This case inspects the primary's exact failure, so give it a chance
+        // to finish before the successful response closes the race. Racing
+        // providers are otherwise allowed to finish after the bounded drain.
+        let backup = FixtureServer::always(FixtureResponse::Delayed {
+            ms: 100,
+            content: "healthy response".to_owned(),
+        })
+        .unwrap();
         let judge = FixtureServer::start(vec![
             jev_preparation("SPEAK"),
             jev_assessment("backup", &[("backup", "ACCEPT")]),
@@ -324,12 +331,16 @@ fn failed_or_oversized_organs_are_excluded_without_losing_healthy_candidates() {
         let trace = reply.llm_jev.unwrap();
         assert_eq!(trace.provider_telemetry["primary"].failures, 1);
         assert_eq!(trace.provider_telemetry["backup"].successes, 1);
-        let failed = trace
+        // Telemetry counts both on-time and late completions. Require the
+        // failure exactly once across both lanes, independent of scheduling.
+        let failed: Vec<_> = trace
             .generated_candidates
             .iter()
-            .find(|candidate| candidate.id == "primary")
-            .unwrap();
-        assert_eq!(failed.error_code.as_deref(), Some(code));
+            .chain(&trace.late_candidates)
+            .filter(|candidate| candidate.id == "primary")
+            .collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].error_code.as_deref(), Some(code));
         let state: serde_json::Value =
             serde_json::from_str(request_body(&judge, 1)["state"].as_str().unwrap()).unwrap();
         assert_eq!(judge.request_count(), 2);

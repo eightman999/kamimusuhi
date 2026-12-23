@@ -23,9 +23,9 @@ Commitment（current_state/commitments.json）
 
 ## 不変条件
 
-1. 会話が終わっても commitment は死なない。永続化の正本は `current_state/commitments.json`（atomic write）で、イベントは `logs/commitments` に `append_sync`（fsync 付き）でジャーナルする — プロセス再起動だけでなく電源断まで耐える。NAS 同期では `current_state/*.json` 自体も `state/<node>/` へ定期的に運ばれる（SSD 全損はイベントジャーナル＋最新 state の複製でカバー）。
+1. 会話が終わった後も `current_state/commitments.json` に目標を保持する。状態はファイル単位で置き換え、主な遷移は `logs/commitments` に `append_sync` で追記する。状態とジャーナルの保存は独立しており、電源断や書き込み失敗の際に食い違う可能性がある。NAS 同期を使う場合は `state/<node>/` にある複製の世代と[復元手順](../../deepwiki/09-operations.md)を確認する。
 2. 「諦める」は暗黙に起きない。`active` を離れるのは検証済み close・明示的 `abandon`・予算/ラダー尽きた `escalated` の3つだけ。
-3. 同じ失敗を繰り返さない。失敗はシグネチャ（executor:model + 正規化したエラー）で比較し、`same_failure_limit`（既定 2）を超えたらラダーを1段上げる。一時パスや終了コードなど揮発的な部分は正規化で潰す。
+3. 同じ失敗を繰り返さない。失敗はシグネチャ（executor:model + 正規化したエラー）で比較し、`same_failure_limit`（既定 2）に達したらラダーを1段上げる。一時パスや終了コードなど揮発的な部分は正規化で潰す。
 4. 実行器官は Task Plane。Commitment Engine 自身は executor を持たず、`task_delegate` に委譲する。executor/model 選択・課金 quota・worktree 分離はすべて既存の Task Plane 側の規則に従う。
 5. 委譲結果は `external_task_result` の Evidence であって belief ではない。canonical な identity / memory を engine は直接書かない。
 6. `command` 成功条件チェックは operator 作成の commitment でしか実行しない。個人が作った commitment のチェックは `files_exist` 等の観測的なものに限定する。
@@ -106,7 +106,7 @@ continuity ノード（Pi 等）は `task_plane` を持たないが、commitment
 
 - 澪は `commit_*` tools で commitment を作成・更新・resume・close・abandon できる（`runtime.json` の `tools.allowed` に列挙する）。board task（`task_*`）は「今やる意図」の可視化で、commitment は「検証されるまで追い続ける耐久目標」— 使い分けは tool description に明記。
 - 個体の操作権限: `command` チェック・`autonomous_workspace` 権限・`operator_confirmed`・**予算の引き上げ**は operator 限定のまま。予算は engine が自分を律する境界なので、追跡される側が緩められると境界として機能しない。
-- **成果の記憶回収（`commitments.notify_subject`）**: 設定すると done / abandoned / escalated への遷移が outbox に積まれ、notify スレッドがその subject で `dialogue::talk` に1ターンを投げる — 結果はシステムイベントとして「澪が体験した」ことになり、正本メモリには通常の intake と同じゲートを通って入る。escalated は同じ question を一度しか通知しない（resume が状況を変えなかった再 escalate で通知がループしない）。
+- **個体への通知（`commitments.notify_subject`）** は done / abandoned / escalated への遷移をメモリ上の outbox に最大 64 件保持し、指定した会話に `dialogue::talk` で届ける。同じ質問での再エスカレーションは重複通知しない。`5xx` かつ `dispatched:false` の場合だけ一度再試行し、応答の取得に成功した場合は `notified`、失敗した場合は `notify_failed` を記録する。`task_id` で対象の対話を照合する。通知の取得、`history_saved`、記憶への採用、目標の検証はそれぞれ別の結果になる。
 
 ## エスカレーションの可視性
 

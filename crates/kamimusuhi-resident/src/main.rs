@@ -10,13 +10,20 @@ use kamimusuhi_resident::util::{atomic_write, unix_now};
 use kamimusuhi_resident::{kcore, probes, server, status};
 use serde_json::{Value, json};
 
+mod local;
+
 const USAGE: &str = "\
+kamimusuhi setup  --root <new-directory> --model <local-model-id> [--port 7860] [--provider-port 11434] [--json]
+kamimusuhi doctor [--config <path>] [--json]              offline configuration and continuity checks
 kamimusuhi serve  [--config <path>]
 kamimusuhi status [--config <path>] [--url <node-url>] [--json]
-kamimusuhi ask    [--config <path>] [--url <node-url>] [--model <m>] <text>
-kamimusuhi chat   [--url <node-url>] [--subject <id>]     talk with the individual (REPL)
+kamimusuhi ask    [--config <path>] [--url <node-url>] [--model <m>] [--json] <text>   model proxy
+kamimusuhi talk   [--config <path>] [--url <node-url>] [--subject <id>] [--json] <text>   one turn with memory
+kamimusuhi chat   [--config <path>] [--url <node-url>] [--subject <id>]     talk with the individual (REPL)
 kamimusuhi library list | tree <lib> [dir] | file <lib> <path> [offset] | search <lib> <text> [dir]
-kamimusuhi approvals | approve <id> | reject <id>   [--url <node-url>]
+kamimusuhi approvals [--url <node-url>] [--json]
+kamimusuhi approve <id> [--url <node-url>] [--json]
+kamimusuhi reject <id> [--url <node-url>] [--json]
 kamimusuhi agents [health | models [query] | refresh | status <task> | cancel <task>
                    | delegate <auto|executor|executor:model> <workspace> <objective…>
                    | delegate-write <executor[:model]|auto> <workspace> <objective…>
@@ -37,17 +44,43 @@ kamimusuhi check-config [--config <path>]
 
 Default config: /srv/kamimusuhi/config/resident.json (or $KAMIMUSUHI_CONFIG).
 Remote --url needs the node token ($KAMIMUSUHI_NODE_TOKEN or ~/.config/kamimusuhi/node_token).
-chat without --url tries $KAMIMUSUHI_URL (comma list), else ~/.config/kamimusuhi/nodes.
+chat/talk without --url or explicit config try $KAMIMUSUHI_URL, else ~/.config/kamimusuhi/nodes.
+Use -- before literal text beginning with a flag. --help / --version are offline.
 status exits 0 when healthy, 1 when degraded, 2 when the node is unreachable.";
 
 struct Args {
     command: String,
     config: PathBuf,
+    explicit_config: bool,
     url: Option<String>,
     model: String,
     json: bool,
+    all: bool,
     subject: Option<String>,
     text: Vec<String>,
+}
+
+impl Args {
+    fn client_url(&self) -> Result<String, String> {
+        use kamimusuhi_resident::client;
+
+        if let Some(url) = &self.url {
+            return Ok(url.clone());
+        }
+        // A supplied config must fail locally if broken, never redirect the
+        // request to a different individual through discovery.
+        let local = self.explicit_config
+            || match self.command.as_str() {
+                "talk" | "chat" => false,
+                "ask" | "status" => true,
+                _ => self.config.is_file(),
+            };
+        if local {
+            local_url(&self.config)
+        } else {
+            client::discover(&client::candidates(None))
+        }
+    }
 }
 
 fn parse() -> Result<Args, String> {
@@ -55,24 +88,85 @@ fn parse() -> Result<Args, String> {
     let command = it.next().ok_or(USAGE)?;
     let mut args = Args {
         command,
+        explicit_config: std::env::var_os("KAMIMUSUHI_CONFIG").is_some(),
         config: std::env::var_os("KAMIMUSUHI_CONFIG")
             .map_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH), PathBuf::from),
         url: None,
         model: "kamimusuhi".to_owned(),
         json: false,
+        all: false,
         subject: None,
         text: Vec::new(),
     };
     while let Some(arg) = it.next() {
+        let value = |it: &mut std::iter::Skip<std::env::Args>| {
+            it.next()
+                .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                .ok_or_else(|| format!("{arg} needs a value"))
+        };
         match arg.as_str() {
-            "--config" => args.config = it.next().ok_or("--config needs a value")?.into(),
-            "--url" => args.url = Some(it.next().ok_or("--url needs a value")?),
-            "--model" => args.model = it.next().ok_or("--model needs a value")?,
+            "--config" => {
+                args.explicit_config = true;
+                args.config = value(&mut it)?.into();
+            }
+            "--url" => args.url = Some(value(&mut it)?),
+            "--model" if args.command == "ask" => args.model = value(&mut it)?,
+            "--all"
+                if matches!(args.command.as_str(), "commit" | "commitments" | "intercom")
+                    && args.text.first().is_some_and(|s| s == "list") =>
+            {
+                args.all = true
+            }
+            "--json" if matches!(args.command.as_str(), "serve" | "chat" | "check-config") => {
+                return Err("this command does not accept --json".to_owned());
+            }
             "--json" => args.json = true,
-            "--subject" => args.subject = Some(it.next().ok_or("--subject needs a value")?),
-            "-h" | "--help" => return Err(USAGE.to_owned()),
+            "--subject" if matches!(args.command.as_str(), "chat" | "talk") => {
+                args.subject = Some(value(&mut it)?)
+            }
+            "-h" | "--help" => {
+                args.command = "help".to_owned();
+                break;
+            }
+            "--" => {
+                args.text.extend(it);
+                break;
+            }
+            _ if arg.starts_with("--")
+                && matches!(
+                    args.command.as_str(),
+                    "talk"
+                        | "ask"
+                        | "chat"
+                        | "doctor"
+                        | "serve"
+                        | "status"
+                        | "check-config"
+                        | "approvals"
+                        | "approve"
+                        | "reject"
+                ) =>
+            {
+                return Err("unknown option; use --help or put -- before literal text".to_owned());
+            }
             _ => args.text.push(arg),
         }
+    }
+    if !args.text.is_empty()
+        && matches!(
+            args.command.as_str(),
+            "doctor" | "check-config" | "status" | "serve" | "chat" | "approvals"
+        )
+    {
+        return Err("unexpected argument; see --help".to_owned());
+    }
+    if matches!(args.command.as_str(), "approve" | "reject")
+        && (args.text.len() != 1 || args.text[0].trim().is_empty())
+    {
+        return Err("supply exactly one approval id".into());
+    }
+    if args.url.is_some() && matches!(args.command.as_str(), "doctor" | "check-config" | "serve") {
+        return Err("local commands use --config, not --url".to_owned());
     }
     Ok(args)
 }
@@ -85,23 +179,37 @@ fn local_url(config_path: &std::path::Path) -> Result<String, String> {
         .rsplit_once(':')
         .map(|(_, p)| p.to_owned())
         .ok_or("node.listen has no port")?;
-    Ok(format!("http://127.0.0.1:{port}"))
+    let host = if config.node.listen.starts_with('[') {
+        "[::1]"
+    } else {
+        "127.0.0.1"
+    };
+    Ok(format!("http://{host}:{port}"))
 }
 
 /// Monotonic per-node start counter, persisted in current_state/.
-fn next_boot_epoch(config: &Config) -> u64 {
+fn next_boot_epoch(config: &Config) -> Result<u64, String> {
     let path = config.paths.current_state().join("boot_epoch");
-    let previous = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let next = previous + 1;
-    let _ = atomic_write(&path, next.to_string().as_bytes());
-    next
+    let previous = match std::fs::read_to_string(&path) {
+        Ok(s) => s
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "invalid boot_epoch; check current_state")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("read boot_epoch: {e}")),
+    };
+    let next = previous.checked_add(1).ok_or("boot_epoch exhausted")?;
+    atomic_write(&path, next.to_string().as_bytes())
+        .map_err(|e| format!("write boot_epoch: {e}"))?;
+    Ok(next)
 }
 
 fn serve(args: &Args) -> Result<(), String> {
     let config = Config::load(&args.config)?;
+    // A busy port must not start scheduled jobs or record a successful boot.
+    let listener = std::net::TcpListener::bind(&config.node.listen)
+        .map_err(|e| format!("listen {}: {e}", config.node.listen))?;
+    let bound = listener.local_addr().map_err(|e| e.to_string())?;
     for dir in [
         config.paths.spool(),
         config.paths.current_state(),
@@ -110,6 +218,15 @@ fn serve(args: &Args) -> Result<(), String> {
     ] {
         std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
+    let _lease = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(config.paths.current_state().join("resident.lock"))
+        .map_err(|e| format!("resident lock: {e}"))?;
+    _lease
+        .try_lock()
+        .map_err(|e| format!("resident root already in use or cannot be locked: {e}"))?;
     let token = std::env::var(&config.node.token_env)
         .ok()
         .filter(|t| !t.trim().is_empty())
@@ -120,7 +237,7 @@ fn serve(args: &Args) -> Result<(), String> {
             config.node.token_env
         );
     }
-    let epoch = next_boot_epoch(&config);
+    let epoch = next_boot_epoch(&config)?;
     let spool =
         Spool::new(config.paths.spool(), &config.node.id).map_err(|e| format!("spool: {e}"))?;
     let kcore_config = config.kcore.clone();
@@ -156,26 +273,38 @@ fn serve(args: &Args) -> Result<(), String> {
         env!("CARGO_PKG_VERSION"),
         shared.config.node.id,
         role.as_str(),
-        shared.config.node.listen
+        bound
     );
-    server::serve(&shared).map_err(|e| format!("listen {}: {e}", shared.config.node.listen))
+    server::serve_listener(&shared, listener).map_err(|e| format!("listen {bound}: {e}"))
 }
 
 fn run() -> Result<ExitCode, String> {
+    if std::env::args().nth(1).as_deref() == Some("setup") {
+        return local::setup(std::env::args().skip(2));
+    }
     let args = parse()?;
-    let token = kamimusuhi_resident::client::token();
     match args.command.as_str() {
-        "serve" => serve(&args).map(|()| ExitCode::SUCCESS),
+        "--help" | "-h" | "help" => {
+            println!("{USAGE}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        "--version" | "-V" => {
+            println!("kamimusuhi {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        "doctor" => return Ok(local::doctor(&args.config, args.json)),
+        "serve" => return serve(&args).map(|()| ExitCode::SUCCESS),
         "check-config" => {
             Config::load(&args.config)?;
             println!("config ok: {}", args.config.display());
-            Ok(ExitCode::SUCCESS)
+            return Ok(ExitCode::SUCCESS);
         }
+        _ => {}
+    }
+    let token = kamimusuhi_resident::client::token();
+    match args.command.as_str() {
         "status" => {
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None => local_url(&args.config)?,
-            };
+            let url = args.client_url()?;
             match status::fetch(&url, token.as_deref()) {
                 Ok(doc) => {
                     let (text, ok) = status::render(&doc);
@@ -187,31 +316,64 @@ fn run() -> Result<ExitCode, String> {
                     Ok(ExitCode::from(if ok { 0 } else { 1 }))
                 }
                 Err(e) => {
-                    println!("resident at {url}: DOWN ({e})");
+                    if args.json {
+                        println!("{}", json!({"ok":false, "error":"status_unavailable"}));
+                    } else {
+                        println!("resident at {url}: DOWN ({e})");
+                    }
                     Ok(ExitCode::from(2))
                 }
             }
         }
-        "chat" => {
+        "chat" | "talk" => {
             use kamimusuhi_resident::client;
-            let url = client::discover(&client::candidates(args.url.as_deref()))?;
             let subject = args
                 .subject
                 .clone()
                 .or_else(|| std::env::var("USER").ok())
                 .unwrap_or_else(|| "local-user".to_owned());
-            client::repl(&url, token.as_deref(), &subject)?;
+            if !kamimusuhi_resident::dialogue::valid_subject(&subject) {
+                return Err(kamimusuhi_resident::dialogue::SUBJECT_ERROR.into());
+            }
+            let url = args.client_url()?;
+            if args.command == "chat" {
+                client::repl(&url, token.as_deref(), &subject)?;
+            } else {
+                let message = args.text.join(" ");
+                if message.trim().is_empty() {
+                    return Err("talk needs text".to_owned());
+                }
+                let reply =
+                    match client::talk_with_receipt(&url, token.as_deref(), &subject, &message) {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            if args.json {
+                                println!("{}", json!(error));
+                            } else {
+                                eprintln!("{error}");
+                            }
+                            return Ok(ExitCode::FAILURE);
+                        }
+                    };
+                if args.json {
+                    println!("{reply}");
+                } else {
+                    println!("{}", reply["response"].as_str().ok_or("missing response")?);
+                    client::warn_if_unsaved(&reply);
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "approvals" | "approve" | "reject" => {
             use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             if args.command == "approvals" {
-                for a in client::approvals(&url, token.as_deref())? {
+                let list = client::approvals(&url, token.as_deref())?;
+                if args.json {
+                    println!("{}", json!({"approvals":list}));
+                    return Ok(ExitCode::SUCCESS);
+                }
+                for a in list {
                     println!(
                         "{:<9} {}",
                         a["state"].as_str().unwrap_or("?"),
@@ -221,17 +383,20 @@ fn run() -> Result<ExitCode, String> {
             } else {
                 let id = args.text.first().ok_or("approval id required")?;
                 let reply = client::decide(&url, token.as_deref(), id, args.command == "approve")?;
-                client::print_decision(&reply);
+                if args.json {
+                    println!("{reply}");
+                } else {
+                    client::print_decision(&reply);
+                }
+                if reply["ok"] != true {
+                    return Ok(ExitCode::FAILURE);
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
         "library" => {
             use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             let t = |i: usize| args.text.get(i).cloned().unwrap_or_default();
             let action = if args.text.is_empty() {
                 "list".to_owned()
@@ -262,11 +427,7 @@ fn run() -> Result<ExitCode, String> {
         }
         "agents" => {
             use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             let t = |i: usize| args.text.get(i).cloned().unwrap_or_default();
             let body = match args.text.first().map_or("health", String::as_str) {
                 "health" => json!({"action": "health"}),
@@ -309,15 +470,11 @@ fn run() -> Result<ExitCode, String> {
         }
         "commit" | "commitments" => {
             use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             let t = |i: usize| args.text.get(i).cloned().unwrap_or_default();
             let rest = |from: usize| args.text.get(from..).unwrap_or_default().join(" ");
             let body = match args.text.first().map_or("list", String::as_str) {
-                "list" => json!({"action": "list", "all": args.json}),
+                "list" => json!({"action": "list", "all": args.all || args.json}),
                 "show" => json!({"action": "show", "id": t(1)}),
                 "new" => json!({"action": "create", "goal": rest(1)}),
                 "note" => json!({"action": "update", "id": t(1), "note": rest(2)}),
@@ -336,11 +493,7 @@ fn run() -> Result<ExitCode, String> {
         }
         "intercom" | "say" => {
             use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             let t = |i: usize| args.text.get(i).cloned().unwrap_or_default();
             let rest = |from: usize| args.text.get(from..).unwrap_or_default().join(" ");
             // `say <peer> <text…>` is `intercom send <peer> <text…>`.
@@ -352,7 +505,7 @@ fn run() -> Result<ExitCode, String> {
             };
             let body = match action.as_str() {
                 "" | "status" => json!({"action": "status"}),
-                "list" => json!({"action": "list", "all": args.json}),
+                "list" => json!({"action": "list", "all": args.all || args.json}),
                 "show" => json!({"action": "show", "id": t(offset)}),
                 "send" | "say" => json!({"action": "send", "to": t(offset),
                                         "body": rest(offset + 1)}),
@@ -383,12 +536,7 @@ fn run() -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "node" => {
-            use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             let doc = status::fetch(&url, token.as_deref())?;
             let node = doc.get("node_state").cloned().unwrap_or(Value::Null);
             println!(
@@ -399,11 +547,7 @@ fn run() -> Result<ExitCode, String> {
         }
         "task" => {
             use kamimusuhi_resident::client;
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None if args.config.is_file() => local_url(&args.config)?,
-                None => client::discover(&client::candidates(None))?,
-            };
+            let url = args.client_url()?;
             let t = |i: usize| args.text.get(i).cloned().unwrap_or_default();
             let reply = match args.text.first().map_or("list", String::as_str) {
                 "list" => client::delegations(&url, token.as_deref(), &json!({"action": "list"}))?,
@@ -428,6 +572,9 @@ fn run() -> Result<ExitCode, String> {
                         text => serde_json::from_str(text)
                             .map_err(|e| format!("payload is not JSON: {e}"))?,
                     };
+                    if !body.is_object() {
+                        return Err("task payload must be a JSON object".to_owned());
+                    }
                     body["type"] = json!(task_type);
                     client::submit_task(&url, token.as_deref(), &body)?
                 }
@@ -440,12 +587,9 @@ fn run() -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "ask" => {
-            let url = match &args.url {
-                Some(u) => u.clone(),
-                None => local_url(&args.config)?,
-            };
+            let url = args.client_url()?;
             let text = args.text.join(" ");
-            if text.is_empty() {
+            if text.trim().is_empty() {
                 return Err("ask needs text".to_owned());
             }
             let body =
@@ -468,16 +612,22 @@ fn run() -> Result<ExitCode, String> {
             .map_err(|e| probes::describe(&e))?;
             let value: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
             if !response.is_success() {
-                return Err(format!("HTTP {}: {value}", response.status));
+                return Err(format!(
+                    "ask failed (HTTP {}); check status and the configured tier",
+                    response.status
+                ));
             }
-            eprintln!("[route] {}", value["kamimusuhi_route"]);
-            println!(
-                "{}",
-                value
-                    .pointer("/choices/0/message/content")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-            );
+            let answer = value
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("model returned no text")?;
+            if args.json {
+                println!("{value}");
+            } else {
+                eprintln!("[route] {}", value["kamimusuhi_route"]);
+                println!("{answer}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(USAGE.to_owned()),

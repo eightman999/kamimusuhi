@@ -15,7 +15,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use kamimusuhi_resident::remote::{RemoteCommand, RemoteEvent};
+use kamimusuhi_resident::remote::{RemoteCommand, RemoteEvent, receipt_notice};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::style::Color;
@@ -320,36 +320,73 @@ impl App {
             .map(|i| tasks[i])
     }
 
+    fn append_answer(&mut self, turn: Value) {
+        let notice = receipt_notice(&turn);
+        if let Some(response) = turn["response"].as_str().filter(|s| !s.is_empty()) {
+            self.entries.push(Entry::Assistant {
+                text: response.to_owned(),
+                meta: Some(turn),
+            });
+        }
+        if let Some(text) = notice {
+            self.entries.push(Entry::Notice {
+                text: text.into(),
+                color: ui::RED,
+            });
+        }
+    }
+
     fn on_remote(&mut self, event: RemoteEvent) {
         match event {
-            RemoteEvent::Connected { url, history } => {
+            RemoteEvent::Connected { url } => {
                 self.url = Some(url);
                 self.error = None;
-                for turn in history {
+            }
+            RemoteEvent::History {
+                subject,
+                turns,
+                warning,
+                ..
+            } => {
+                if subject != self.subject {
+                    return;
+                }
+                for turn in turns {
                     self.entries.push(Entry::User {
                         text: turn["message"].as_str().unwrap_or("").to_owned(),
                         at: turn["ts"].as_str().map(str::to_owned),
                     });
-                    self.entries.push(Entry::Assistant {
-                        text: turn["response"].as_str().unwrap_or("").to_owned(),
-                        meta: Some(turn),
-                    });
+                    self.append_answer(turn);
                 }
-                if !self.entries.is_empty() {
+                if let Some(text) = warning {
+                    self.entries.push(Entry::Notice {
+                        text: text.into(),
+                        color: ui::RED,
+                    });
+                } else if !self.entries.is_empty() {
                     self.entries.push(Entry::Notice {
                         text: "── ここまでが保存済みの会話です ──".to_owned(),
                         color: ui::MUTED,
                     });
                 }
             }
-            RemoteEvent::History { .. } | RemoteEvent::Memory { .. } => {}
-            RemoteEvent::Reply(reply) => {
+            RemoteEvent::Memory { .. } => {}
+            RemoteEvent::Reply { subject, result } => {
+                if subject != self.subject {
+                    return;
+                }
                 self.busy_since = None;
-                self.error = None;
-                self.entries.push(Entry::Assistant {
-                    text: reply["response"].as_str().unwrap_or("").to_owned(),
-                    meta: Some(reply),
-                });
+                match result {
+                    Ok(reply) => {
+                        self.error = None;
+                        self.append_answer(reply);
+                    }
+                    Err(error) => {
+                        self.error = Some(format!(
+                            "応答に失敗しました。再送前に履歴とタスクを確認してください。{error}"
+                        ))
+                    }
+                }
             }
             RemoteEvent::Status(status) => {
                 self.status_text = Some(kamimusuhi_resident::status::render(&status).0);
@@ -400,12 +437,7 @@ impl App {
                 self.last_decisions.insert(0, (id, reply));
                 self.last_decisions.truncate(10);
             }
-            RemoteEvent::Error(message) => {
-                if message.starts_with("応答") {
-                    self.busy_since = None;
-                }
-                self.error = Some(message);
-            }
+            RemoteEvent::Error(message) => self.error = Some(message),
         }
     }
 
@@ -760,19 +792,20 @@ impl App {
             self.error = Some(format!("入力が {MAX_INPUT_BYTES} bytes を超えています。"));
             return;
         }
-        self.entries.push(Entry::User {
-            text: text.clone(),
-            at: None,
-        });
+        if self
+            .commands
+            .send(RemoteCommand::Send { text: text.clone() })
+            .is_err()
+        {
+            self.error = Some("通信ワーカーが停止しています。下書きは保持しました。".into());
+            return;
+        }
+        self.entries.push(Entry::User { text, at: None });
         self.input.clear();
         self.cursor = 0;
         self.error = None;
         self.chat_follow = true;
         self.busy_since = Some(Instant::now());
-        if self.commands.send(RemoteCommand::Send { text }).is_err() {
-            self.busy_since = None;
-            self.error = Some("通信ワーカーが停止しています。".to_owned());
-        }
     }
 
     fn decide_selected(&mut self, approve: bool) {
@@ -891,4 +924,30 @@ fn next_boundary(buf: &str, pos: usize) -> Option<(usize, usize)> {
         .char_indices()
         .next()
         .map(|(i, c)| (pos + i, pos + i + c.len_utf8()))
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lost_worker_keeps_draft_and_unrecorded_reply_stays_visible() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let mut app = App::new(tx, "reader".into(), None);
+        app.url = Some("http://127.0.0.1".into());
+        app.input = "draft".into();
+        app.send();
+        assert_eq!(app.input, "draft");
+        assert!(app.entries.is_empty());
+        app.on_remote(RemoteEvent::Reply {
+            subject: "reader".into(),
+            result: Ok(json!({"response":"reply","history_saved":false})),
+        });
+        assert!(matches!(&app.entries[0], Entry::Assistant { text, .. } if text == "reply"));
+        assert!(
+            matches!(&app.entries[1], Entry::Notice { text, .. } if text.contains("履歴未保存"))
+        );
+    }
 }

@@ -834,8 +834,8 @@ impl Commitments {
     /// Deliver queued commitment events to the individual as `talk` turns
     /// on `notify_subject`. One event = one turn, so a done/abandoned/
     /// escalated transition becomes something she experienced — and her
-    /// memory gates decide what to keep. A failed turn requeues the
-    /// event once; the commitment journal always retains the record.
+    /// memory gates decide what to keep. Retry once only if the host
+    /// provably did not receive the turn.
     fn notify_loop(&self, shared: &Shared) {
         let (Some(subject), Some(dialogue)) = (
             self.config.notify_subject.clone(),
@@ -857,27 +857,40 @@ impl Commitments {
                 }
             };
             let message = notify_message(&event);
-            let (status, _) = crate::dialogue::talk(
+            let (status, reply) = crate::dialogue::talk(
                 shared,
                 &dialogue,
                 &json!({"subject": subject, "message": message}),
             );
-            if status >= 500 && event["retried"] != json!(true) {
-                let mut event = event;
-                event["retried"] = json!(true);
-                self.outbox
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push_back(event);
-            } else {
-                let _ = shared.spool.append(
-                    "logs/commitments",
-                    json!({"event": "notified", "subject": subject,
-                           "commitment_id": event["commitment"]["id"],
-                           "status": status}),
-                );
-            }
+            self.settle_notification(shared, &subject, event, status, &reply);
         }
+    }
+
+    fn settle_notification(
+        &self,
+        shared: &Shared,
+        subject: &str,
+        mut event: Value,
+        status: u16,
+        reply: &Value,
+    ) {
+        if event["retried"] != true && crate::dialogue::retryable_before_dispatch(status, reply) {
+            event["retried"] = json!(true);
+            self.push_notify(event);
+            return;
+        }
+        let kind = if status == 200 {
+            "notified"
+        } else {
+            "notify_failed"
+        };
+        let _ = shared.spool.append(
+            "logs/commitments",
+            json!({"event": kind, "subject": subject,
+                   "commitment_id": event["commitment"]["id"], "status": status,
+                   "task_id": reply["task_id"], "history_saved": reply["history_saved"],
+                   "dispatched": reply["dispatched"]}),
+        );
     }
 
     fn create(&self, shared: &Shared, new: NewCommitment<'_>) -> Commitment {
@@ -3672,6 +3685,56 @@ printf 'other done\n'"#,
         assert_eq!(c.state, CommitmentState::Active);
         assert_eq!(c.replan_level, 0, "an answer restarts the ladder");
         assert!(c.escalated_at.is_none(), "leaving escalated clears it");
+    }
+
+    #[test]
+    fn notifications_retry_only_once_before_dispatch_and_record_the_real_outcome() {
+        let subject = "commitment-engine";
+        let (shared, _dir) = fixture(json!({"notify_subject": subject}));
+        let store = &shared.commitments;
+        let event = json!({"commitment": {"id": "c1"}});
+        let not_sent = json!({"task_id": "t1", "dispatched": false});
+        store.settle_notification(&shared, subject, event.clone(), 503, &not_sent);
+        let retried = store.outbox.lock().unwrap().pop_front().expect("one retry");
+        assert_eq!(retried["retried"], true);
+        store.settle_notification(&shared, subject, retried, 503, &not_sent);
+        store.settle_notification(
+            &shared,
+            subject,
+            event.clone(),
+            504,
+            &json!({"task_id": "t2", "detail": "private diagnostic"}),
+        );
+        store.settle_notification(
+            &shared,
+            subject,
+            event,
+            200,
+            &json!({"task_id": "t3", "history_saved": false}),
+        );
+        assert!(store.pending_notifications().is_empty());
+        let mut paths = std::fs::read_dir(shared.spool.root().join("logs/commitments/test"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        paths.sort();
+        let mut records = Vec::new();
+        for path in paths {
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(!text.contains("private diagnostic"));
+            records.extend(
+                text.lines()
+                    .map(|line| serde_json::from_str::<Value>(line).unwrap()),
+            );
+        }
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["event"], "notify_failed");
+        assert_eq!(records[0]["dispatched"], false);
+        assert_eq!(records[1]["event"], "notify_failed");
+        assert_eq!(records[1]["task_id"], "t2");
+        assert!(records[1]["dispatched"].is_null());
+        assert_eq!(records[2]["event"], "notified");
+        assert_eq!(records[2]["history_saved"], false);
     }
 
     #[test]

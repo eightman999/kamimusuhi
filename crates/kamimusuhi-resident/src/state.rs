@@ -193,6 +193,7 @@ pub struct Shared {
     pub cognition: RwLock<Value>,
     /// Latest read-only memory stall signal (see memory_stall.rs).
     pub memory_stall: RwLock<Value>,
+    pub(crate) memory_cache: Mutex<crate::memory::ReportCache>,
     pub snapshot: RwLock<Value>,
     pub last_route: RwLock<Option<RouteEvent>>,
     /// Bounded local usage history, independent of the NAS delivery spool.
@@ -356,6 +357,7 @@ impl Shared {
             kcore: RwLock::new(json!({"state": "disabled"})),
             cognition: RwLock::new(json!({"state": "disabled"})),
             memory_stall: RwLock::new(json!({"state": "disabled"})),
+            memory_cache: Mutex::default(),
             snapshot: RwLock::new(Value::Null),
             last_route: RwLock::new(None),
             route_health,
@@ -700,6 +702,10 @@ impl Shared {
         let mut doc = json!({
             "node": self.health(),
             "node_state": self.node_state(),
+            "services": {
+                "dialogue": self.config.dialogue.is_some(),
+                "agents": self.task_plane.is_some() || !self.config.peers.is_empty(),
+            },
             "delegations": self.delegations.status(),
             "process": crate::selfmon::read(),
             "peers": peers,

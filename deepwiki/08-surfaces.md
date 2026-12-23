@@ -1,103 +1,52 @@
-# 08 — 接続面（surfaces）: 人が個体に触る入口
+# 08 画面とクライアント
 
-対象: `crates/kamimusuhi-desktop/`, `crates/kamimusuhi-tui/`,
-`crates/kamimusuhi-resident/src/remote.rs`, `crates/kamimusuhi-resident/src/client.rs`,
-`deploy/resident/discord_bot.py`, `scripts/run-desktop.sh`, `scripts/build-macos-app.sh`
+[02 の手順](./02-quickstart.md)で resident を起動したら、同じマシンのブラウザで [会話画面](http://127.0.0.1:7860/) を開きます。一時デモの場合は起動時に表示された URL を使います。モデルやデータベースをブラウザへ移す必要はありません。
 
-どの面から話しても、個体の正本は1つ（continuity ノードの SQLite）。
-面はすべて resident の HTTP API へ繋ぎ、**subject（話し手キー）だけが違う**。
-同じ subject なら面を跨いでも関係記憶・履歴は続く。
+## 会話画面で最初に見る場所
 
-## 接続面の共通配線
+1. **接続状態**を確認します。接続できていても、モデルがまだ返答していないことがあります。推論経路と直近の応答状況を区別して表示します。
+2. 初期の会話名は `local-user` です。左の一覧で別の会話に移れます。選択中の会話と下書きはタブごとに独立しています。同じタブで会話を切り替えても下書きは残ります。再読み込みやタブを閉じる操作では消えます。
+3. メッセージを送り、返信と保存状態を確認します。履歴の取得が遅れても、受信済みの返答は画面に残ります。送信中に同じ文を重ねて送りません。
+4. [管理画面](http://127.0.0.1:7860/admin)では、タスク、推論に使った経路、記憶とその根拠を確認できます。ポートを変更した場合は接続先の末尾に `/admin` を付けます。
 
-```mermaid
-graph TD
-    Desktop["kamimusuhi-desktop (eframe GUI)"] --> Remote["remote.rs worker"]
-    Tui["kami (ratatui TUI)"] --> Remote
-    Cli["kamimusuhi chat (REPL)"] --> Client["client.rs"]
-    Discord["discord_bot.py"] --> HTTP["POST /v1/kamimusuhi/talk"]
-    Any["任意の HTTP クライアント"] --> HTTP
-    Remote --> HTTP
-    Client --> HTTP
-    HTTP --> RT["kamimusuhi-runtime talk"]
-```
+| 表示や症状 | 操作 |
+|---|---|
+| 接続が切れた | 起動状況、URL、認証を確認。下書きと結果不明の送信を区別する |
+| 受付記録を保存できない | 実行前に止まっている。保存先の空き容量、権限、状態を確認する |
+| 受付済みで結果が分からない | 履歴を更新し、[タスクボード](./07-tasks-tools.md)で同じ ID を調べる |
+| [履歴未保存の表示例](./images/history-warning.png) | タブを閉じる前に返信と ID を手元に控える。「コピー」が使えないときは本文を選択する。再送すると同じ処理が重複する可能性がある |
+| 一部の履歴を読めない | 表示内容は全件を保証しない。[診断と復旧](./09-operations.md)で保存先を確認する |
 
-- URL 解決: `--url` > `$KAMIMUSUHI_URL` > `~/.config/kamimusuhi/nodes`（1行1URL、順に試す）。
-- token: `$KAMIMUSUHI_NODE_TOKEN` > `~/.config/kamimusuhi/node_token`。
-- subject: `--subject` > `$USER` > `local-user`。履歴の区別であって認証ではない。
+[Web 版の実装](../deploy/resident/dashboard/index.html)は resident に組み込まれます。接続設定に入力したトークンはブラウザの `localStorage` に残ります。共有端末では保存しないでください。信頼する接続先のオリジンを確認し、直接開くローカル版では API の接続先を空欄にできます。
 
-## デスクトップ GUI（kamimusuhi-desktop）
+## 同じ会話を別の画面で開く
 
-eframe 製ネイブGUI（Webサーバ不使用）。**既定は resident モード** — 常設個体と話す:
+同じ resident と `subject` を使うと、その個体の同じ会話をたどれます。会話名は先頭が半角英数字で、使える文字は半角英数字と `. _ -`、合計 64 文字までです。履歴横断用の `all` と `*` は通常の会話名に使いません。名前を分けても読み取り権限は分離されません。
+
+以下のコマンドはそれぞれ単独で実行します。初回のビルドには時間がかかります。
 
 ```bash
-cargo run --release -p kamimusuhi-desktop              # resident モード
-./scripts/build-macos-app.sh --install                  # target/macos/Kamimusuhi.app → ~/Applications
+BASE=http://127.0.0.1:7860
+./target/debug/kamimusuhi chat --url "$BASE" --subject local-user
+cargo run --locked -p kamimusuhi-tui -- --url "$BASE" --subject local-user --view chat
+cargo run --locked -p kamimusuhi-desktop -- --url "$BASE" --subject local-user --view chat
 ```
 
-`~/.config/kamimusuhi/nodes` と `node_token` を読むので Finder 起動でも同じ接続先。
-`--view chat|tasks|approvals|status|tools` で初期タブ指定。
-`task_panel.rs` に「外部エージェント」タブ（executor 状態・タスク一覧/詳細・
-取消・採否・継続・台帳・実績表）。
+| 入口 | 使い方 |
+|---|---|
+| [CLI](./03-api-reference.md) | `talk` で一往復。`chat` では `/status`、`/approvals`、`/quit` が使える。`ask` はモデルの経路を調べる |
+| [TUI](../crates/kamimusuhi-tui/src/main.rs) | Tab / Shift+Tab または F1〜F6 で対話、タスク、承認、状態、ツール、エージェントを切り替える。Ctrl+N で改行 |
+| [デスクトップ](../crates/kamimusuhi-desktop/src/main.rs) | 既定は resident 接続。`--view memory` で記憶を開く。`--local` は[別のローカル試験環境](../docs/native-dialogue-gui.md)を使う |
+| [Android](../android/README.md) | HTTPS のオリジン、トークン、会話 ID を設定。実機の `127.0.0.1` はその端末自身を指す |
 
-`--local` は Jev 試験面（worker.rs が local runtime を保持）:
+CLI の `talk` と `chat`、TUI、デスクトップの resident 接続では、会話名を省略すると通常は環境変数 `USER` が使われます。Web 版と揃えるときは明示します。接続先も固定したいときは `--url` を使います。自動探索には `KAMIMUSUHI_URL` や `~/.config/kamimusuhi/nodes` が使われます。[接続先の選択と認証](../crates/kamimusuhi-resident/src/client.rs)も参照してください。
 
-```bash
-./scripts/run-desktop.sh --privacy unconstrained --dir .local/desktop
-```
+## Discord と Slack は任意の外部接続
 
-発話前に Jev batch で可否・記憶関連性・不足情報を判定し、有効・privacy許可の
-全器官を race 開始 → 最初の有効完了と同着候補を匿名（`candidate-N`）で品質判定 →
-ACCEPT なら遅い器官を待たず返す。Jev 応答不能時は rule-based gate へ degrade
-（障害 code は trace へ）。詳細: `docs/native-dialogue-gui.md`。
+両サービスともメッセージの受信と返信を伴います。ローカルデモでは起動しません。導入する場合は送信範囲、利用者、チャンネル、運用者の権限を先に決めてください。
 
-## TUI（kami）
+- [Discord](../crates/kamimusuhi-discord/src/lib.rs) は [systemd の定義](../deploy/resident/kamimusuhi-discord.service)で Rust 版 `kamimusuhi-discord` を起動します。利用者、サーバー、チャンネルの制限に加え、公開チャンネルや能動発話の許可範囲を確認します。
+- [Slack](../crates/kamimusuhi-slack/src/lib.rs) は [Socket Mode のサービス](../deploy/resident/kamimusuhi-slack.service)です。許可ユーザーと許可チャンネルをそれぞれ設定します。
+- 通常は会話の相手や場所から識別子を作ります。`DISCORD_OPERATOR_SUBJECT` や `SLACK_OPERATOR_SUBJECT` で運用者の履歴を共用するときは、許可ユーザーを一人に限定します。共有チャンネルに私的な会話内容が流れないよう、接続前に経路を確認します。
 
-ratatui 製端末 UI（UI がネットワークでブロックしない worker 構成）。
-
-```bash
-cargo install --path crates/kamimusuhi-tui   # または cargo run -p kamimusuhi-tui
-kami --url http://100.x.y.z:7860 --view chat
-./run_kamimusuhi_tui.command                  # macOS ダブルクリック用
-```
-
-View: F1 対話 / F2 タスク / F3 承認 / F4 状態 / F5 ツール（Tab/Shift-Tab で巡回）。
-`agents.rs` に Task Plane パネル。
-
-## CLI（kamimusuhi）
-
-```bash
-kamimusuhi chat                     # REPL: /status /approvals /quit
-kamimusuhi ask "テスト"             # 実際にルーティングして応答+経路を表示
-kamimusuhi status [--json]          # 0=正常 1=劣化 2=不達
-kamimusuhi approvals / approve <id> / reject <id>
-kamimusuhi library / agents / commit / intercom / say / node / task …
-```
-
-全サブコマンドは [03-api-reference.md](./03-api-reference.md) の対応表を参照。
-
-## Discord bot（deploy/resident/discord_bot.py）
-
-**operator-only gateway** — resident が個体状態を全部持ち、bot は面に徹する。
-
-- 許可した guild/channel/user のみ（env: `DISCORD_BOT_TOKEN`・`DISCORD_GUILD_ID`・
-  `DISCORD_ALLOWED_USER_IDS`・`DISCORD_ALLOWED_CHANNEL_IDS`）。
-- `DISCORD_OPERATOR_SUBJECT` を設定すると、許可ユーザーがちょうど1人の場合に限り
-  operator の subject（desktop と同じ履歴）で話せる — **複数人で subject を共有すると
-  記憶が混ざるので禁止**。
-- subject は `guild:channel:user` から安定生成（面・相手ごとに履歴が分かれる）。
-- FIFO キューから subject ごと順番を守って最大 `dialogue.max_concurrent` 件並行で
-  `/v1/kamimusuhi/talk` へ渡し、元メッセージへ返信。
-- systemd unit: `kamimusuhi-discord.service`・依存: `discord-requirements.txt`。
-
-## 面ごとの記憶の見え方
-
-| 面 | 既定 subject | 効果 |
-|---|---|---|
-| `kamimusuhi chat` | `$USER` | 他面と共有しない限り分離 |
-| desktop / kami | `$USER`（または `--subject`） | 同上 |
-| discord | `guild:channel:user`（operator は共通化可） | 面を跨ぐ共有は operator のみ |
-| intercom | `sister-<peer>` | 姉妹個体との専用履歴 |
-| 承認通知等 | `notify_subject`（設定） | 個体の「体験」として intake |
-
-次: [09-operations.md](./09-operations.md) — 常設構成と障害時挙動。
+[← 仕事の委譲と承認](./07-tasks-tools.md)　·　[Wiki](./README.md)　·　[診断と復旧 →](./09-operations.md)

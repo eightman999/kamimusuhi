@@ -25,7 +25,7 @@
 
   --m-ink: #111112;
   --m-ink-2: #3a3940;
-  --m-muted: #6e6c76;
+  --m-muted: #65636d;
 
   --chat-bg: #eeedef;
   --chat-user-bubble: #cfc9d8;
@@ -38,7 +38,7 @@
   --m-accent-soft: rgba(76, 70, 104, 0.11);
   --m-ok: #137a55;
   --m-ok-soft: rgba(19, 122, 85, 0.12);
-  --m-warn: #a45e00;
+  --m-warn: #864b00;
   --m-warn-soft: rgba(209, 124, 10, 0.14);
   --m-warn-line: rgba(209, 124, 10, 0.36);
   --m-bad: #c03349;
@@ -503,6 +503,8 @@ body[data-mode="admin"] #museShell { display: none; }
 }
 .h-pill-btn:hover { background: var(--m-surface); }
 .h-pill-btn.icon-only { width: 36px; padding: 0; justify-content: center; }
+.h-toolbar-left .h-pill-btn.icon-only, .h-pill-btn svg { flex-shrink: 0; }
+#hThreadSwitcher { min-width: 0; }
 .h-pill-btn .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .h-status-pill {
@@ -521,12 +523,30 @@ body[data-mode="admin"] #museShell { display: none; }
 }
 .h-status-pill:hover { color: var(--m-ink); background: var(--m-surface); }
 .h-status-pill.alert { color: var(--m-warn); }
+.h-status-pill::before, .h-route-dot {
+  content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--m-ok); flex-shrink: 0;
+}
+.h-status-pill.alert::before, .h-route-dot.warn { background: var(--m-warn); }
+.h-route-line {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 600; overflow-wrap: anywhere;
+}
+.h-route-detail { font-size: 12px; color: var(--m-muted); margin-top: 6px; overflow-wrap: anywhere; }
+.h-chat-notice {
+  margin: 0 auto 10px; max-width: 768px; padding: 10px 14px;
+  color: var(--m-ink); background: var(--m-surface); border: 1px solid var(--m-warn-line);
+  border-inline-start: 4px solid var(--m-warn); border-radius: 12px;
+  font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; pointer-events: auto;
+}
+.h-chat-notice:empty { display: none; }
+.h-receipt { color: var(--m-warn); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 
 /* Chat Feed & Muse 22px Bubbles */
 .h-chat-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 78px 20px 140px;
+  padding: 78px 20px 10px;
 }
 .h-chat-col {
   width: 100%;
@@ -604,8 +624,7 @@ body[data-mode="admin"] #museShell { display: none; }
 
 /* Floating Bottom Composer */
 .h-composer-dock {
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
+  flex-shrink: 0;
   padding: 18px 20px calc(18px + env(safe-area-inset-bottom, 0px));
   background: linear-gradient(to top, var(--chat-bg) 68%, transparent);
   pointer-events: none;
@@ -985,12 +1004,21 @@ body[data-mode="admin"] #museShell { display: none; }
     position: fixed; right: 0; top: 0; bottom: 0; z-index: 55;
     width: min(90vw, 360px); box-shadow: var(--m-shadow-float);
   }
-  .h-toolbar-center { display: none; }
-  .h-chat-scroll { padding: 72px 14px 190px; }
-  .h-composer-dock { bottom: 56px; padding: 12px 12px 12px; }
+  .h-toolbar-center { position: static; transform: none; margin: 0 6px; }
+  .h-toolbar-left { flex: 0 1 auto; }
+  .h-toolbar-right { flex: none; }
+  .h-status-pill { box-shadow: none; font-size: 11.5px; padding: 0 8px; gap: 5px; }
+  .h-chat-scroll { padding: 72px 14px 10px; }
+  .h-composer-dock { padding: 12px 12px calc(68px + env(safe-area-inset-bottom, 0px)); }
   .h-scroll-page { padding: 20px 14px 96px; }
   .h-menu-pop { left: auto; right: 12px; bottom: 68px; }
   #mToast { bottom: 130px; left: 16px; right: 16px; text-align: center; }
+}
+@media (max-width: 360px) {
+  .h-chat-toolbar { padding-inline: 9px; }
+  #hThreadSwitcher { padding-inline: 10px; gap: 5px; }
+  .h-toolbar-left, .h-toolbar-right { gap: 4px; }
+  .h-status-pill { padding-inline: 4px; }
 }
 
 /* ==========================================================================
@@ -1250,9 +1278,9 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
           </svg>
         </div>
         <h2 style="margin:14px 0 6px;font-size:20px;font-weight:700">澪に接続する</h2>
-        <p style="margin:0 0 14px;font-size:13.5px;color:var(--m-muted)">mio.furinlab.com に接続するためのノードトークンを入力してください。トークンはこのブラウザのローカル保存のみに使用されます。</p>
+        <p style="margin:0 0 14px;font-size:13.5px;color:var(--m-muted)">接続先を確認してノードトークンを入力してください。トークンはこのブラウザに保存し、接続先への認証に使います。</p>
         <label class="m-label" for="mGateBase">接続先 URL</label>
-        <input class="m-input" id="mGateBase" placeholder="https://mio.furinlab.com">
+        <input class="m-input" id="mGateBase" type="url" placeholder="空欄でこのページの接続先を使用">
         <label class="m-label" for="mGateToken">ノードトークン</label>
         <input class="m-input" id="mGateToken" type="password" placeholder="Bearer token">
         <div id="mGateErr" style="color:var(--m-bad);font-size:13px;margin-top:8px"></div>
@@ -1276,8 +1304,7 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
         </div>
 
         <div class="h-toolbar-center">
-          <button class="h-status-pill" id="hStatusPill" title="進捗・承認パネルを開く">
-            <span id="hStatusIcon">🌊</span>
+          <button class="h-status-pill alert" id="hStatusPill" title="接続・進捗・承認を確認">
             <span id="hStatusText">接続を確認中…</span>
           </button>
         </div>
@@ -1297,8 +1324,9 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
       </div>
 
       <div class="h-composer-dock">
+        <div class="h-chat-notice" id="hChatNotice" role="status" aria-live="polite"></div>
         <div class="h-composer-box">
-          <textarea id="hChatInput" rows="1" placeholder="澪にメッセージを送る…"></textarea>
+          <textarea id="hChatInput" rows="1" aria-label="澪へのメッセージ" placeholder="澪にメッセージを送る…"></textarea>
           <button class="h-send-circle" id="hChatSend" aria-label="送信" title="送信 (⌘+Enter)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>
@@ -1783,9 +1811,9 @@ body[data-mode="admin"] #setup input { background: var(--panel2); color: var(--f
 <!-- Shared Connection Setup Modal -->
 <div id="setup"><div class="box">
   <h2 style="text-transform:none;letter-spacing:0;font-size:17px;margin:0 0 6px">接続設定</h2>
-  <div style="font-size:12.5px;color:var(--m-muted);line-height:1.5">トークンは localStorage にのみ保存されます。resident 本体 (<code>https://mio.furinlab.com/</code>) から直接開いた場合は同一オリジンで接続します。</div>
+  <div style="font-size:12.5px;color:var(--m-muted);line-height:1.5">接続先が空欄なら、このページと同じ接続先を使います。トークンはブラウザの localStorage に保存されます。共有端末では保存しないでください。</div>
   <label for="cfgBase">API base URL</label>
-  <input id="cfgBase" placeholder="https://mio.furinlab.com">
+  <input id="cfgBase" type="url" placeholder="空欄でこのページの接続先を使用">
   <label for="cfgToken">Node token (KAMIMUSUHI_NODE_TOKEN)</label>
   <input id="cfgToken" type="password" placeholder="Bearer token (loopback は不要)">
   <div class="actions">
@@ -1858,10 +1886,13 @@ function initialMuseView() {
   return "chat";
 }
 
+// The last selection seeds a new tab. Switching another tab must never
+// redirect this tab's draft or reload away an unjournaled reply.
+let activeSubject = localStorage.getItem("km.subject") || "local-user";
 const cfg = {
   get base() { return localStorage.getItem("km.base") || location.origin; },
   get token() { return localStorage.getItem("km.token") || ""; },
-  get subject() { return localStorage.getItem("km.subject") || "local-user"; },
+  get subject() { return activeSubject; },
   get view() { return localStorage.getItem("km.view") || "all"; },
   get taskMode() { return localStorage.getItem("km.taskMode") || "board"; },
   get theme() { return localStorage.getItem("km.theme") || "light"; },
@@ -1910,6 +1941,13 @@ const state = {
   needsAuth: false,
   expandedTurns: new Set(),
   pendingTalk: null,
+  localReplies: [],
+  drafts: new Map(),
+  talkNotice: null,
+  historyNotice: "",
+  historyRequest: 0,
+  nodeRequest: 0,
+  nodeChecked: false,
   talkBusy: false,
   toastTimer: null,
 };
@@ -2194,25 +2232,36 @@ function showSetup() { $("cfgBase").value = cfg.base; $("cfgToken").value = cfg.
 function hideSetup() { $("setup").style.display = "none"; }
 $("reconfig").onclick = showSetup;
 $("cfgCancel").onclick = () => { state.setupDismissed = true; hideSetup(); };
-$("cfgSave").onclick = () => {
-  localStorage.setItem("km.base", $("cfgBase").value.trim().replace(/\/+$/, ""));
-  localStorage.setItem("km.token", $("cfgToken").value.trim());
-  state.setupDismissed = false; state.needsAuth = false;
-  hideSetup(); refresh();
-};
-$("mGateConnect").onclick = () => {
-  const b = $("mGateBase").value.trim().replace(/\/+$/, "");
-  if (b) localStorage.setItem("km.base", b);
-  localStorage.setItem("km.token", $("mGateToken").value.trim());
-  $("mGateErr").textContent = ""; state.needsAuth = false; refresh();
-};
+function saveConnection(baseInput, tokenInput) {
+  const base = baseInput.value.trim().replace(/\/+$/, "");
+  try {
+    const url = new URL(base || location.origin);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+      throw new Error();
+  } catch {
+    baseInput.setCustomValidity("接続先には認証情報やクエリを含まない HTTP または HTTPS の URL を入力してください。");
+    baseInput.reportValidity();
+    return;
+  }
+  localStorage.setItem("km.base", base);
+  localStorage.setItem("km.token", tokenInput.value.trim());
+  // Drop all prior node data, including replies pending a history refresh.
+  location.reload();
+}
+for (const [baseId, tokenId, confirmId] of [["cfgBase", "cfgToken", "cfgSave"], ["mGateBase", "mGateToken", "mGateConnect"]]) {
+  const baseInput = $(baseId), tokenInput = $(tokenId);
+  baseInput.addEventListener("input", () => {
+    baseInput.setCustomValidity("");
+    // Never carry over a prefilled credential to a newly typed destination.
+    tokenInput.value = "";
+  });
+  $(confirmId).onclick = () => saveConnection(baseInput, tokenInput);
+}
 $("mGateToken").addEventListener("keydown", e => { if (e.key === "Enter") $("mGateConnect").click(); });
 
 function primarySubject() {
-  for (const s of state.subjects || []) {
-    if (s && s !== "*" && s !== "all" && !s.startsWith("slack-") && !s.startsWith("discord-")) return s;
-  }
-  return "eightman";
+  // The most recently active subject might belong to a different person.
+  return "local-user";
 }
 function resolveTalkSubject() {
   const s = (cfg.subject || "").trim();
@@ -2224,13 +2273,35 @@ function updateTalkSubjectBadge() {
 }
 function setSubject(next) {
   const clean = (next || "").trim() || "local-user";
-  if (cfg.subject !== clean) clearMioReply();
+  if (clean !== cfg.subject) {
+    clearMioReply();
+    for (const id of ["hChatInput", "talkInput"]) {
+      const input = $(id);
+      const key = cfg.subject + ":" + id;
+      if (input.value) state.drafts.set(key, input.value);
+      else state.drafts.delete(key);
+      input.value = state.drafts.get(clean + ":" + id) || "";
+      if (id === "hChatInput") autoResize(input);
+    }
+    state.turns = [];
+    state.historyNotice = "";
+    state.memory = null;
+    state.historyRequest++;
+    setErr("talkErr");
+  }
+  activeSubject = clean;
   localStorage.setItem("km.subject", clean);
   syncSubjectInputs(clean);
   updateTalkSubjectBadge();
   renderSideChats();
+  renderThoughts();
+  renderMuseChat();
+  renderMemory();
   refresh();
 }
+window.addEventListener("storage", e => {
+  if (!e.key || ["km.base", "km.token"].includes(e.key)) location.reload();
+});
 $("subject").onchange = e => setSubject(e.target.value);
 $("subjectSel").onchange = e => setSubject(e.target.value);
 $("refresh").onclick = refresh;
@@ -2239,13 +2310,18 @@ async function api(path, opts) {
   const headers = { "Accept": "application/json" };
   if (cfg.token) headers["Authorization"] = "Bearer " + cfg.token;
   if (opts && opts.body) headers["Content-Type"] = "application/json";
-  const r = await fetch(cfg.base + path, { method: (opts && opts.method) || "GET", headers, body: opts && opts.body });
+  const method = opts?.method || "GET";
+  const read = method === "GET" || path === "/v1/kamimusuhi/history";
+  const signal = read && globalThis.AbortSignal?.timeout ? AbortSignal.timeout(12000) : undefined;
+  const r = await fetch(cfg.base + path, { method, headers, body: opts?.body, signal });
   const text = await r.text();
   let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
   if (!r.ok) {
     const msg = (data && (data.error && (data.error.message || data.error))) || r.status;
-    const tail = data && Array.isArray(data.stderr_tail) && data.stderr_tail.length ? " — " + data.stderr_tail.join(" | ") : "";
-    const e = new Error("HTTP " + r.status + " " + (typeof msg === "string" ? msg : JSON.stringify(msg)) + tail);
+    const e = new Error("HTTP " + r.status + " " + (typeof msg === "string" ? msg : ""));
+    e.code = typeof msg === "string" ? msg : "";
+    if (typeof data?.task_id === "string" && data.task_id.length <= 128 && /^t[0-9a-f]+x*$/.test(data.task_id))
+      e.taskId = data.task_id;
     e.status = r.status; throw e;
   }
   return data;
@@ -2332,12 +2408,14 @@ function taskStatusJa(st) {
 function rowKV(id, rows) {
   $(id).innerHTML = rows.filter(r => r[1] !== undefined).map(r => `<dt>${esc(r[0])}</dt><dd>${r[1]}</dd>`).join("");
 }
-function copyText(text, btn) {
-  if (!navigator.clipboard) return;
-  navigator.clipboard.writeText(text).then(() => {
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
     if (btn) { const p = btn.textContent; btn.textContent = "コピー済"; setTimeout(() => { btn.textContent = p; }, 1200); }
     else showToast("コピーしました");
-  }).catch(() => {});
+  } catch {
+    showToast("コピーできません。本文を選択して手動でコピーしてください。");
+  }
 }
 
 /* ==========================================================================
@@ -2367,11 +2445,16 @@ function updateSubjectDropdown(subjects) {
 }
 
 async function loadNode() {
+  const request = ++state.nodeRequest;
   try {
-    const h = await api("/health");
-    state.health = h;
     const s = await api("/status");
+    const h = s?.node || await api("/health");
+    if (request !== state.nodeRequest) return;
+    if (!h?.node || !s?.node_state) throw new Error("ノード情報を読み取れません");
+    state.nodeChecked = true;
+    state.health = h;
     state.status = s;
+    updateTalkBusyUI(state.talkBusy);
     state.needsAuth = false;
     updateAuthGate("");
     $("who").textContent = `${h.node || "?"} · ${h.role || "?"} · ${h.mode || "?"}`;
@@ -2401,6 +2484,10 @@ async function loadNode() {
     renderTiers(s); renderPeersAndDelegations(s); renderInfra(s); renderCommitments(s); updateKPIs();
     return s;
   } catch (e) {
+    if (request !== state.nodeRequest) return;
+    state.nodeChecked = true;
+    state.health = state.status = null;
+    $("who").textContent = "接続を確認できません";
     setErr("nodeErr", e); setErr("tiersErr", e); setErr("peersErr", e); setErr("infraErr", e);
   }
 }
@@ -2441,23 +2528,38 @@ async function loadTasks() {
 }
 async function loadThoughts() {
   updateTalkSubjectBadge();
+  const subject = cfg.subject, base = cfg.base, request = ++state.historyRequest;
+  const current = () => request === state.historyRequest && subject === cfg.subject && base === cfg.base;
   try {
-    const d = await post("/v1/kamimusuhi/history", { subject: cfg.subject, limit: 60 });
+    const d = await post("/v1/kamimusuhi/history", { subject, limit: 60 });
+    if (!current()) return;
+    if (!Array.isArray(d.turns)) throw new Error("履歴を読み取れません");
+    state.historyNotice = d.partial ? "一部の履歴を読み込めませんでした。" : "";
     if (Array.isArray(d.subjects)) updateSubjectDropdown(d.subjects);
     updateTalkSubjectBadge();
-    state.turns = (d.turns || []).slice().reverse();
+    state.turns = d.turns.slice().reverse();
+    state.localReplies = state.localReplies.filter(r => !state.turns.some(t =>
+      t.kind === "answered" && t.subject === r.subject &&
+      (r.task_id ? t.task_id === r.task_id : t.message === r.message && t.response === r.response)));
     renderThoughts();
     setErr("thoughtsErr");
-  } catch (e) { setErr("thoughtsErr", e); }
+  } catch (e) {
+    if (!current()) return;
+    state.historyNotice = "履歴を更新できませんでした。接続と保存先を確認してください。";
+    setErr("thoughtsErr", e);
+  }
 }
 async function loadAgents() {
   try { state.agentsPanel = await post("/v1/agents", { action: "panel" }); setErr("agentsErr"); renderAgents(); }
   catch (e) { if (e.status === 404) { state.agentsPanel = null; setErr("agentsErr"); renderAgents(); } else setErr("agentsErr", e); }
 }
 async function loadMemory() {
+  const subject = cfg.subject, base = cfg.base;
   try {
     const scoped = $("memoryScoped") && $("memoryScoped").checked && cfg.subject && cfg.subject !== "*" && cfg.subject !== "all";
-    state.memory = await post("/v1/kamimusuhi/memory", scoped ? { subject: cfg.subject, limit: 48 } : { limit: 48 });
+    const memory = await post("/v1/kamimusuhi/memory", scoped ? { subject, limit: 48 } : { limit: 48 });
+    if (subject !== cfg.subject || base !== cfg.base) return;
+    state.memory = memory;
     renderMemory(); setErr("memoryErr");
   } catch (e) { setErr("memoryErr", e); }
 }
@@ -2477,15 +2579,55 @@ async function loadSelfNotes() {
 /* ==========================================================================
    Shared Interactive Mutations
    ========================================================================== */
+function matchesThread(t) {
+  return t && (cfg.subject === "*" || cfg.subject === "all" || t.subject === cfg.subject);
+}
+function visibleTurns() {
+  // Keep an acknowledged answer in this tab until its journal record is seen.
+  // An intake-only record is not an acknowledgement of the outcome.
+  const replies = state.localReplies.filter(matchesThread);
+  return [...replies, ...state.turns.filter(t => {
+    if (t.kind !== "received") return true;
+    if (replies.some(r => r.task_id && r.task_id === t.task_id && r.subject === t.subject)) return false;
+    return !(state.pendingTalk?.subject === t.subject && state.pendingTalk.message === t.message);
+  })];
+}
+function talkFailure(code, status) {
+  const reasons = {
+    intake_unavailable: "受付記録を保存できず、実行していません。保存先を確認してください。",
+    host_unavailable: "対話プロセスに届きませんでした。doctor で実行環境を確認してください。",
+    timeout: "応答が時間内に届きませんでした。再送前に履歴とタスクを確認してください。",
+    identity_review_required: "個体の構成が変わりました。doctor で差分を確認してください。",
+    gate_refused: "応答が評価を通過しませんでした。タスクの記録を確認してください。",
+    generation_failed: "応答を生成できませんでした。再送前にタスクと推論先を確認してください。",
+    invalid_response: "応答本文を読み取れませんでした。再送前にタスクを確認してください。"
+  };
+  if (Object.hasOwn(reasons, code)) return reasons[code];
+  if (status === 401) return "認証を確認してください。";
+  if (status === 400) return "会話名とメッセージの長さを確認してください。";
+  if (status === 404) return "このノードでは対話を利用できません。";
+  return "送信結果を確認できません。再送前に履歴とタスクを確認してください。";
+}
 async function sendMessageToMio(message, opts = {}) {
   const text = (message || "").trim();
   if (!text || state.talkBusy) return false;
   const subject = opts.subject || resolveTalkSubject();
+  const bytes = new TextEncoder().encode(text).length;
+  const issue = subject === "all" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(subject)
+    ? "会話名には先頭が半角英数字の英数字と . _ - を64文字以内で使ってください。"
+    : bytes > 8192 ? `本文は UTF-8 で 8,192 バイトまでです（現在 ${bytes.toLocaleString("ja-JP")} バイト）。分けて送ってください。` : "";
+  if (issue) {
+    state.talkNotice = { subject: cfg.subject, detail: issue };
+    setErr("talkErr", issue);
+    if (state.mode === "muse" && state.mview === "chat") renderMuseChat();
+    else showToast(issue);
+    return false;
+  }
   if (cfg.subject !== subject && cfg.subject !== "*" && cfg.subject !== "all") {
-    localStorage.setItem("km.subject", subject);
-    syncSubjectInputs(subject);
+    setSubject(subject);
   }
   state.talkBusy = true;
+  state.talkNotice = null;
   state.pendingTalk = { subject, message: text, startedAt: Date.now() };
   updateTalkBusyUI(true);
   renderPresenceAndDock();
@@ -2499,16 +2641,24 @@ async function sendMessageToMio(message, opts = {}) {
   const tick = setInterval(() => {
     const sec = ((Date.now() - started) / 1000).toFixed(1);
     if ($("talkStatus")) $("talkStatus").textContent = `応答待ち… ${sec}s`;
-    if ($("hStatusText")) $("hStatusText").textContent = `考え中… ${sec}s`;
   }, 200);
 
+  let received = false;
   try {
     const res = await post("/v1/kamimusuhi/talk", { subject, message: text });
+    if (typeof res?.response !== "string" || !res.response.trim()) throw new Error("応答本文がありません");
+    state.localReplies.unshift({ ...res, subject, message: text, kind: "answered", ts: new Date().toISOString() });
+    received = true;
+    state.localReplies.length = Math.min(60, state.localReplies.length);
     const sec = ((res && res.latency_ms ? res.latency_ms : (Date.now() - started)) / 1000).toFixed(1);
-    if ($("talkStatus")) $("talkStatus").textContent = `完了 ${sec}s`;
+    clearInterval(tick);
+    if ($("talkStatus")) $("talkStatus").textContent = res.history_saved === false ? "応答受信・履歴未保存" : `完了 ${sec}s`;
     setErr("talkErr");
     state.pendingTalk = null;
-    await Promise.allSettled([loadThoughts(), loadTasks(), loadCommitments(), loadApprovals(), loadMemory()]);
+    renderThoughts();
+    renderAllMuse();
+    scrollChatToBottom();
+    await Promise.allSettled([loadThoughts(), loadNode(), loadTasks(), loadCommitments(), loadApprovals(), loadMemory()]);
     renderAllMuse();
     scrollChatToBottom();
     if (mioConversation === conversation && cfg.subject === subject && !state.needsAuth &&
@@ -2518,8 +2668,18 @@ async function sendMessageToMio(message, opts = {}) {
     return true;
   } catch (e) {
     state.pendingTalk = null;
-    setErr("talkErr", e);
-    showToast("送信できませんでした: " + (e.message || e));
+    if (received) {
+      state.historyNotice = "返答を受信しました。表示の更新に失敗したため、再送せず履歴を確認してください。";
+      $("hChatNotice").textContent = state.historyNotice;
+      showToast(state.historyNotice);
+      return true;
+    }
+    const detail = talkFailure(e.code, e.status) + (e.taskId ? ` タスク ${e.taskId}` : "");
+    state.talkNotice = { subject, detail };
+    $("talkStatus").textContent = "応答なし";
+    setErr("talkErr", { status: e.status, message: detail });
+    if (state.mode !== "muse" || state.mview !== "chat") showToast(detail);
+    await loadThoughts();
     renderThoughts();
     renderAllMuse();
     return false;
@@ -2533,14 +2693,16 @@ async function sendMessageToMio(message, opts = {}) {
 
 function updateTalkBusyUI(busy) {
   for (const id of ["talkSend", "talkInput", "hChatSend", "hChatInput"]) {
-    if ($(id)) $(id).disabled = busy;
+    if ($(id)) $(id).disabled = busy || state.status?.services?.dialogue === false;
   }
 }
 
 async function decideApproval(id, decision) {
   try {
-    await post("/v1/approvals/decide", { id, decision });
-    showToast(decision === "approve" ? "承認して実行しました" : "却下しました");
+    const result = await post("/v1/approvals/decide", { id, decision });
+    showToast(result.ok === true
+      ? (decision === "approve" ? "承認して実行しました" : "却下しました")
+      : "処理が完了しませんでした。管理画面で結果を確認してください。");
     await Promise.allSettled([loadNode(), loadApprovals(), loadTasks()]);
     renderAllMuse();
   } catch (e) { showToast("処理できませんでした: " + (e.message || e)); }
@@ -2611,9 +2773,22 @@ function renderDockSpaces() {
   });
 }
 
+function routeSummary() {
+  const routing = state.status?.routing;
+  const name = routing?.active_primary;
+  const completion = routing?.completions?.[name]?.status;
+  if (state.needsAuth) return ["要認証", "接続設定を確認してください", true];
+  if (!state.nodeChecked) return ["確認中", "ノードの状態を取得しています", true];
+  if (!state.status) return ["接続エラー", "ノードの状態を取得できません。接続先を確認してください", true];
+  if (state.status.services?.dialogue === false) return ["対話なし", "このノードでは個体との対話が無効です", true];
+  if (!name) return ["推論先なし", "ノード接続済み。利用できる推論先がありません", true];
+  if (completion === "failed") return ["生成に失敗", name + " で直近の生成に失敗しました", true];
+  if (completion !== "answered") return ["接続済み", name + " での生成は未確認です", false];
+  return ["応答確認済み", name + " で直近の生成に成功しました", false];
+}
 function renderPresenceAndDock() {
   renderDockSpaces();
-  const ok = !state.needsAuth && Boolean(state.status);
+  const [label, detail, warning] = routeSummary();
   const ns = (state.status && state.status.node_state) || {};
   const busy = ns.status === "busy" || state.talkBusy;
   const pendingAp = getPendingApprovals();
@@ -2622,7 +2797,7 @@ function renderPresenceAndDock() {
   const alerts = pendingAp.length + escCm.length;
 
   const dot = $("hPresenceDot");
-  if (dot) dot.className = "h-presence-dot " + (state.needsAuth ? "warn" : !ok ? "bad" : busy ? "warn" : "ok");
+  if (dot) dot.className = "h-presence-dot " + (warning ? "bad" : busy ? "warn" : "ok");
 
   const setPip = (id, n) => {
     const el = $(id); if (!el) return;
@@ -2636,21 +2811,12 @@ function renderPresenceAndDock() {
 
   // Floating top status pill (Muse-style live presence chip)
   const pillBtn = $("hStatusPill");
-  const iconEl = $("hStatusIcon");
   const txtEl = $("hStatusText");
-  if (pillBtn && iconEl && txtEl) {
-    pillBtn.classList.toggle("alert", alerts > 0);
-    if (state.talkBusy) {
-      iconEl.textContent = "✦"; txtEl.textContent = "澪が応答を作成中…";
-    } else if (alerts > 0) {
-      iconEl.textContent = "✋"; txtEl.textContent = `確認待ち ${alerts}件`;
-    } else if (activeCm.length > 0) {
-      iconEl.textContent = "⚖️"; txtEl.textContent = `目標 ${activeCm.length}件を進行中`;
-    } else if (ok) {
-      iconEl.textContent = "🌊"; txtEl.textContent = "オンライン · 待機中";
-    } else {
-      iconEl.textContent = "○"; txtEl.textContent = state.needsAuth ? "接続設定が必要" : "オフライン";
-    }
+  if (pillBtn && txtEl) {
+    pillBtn.classList.toggle("alert", warning || alerts > 0);
+    pillBtn.title = detail + " · 接続・進捗・承認を確認";
+    txtEl.textContent = state.talkBusy ? "応答待ち" : warning ? label
+      : alerts ? `確認待ち ${alerts}件` : activeCm.length ? `目標 ${activeCm.length}件` : label;
   }
 
   // Thread label + Back to Main Chat button
@@ -2743,7 +2909,16 @@ function renderStatusPanel() {
   const escCm = getEscalatedCommitments();
   const activeCm = getActiveCommitments().filter(c => c.state !== "escalated");
 
-  let html = "";
+  const [label, detail, warning] = routeSummary();
+  const last = state.status?.routing?.last_route;
+  let html = `<div class="m-card">
+    <div class="h-route-line"><span class="h-route-dot${warning ? " warn" : ""}"></span>
+      <span style="flex:1">${esc(label)}</span><button class="m-btn sm" id="hpRefresh">再確認</button>
+    </div>
+    <div class="h-route-detail">${esc(detail)}</div>
+    ${last?.model ? `<div class="h-route-detail">直近の推論 · ${esc(last.tier)} / ${esc(last.model)} · ${esc(last.latency_ms)} ms</div>` : ""}
+    ${state.health ? `<div class="h-route-detail">${esc(state.health.node)} · 起動から ${esc(fmtUptime(state.health.uptime_secs))} · epoch ${esc(state.health.boot_epoch ?? "?")}</div>` : ""}
+  </div>`;
   if (pendingAp.length || escCm.length) {
     html += `<div style="font-size:12px;font-weight:700;color:var(--m-muted);margin:0 0 8px">確認・承認が必要</div>`;
     html += pendingAp.map(renderApprovalCardHtml).join("") + escCm.map(renderEscalatedCardHtml).join("");
@@ -2771,6 +2946,7 @@ function renderStatusPanel() {
   </div>`;
   body.innerHTML = html;
   wireActionHandlers(body);
+  $("hpRefresh").onclick = e => { e.currentTarget.disabled = true; refresh(); };
   body.querySelectorAll("[data-panel-goal]").forEach(el => { el.onclick = () => setMuseView("goals"); });
   if ($("hpNewGoal")) $("hpNewGoal").onclick = openNewGoalModal;
   if ($("hpOpenFeed")) $("hpOpenFeed").onclick = () => setMuseView("feed");
@@ -2786,11 +2962,15 @@ function renderMuseChat() {
   const col = $("hChatCol");
   if (!col) return;
   const cur = cfg.subject;
-  const chrono = (state.turns || []).slice().reverse();
+  const chrono = visibleTurns().reverse();
+  const pending = matchesThread(state.pendingTalk);
+  const notice = matchesThread(state.talkNotice) ? state.talkNotice.detail : "";
+  const disabled = state.status?.services?.dialogue === false ? "対話が有効なノードに接続してください。" : "";
+  $("hChatNotice").textContent = [disabled, notice, state.historyNotice].filter(Boolean).join(" ");
   const pendingAp = getPendingApprovals();
   const escCm = getEscalatedCommitments();
 
-  if (!chrono.length && !state.pendingTalk) {
+  if (!chrono.length && !pending) {
     const hour = new Date().getHours();
     const greet = hour < 5 ? "お疲れさまです" : hour < 11 ? "おはようございます" : hour < 18 ? "こんにちは" : "こんばんは";
     col.innerHTML = `
@@ -2822,7 +3002,11 @@ function renderMuseChat() {
       html += `<div class="h-time-sep">${esc(label)}</div>`;
       lastBucket = bucket;
     }
-    const resp = t.response || (t.error ? `エラー: ${t.error}` : "");
+    const resp = t.response || "";
+    const receipt = t.history_saved === false ? "履歴未保存 · この返答をコピーしてから管理画面で確認してください。再送は不要です。"
+      : t.kind === "proposed" ? "配信前の提案 · 配信結果は未確認です。"
+      : t.kind === "failed" ? talkFailure(t.error)
+      : t.kind === "received" ? "受付済み · 結果はまだ確認できません。再送前にタスクを確認してください。" : "";
     const tools = t.tool_calls || [];
     const showSubj = (cur === "*" || cur === "all") && t.subject;
     const toolHtml = tools.length
@@ -2837,6 +3021,7 @@ function renderMuseChat() {
 
     html += `<div class="h-msg-row">
       ${t.message ? `<div class="h-msg-user-wrap"><div class="h-bubble-user">${esc(t.message)}</div></div>` : ""}
+      ${receipt ? `<div class="h-receipt" role="status">${esc(receipt)} ${esc(t.task_id || "")}</div>` : ""}
       ${resp ? `<div class="h-msg-agent-wrap"><div class="h-bubble-agent">
         <div class="m-md">${renderMd(resp)}</div>
         ${toolHtml}
@@ -2857,7 +3042,7 @@ function renderMuseChat() {
       escCm.map(renderEscalatedCardHtml).join("") + `</div>`;
   }
 
-  if (state.pendingTalk) {
+  if (pending) {
     html += `<div class="h-msg-row">
       <div class="h-msg-user-wrap"><div class="h-bubble-user">${esc(state.pendingTalk.message)}</div></div>
       <div class="h-msg-agent-wrap"><div class="h-bubble-agent" style="color:var(--m-muted)">
@@ -2917,7 +3102,7 @@ function renderMuseFeed() {
       ? "バックグラウンドで新しい記事を執筆しています…"
       : nextStr
         ? `澪があなた向けに書く個人新聞 · 次回生成の目安 ${nextStr}${museTag}`
-        : `澪があなた向けに書く個人新聞${museTag}`;
+        : `澪があなた向けに書く個人新聞${f.manual_only ? " · 手動生成" : ""}${museTag}`;
   }
 
   // Header actions: after brief is edited, show brief edit UI in header (no search input in Feed header!)
@@ -3166,7 +3351,7 @@ function openBriefModal() {
   const cur = (state.feed && state.feed.brief) || "";
   openModal(`
     <h3>執筆ブリーフを編集</h3>
-    <p style="margin:0 0 10px;font-size:13px;color:var(--m-muted)">1つの平文プロンプトで、澪が書く個人新聞のテーマやトーンを指定します。内容を変更して保存すると即座に新規記事が1本バックグラウンド生成されます（同じ文面の再保存では何も起きません）。</p>
+    <p style="margin:0 0 10px;font-size:13px;color:var(--m-muted)">澪が書く個人新聞のテーマやトーンを指定します。${state.feed?.manual_only ? "手動生成のため、保存しても記事の生成は始まりません。" : "内容が変わると新規記事の生成を予約します。"}</p>
     <label class="m-label" for="fbText">ブリーフ</label>
     <textarea class="m-textarea" id="fbText" rows="6" placeholder="例:&#10;- AIエージェントの最新実装と安全性研究を優先&#10;- Obsidian の進行中プロジェクトに関係する一次情報&#10;- 暗号資産の話題は減らし、F1 と建築デザインを増やす">${esc(cur)}</textarea>
     <div id="fbErr" style="color:var(--m-bad);font-size:12.5px;margin-top:6px"></div>
@@ -3182,7 +3367,8 @@ function openBriefModal() {
     try {
       const res = await post("/v1/feed", { action: "update_brief", brief: text });
       closeModal();
-      showToast(res.changed ? "ブリーフを保存し、新規記事の生成を開始しました" : "変更はありませんでした");
+      showToast(!res.changed ? "変更はありませんでした" : res.queued
+        ? "保存し、記事の生成を予約しました" : "保存しました。記事の生成は予約していません");
       await loadFeed();
       renderMuseFeed();
     } catch (e) { $("fbErr").textContent = String(e.message || e); $("fbSave").disabled = false; }
@@ -3925,12 +4111,19 @@ function openMuseBackupModal() {
 /* Wire Muse Interactions */
 const autoResize = el => { el.style.height = "auto"; el.style.height = Math.min(180, el.scrollHeight) + "px"; };
 $("hChatInput").addEventListener("input", e => autoResize(e.target));
-$("hChatSend").onclick = async () => {
-  const txt = $("hChatInput").value;
-  if (!txt.trim()) return;
-  $("hChatInput").value = ""; autoResize($("hChatInput"));
-  await sendMessageToMio(txt);
-};
+async function submitDraft(id) {
+  const input = $(id), text = input.value, subject = cfg.subject;
+  if (!text.trim() || state.talkBusy) return;
+  if (await sendMessageToMio(text)) {
+    state.drafts.delete(subject + ":" + id);
+    if (subject === cfg.subject && input.value === text) {
+      input.value = "";
+      if (id === "hChatInput") autoResize(input);
+    }
+  }
+  if (subject === cfg.subject) input.focus();
+}
+$("hChatSend").onclick = () => submitDraft("hChatInput");
 $("hChatInput").addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); $("hChatSend").click(); }
 });
@@ -4254,16 +4447,17 @@ function renderTaskDetail() {
   wrap.querySelectorAll("[data-jump]").forEach(a => { a.onclick = e => { e.preventDefault(); state.selectedTaskId = a.dataset.jump; renderTasks(); }; });
 }
 function renderThoughts() {
-  const turns = state.turns || [], needle = ($("thoughtsFilter").value || "").trim().toLowerCase();
+  const turns = visibleTurns(), needle = ($("thoughtsFilter").value || "").trim().toLowerCase();
   const filtered = needle ? turns.filter(t => `${t.subject || ""} ${t.message || ""} ${t.response || ""} ${(t.tool_calls || []).map(x => x.name || "").join(" ")}`.toLowerCase().includes(needle)) : turns;
   $("thoughtsCount").textContent = `${filtered.length}/${turns.length} turns`;
-  const pendingHtml = state.pendingTalk ? `<div class="turn pending"><div class="turn-head">${channelPill(state.pendingTalk.subject)}<span class="pill">${esc(state.pendingTalk.subject)}</span><span class="pill accent">応答待ち…</span></div><div class="msg">${esc(state.pendingTalk.message)}</div><div class="resp muted">考え中…</div></div>` : "";
+  const pendingHtml = matchesThread(state.pendingTalk) ? `<div class="turn pending"><div class="turn-head">${channelPill(state.pendingTalk.subject)}<span class="pill">${esc(state.pendingTalk.subject)}</span><span class="pill accent">応答待ち…</span></div><div class="msg">${esc(state.pendingTalk.message)}</div><div class="resp muted">考え中…</div></div>` : "";
   $("thoughts").innerHTML = pendingHtml + (filtered.length ? filtered.map((t, idx) => {
     const r = t.route || {}, resp = t.response || (t.error ? "⚠ " + t.error : ""), key = t.task_id || `${t.ts || idx}`;
     const expanded = state.expandedTurns.has(key), longResp = resp && String(resp).length > 520;
     const shownResp = (!longResp || expanded) ? String(resp) : String(resp).slice(0, 520) + "…";
     const tools = t.tool_calls || [];
     const pills = [
+      t.history_saved === false ? pill("履歴未保存", "warn") : "",
       t.kind && t.kind !== "answered" ? pill(t.kind, "warn") : "",
       r.tier ? pill(`${r.tier}${r.model ? "/" + r.model : ""}`, r.tier === "hai" ? "warn" : "ok") : "",
       r.billing ? pill(r.billing, r.billing === "metered" ? "warn" : "ok") : "",
@@ -4271,7 +4465,7 @@ function renderThoughts() {
       t.latency_ms ? pill(`${(t.latency_ms / 1000).toFixed(1)}s`) : "",
       ...tools.map(tc => pill(`🔧 ${String(tc.name || "?").replace(/^mcp__/, "").replace(/__/g, "/")}`, tc.ok === false ? "bad" : "violet")),
     ].filter(Boolean).join("");
-    return `<div class="turn"><div class="turn-head">${channelPill(t.subject)}${t.subject ? `<span class="pill">${esc(t.subject)}</span>` : ""}<span class="small muted mono">${esc(fmtT(t.ts))} (${esc(ago(t.ts))})</span><span class="spacer"></span>${resp ? `<button class="small-btn" data-copy-turn="${idx}">📋 コピー</button>` : ""}</div>
+    return `<div class="turn"><div class="turn-head">${channelPill(t.subject)}${t.subject ? `<span class="pill">${esc(t.subject)}</span>` : ""}<span class="small muted mono">${esc(fmtT(t.ts))} (${esc(ago(t.ts))})</span><span class="spacer"></span>${t.response ? `<button class="small-btn" data-copy-turn="${idx}">📋 コピー</button>` : ""}</div>
       <div class="msg">${esc(t.message || "")}</div>${resp ? `<div class="resp">${esc(shownResp)}</div>` : ""}
       ${longResp ? `<button class="small-btn" style="margin-top:4px" data-exp-turn="${esc(key)}">${expanded ? "折りたたむ" : "全文を表示 (" + String(resp).length + " chars)"}</button>` : ""}
       <div class="meta">${pills}</div>${tools.length ? `<details style="margin-top:4px"><summary>tool calls (${tools.length})</summary><pre>${esc(JSON.stringify(tools, null, 2))}</pre></details>` : ""}</div>`;
@@ -4279,7 +4473,7 @@ function renderThoughts() {
   $("thoughts").querySelectorAll("[data-copy-turn]").forEach(btn => { btn.onclick = () => { const t = filtered[Number(btn.dataset.copyTurn)]; if (t) copyText(t.response || t.message || "", btn); }; });
   $("thoughts").querySelectorAll("[data-exp-turn]").forEach(btn => { btn.onclick = () => { const k = btn.dataset.expTurn; if (state.expandedTurns.has(k)) state.expandedTurns.delete(k); else state.expandedTurns.add(k); renderThoughts(); }; });
 }
-$("talkSend").onclick = async () => { const txt = $("talkInput").value; if (!txt.trim()) return; const ok = await sendMessageToMio(txt); if (ok) $("talkInput").value = ""; };
+$("talkSend").onclick = () => submitDraft("talkInput");
 $("talkInput").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); $("talkSend").click(); } });
 function renderAgents() {
   const p = state.agentsPanel;
@@ -4325,7 +4519,11 @@ function renderAgents() {
   if ($("agClose")) $("agClose").onclick = () => { state.selectedAgentId = null; renderAgents(); };
 }
 function renderMemory() {
-  const d = state.memory; if (!d) return;
+  const d = state.memory;
+  if (!d) {
+    for (const id of ["memorySummary","memoryOverview","memoryRecords","proposals"]) $(id).textContent = "";
+    return;
+  }
   const dom = d.domains || {}, ep = dom.episodic || {}, rel = dom.relationship || {}, fields = (d.self_model && d.self_model.fields) || {};
   const selfCount = Object.values(fields).reduce((a, x) => a + (Array.isArray(x) ? x.length : 0), 0);
   const wb = d.memory_writeback || {}, proj = d.self_projection || {};
@@ -4392,16 +4590,20 @@ async function refresh() {
   const t0 = Date.now();
   $("conn").className = "dot warn";
   await Promise.allSettled([
-    loadNode(),
+    loadNode().then(async node => {
+      if (!node) return;
+      const checks = [];
+      if (node.services?.agents !== false) checks.push(loadAgents());
+      else { state.agentsPanel = null; renderAgents(); setErr("agentsErr"); }
+      if (node.services?.dialogue !== false) checks.push(loadMemory(), loadSelfNotes());
+      await Promise.allSettled(checks);
+    }),
     loadTasks(),
     loadCommitments(),
     loadApprovals(),
     loadToolsCatalog(),
     loadFeed(),
     loadThoughts(),
-    loadAgents(),
-    loadMemory(),
-    loadSelfNotes(),
   ]);
   const ok = !$("nodeErr").textContent;
   $("conn").className = "dot " + (ok ? "ok" : "bad");

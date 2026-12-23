@@ -48,18 +48,22 @@ pub enum RemoteCommand {
 pub enum RemoteEvent {
     Connected {
         url: String,
-        history: Vec<Value>,
     },
     History {
         subject: String,
         subjects: Vec<String>,
         turns: Vec<Value>,
+        warning: Option<&'static str>,
     },
     Memory {
+        subject: String,
         memory: Option<Value>,
         self_notes: Option<Value>,
     },
-    Reply(Value),
+    Reply {
+        subject: String,
+        result: Result<Value, String>,
+    },
     Status(Value),
     Approvals(Vec<Value>),
     Tools(Value),
@@ -86,9 +90,49 @@ pub fn spawn(config: RemoteConfig) -> (Sender<RemoteCommand>, Receiver<RemoteEve
     (command_tx, event_rx)
 }
 
+pub fn receipt_notice(turn: &Value) -> Option<&'static str> {
+    if turn["history_saved"] == false {
+        return Some("履歴未保存。返答を控え、再送前にタスクと保存先を確認してください。");
+    }
+    match turn["kind"].as_str()? {
+        "received" => Some("受付済み。結果は未確認です。再送前にタスクを確認してください。"),
+        "failed" => Some("応答に失敗しました。再送前にタスクを確認してください。"),
+        "proposed" => Some("配信前の提案。配信結果は未確認です。"),
+        _ => None,
+    }
+}
+
+fn history_event(subject: String, result: Result<Value, String>) -> RemoteEvent {
+    let warning = match &result {
+        Err(_) => Some("履歴を取得できませんでした。接続と保存先を確認してください。"),
+        Ok(doc) if doc["partial"] == true => Some("一部の履歴を読み込めませんでした。"),
+        _ => None,
+    };
+    let mut doc = result.unwrap_or_default();
+    let subjects = doc["subjects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let turns = doc
+        .get_mut("turns")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    RemoteEvent::History {
+        subject,
+        subjects,
+        turns,
+        warning,
+    }
+}
+
 fn refresh(url: &str, token: Option<&str>, events: &Sender<RemoteEvent>) -> bool {
+    let mut agents_enabled = true;
     match crate::status::fetch(url, token) {
         Ok(status) => {
+            agents_enabled = status["services"]["agents"] != false;
             if events.send(RemoteEvent::Status(status)).is_err() {
                 return false;
             }
@@ -104,10 +148,14 @@ fn refresh(url: &str, token: Option<&str>, events: &Sender<RemoteEvent>) -> bool
     }
     // Task plane: a 404 means this node has none; other failures are
     // transient and keep the last panel (status errors already surface).
-    let panel = match client::agents(url, token, &serde_json::json!({"action": "panel"})) {
-        Ok(panel) => Some(panel),
-        Err(e) if e.starts_with("HTTP 404") => Some(Value::Null),
-        Err(_) => None,
+    let panel = if agents_enabled {
+        match client::agents(url, token, &serde_json::json!({"action": "panel"})) {
+            Ok(panel) => Some(panel),
+            Err(e) if e.starts_with("HTTP 404") => Some(Value::Null),
+            Err(_) => None,
+        }
+    } else {
+        Some(Value::Null)
     };
     if let Some(panel) = panel
         && events.send(RemoteEvent::Agents(panel)).is_err()
@@ -130,7 +178,11 @@ fn refresh_memory(
     let memory = client::memory(url, token, mem_subject, 48).ok();
     let self_notes = client::self_notes(url, token, 20).ok();
     events
-        .send(RemoteEvent::Memory { memory, self_notes })
+        .send(RemoteEvent::Memory {
+            subject: subject.to_owned(),
+            memory,
+            self_notes,
+        })
         .is_ok()
 }
 
@@ -148,30 +200,15 @@ fn run(config: RemoteConfig, commands: Receiver<RemoteCommand>, events: Sender<R
         }
     };
     let subject_state = Arc::new(Mutex::new(config.subject.clone()));
-    let history_doc =
-        client::history_full(&url, token.as_deref(), &config.subject, 60).unwrap_or(Value::Null);
-    let history = history_doc["turns"].as_array().cloned().unwrap_or_default();
-    let subjects: Vec<String> = history_doc["subjects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
+    let history = client::history_full(&url, token.as_deref(), &config.subject, 60);
     if events
-        .send(RemoteEvent::Connected {
-            url: url.clone(),
-            history: history.clone(),
-        })
+        .send(RemoteEvent::Connected { url: url.clone() })
         .is_err()
     {
         return;
     }
     if events
-        .send(RemoteEvent::History {
-            subject: config.subject.clone(),
-            subjects,
-            turns: history,
-        })
+        .send(history_event(config.subject.clone(), history))
         .is_err()
     {
         return;
@@ -234,23 +271,17 @@ fn run(config: RemoteConfig, commands: Receiver<RemoteCommand>, events: Sender<R
 
     // Turns run one at a time on their own thread so decisions and refreshes
     // are never queued behind a slow reply.
-    let (turn_tx, turn_rx) = mpsc::channel::<String>();
+    // Capture the destination when the command is dequeued, before the
+    // next SwitchSubject can change it. Never look it up on the turn thread.
+    let (turn_tx, turn_rx) = mpsc::channel::<(String, String)>();
     {
-        let (url, token, events, subject_state) = (
-            url.clone(),
-            token.clone(),
-            events.clone(),
-            Arc::clone(&subject_state),
-        );
+        let (url, token, events) = (url.clone(), token.clone(), events.clone());
         let _ = thread::Builder::new()
             .name("kamimusuhi-turn".to_owned())
             .spawn(move || {
-                while let Ok(text) = turn_rx.recv() {
-                    let subj = current_subject(&subject_state);
-                    let event = match client::talk(&url, token.as_deref(), &subj, &text) {
-                        Ok(reply) => RemoteEvent::Reply(reply),
-                        Err(e) => RemoteEvent::Error(format!("応答に失敗しました: {e}")),
-                    };
+                while let Ok((subject, text)) = turn_rx.recv() {
+                    let result = client::talk(&url, token.as_deref(), &subject, &text);
+                    let event = RemoteEvent::Reply { subject, result };
                     if events.send(event).is_err() {
                         break;
                     }
@@ -266,7 +297,10 @@ fn run(config: RemoteConfig, commands: Receiver<RemoteCommand>, events: Sender<R
         match command {
             RemoteCommand::Shutdown => break,
             RemoteCommand::Send { text } => {
-                if turn_tx.send(text).is_err() {
+                if turn_tx
+                    .send((current_subject(&subject_state), text))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -277,26 +311,8 @@ fn run(config: RemoteConfig, commands: Receiver<RemoteCommand>, events: Sender<R
                 }
                 let (url, token, events) = (url.clone(), token.clone(), events.clone());
                 thread::spawn(move || {
-                    match client::history_full(&url, token.as_deref(), &new_subject, 60) {
-                        Ok(doc) => {
-                            let turns = doc["turns"].as_array().cloned().unwrap_or_default();
-                            let subjects = doc["subjects"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|v| v.as_str().map(str::to_owned))
-                                .collect();
-                            let _ = events.send(RemoteEvent::History {
-                                subject: new_subject.clone(),
-                                subjects,
-                                turns,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = events
-                                .send(RemoteEvent::Error(format!("履歴の切替に失敗しました: {e}")));
-                        }
-                    }
+                    let result = client::history_full(&url, token.as_deref(), &new_subject, 60);
+                    let _ = events.send(history_event(new_subject.clone(), result));
                     let _ = refresh_memory(&url, token.as_deref(), &new_subject, &events);
                 });
             }
@@ -363,4 +379,32 @@ fn run(config: RemoteConfig, commands: Receiver<RemoteCommand>, events: Sender<R
         }
     }
     stop.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn missing_partial_and_empty_histories_are_distinguishable() {
+        for (result, expected, count) in [
+            (Err("down".to_owned()), true, 0),
+            (Ok(json!({"turns":[{}],"partial":true})), true, 1),
+            (Ok(json!({"turns":[]})), false, 0),
+        ] {
+            let RemoteEvent::History {
+                subject,
+                turns,
+                warning,
+                ..
+            } = history_event("reader".into(), result)
+            else {
+                unreachable!()
+            };
+            assert_eq!(subject, "reader");
+            assert_eq!(warning.is_some(), expected);
+            assert_eq!(turns.len(), count);
+        }
+    }
 }

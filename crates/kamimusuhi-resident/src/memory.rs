@@ -9,10 +9,9 @@
 //! cannot open a store per request.
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use kamimusuhi_runtime::{Runtime, RuntimeOptions};
+use kamimusuhi_runtime::Runtime;
 use serde_json::{Value, json};
 
 use crate::state::Shared;
@@ -24,14 +23,28 @@ const CACHE_TTL: Duration = Duration::from_secs(20);
 /// A wedged store open must not pin an HTTP thread.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Last (cache key, fetched-at, body) — one slot is enough; viewers asking
-/// for different subjects simply miss the cache.
-static CACHE: Mutex<Option<(String, Instant, Value)>> = Mutex::new(None);
+/// Scope each cached answer to one resident. An in-flight read that started
+/// before a dialogue turn finished must not repopulate the invalidated slot.
+#[derive(Default)]
+pub(crate) struct ReportCache {
+    version: u64,
+    last: Option<(String, Instant, Value)>,
+}
+
+impl ReportCache {
+    pub(crate) fn invalidate(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        self.last = None;
+    }
+}
 
 /// Why a read-only runtime report produced no value.
 pub(crate) enum ReportFailure {
     /// The deadline passed before anything produced a report.
     TimedOut,
+    /// Failed to open or query the read-only snapshot. Do not fall back
+    /// to a writable runtime on errors such as an incompatible schema.
+    Snapshot,
     /// A child ran but produced no report; the caller classifies why.
     Child(CommandOutput),
 }
@@ -54,16 +67,11 @@ pub(crate) fn read_report(
     {
         let dir = dir.to_path_buf();
         let in_process = crate::util::call_with_timeout(timeout, move || {
-            let runtime = Runtime::open(dir, RuntimeOptions::default()).ok()?;
-            let value = report(&runtime);
-            runtime.stopping();
-            value
+            Runtime::with_read_snapshot(&dir, report).ok().flatten()
         });
-        match in_process {
-            Some(Some(value)) => return Ok(value),
-            Some(None) => {} // open/report failed: keep the child's error shape
-            None => return Err(ReportFailure::TimedOut),
-        }
+        return in_process
+            .ok_or(ReportFailure::TimedOut)?
+            .ok_or(ReportFailure::Snapshot);
     }
     let Some(output) =
         crate::util::run_with_timeout_env(&binary.to_string_lossy(), args, &[], timeout)
@@ -93,14 +101,14 @@ pub fn memory(shared: &Shared, request: &Value) -> (u16, Value) {
             json!({"error": "memory is served by the continuity node"}),
         );
     };
+    if !request.is_object() || request.get("subject").is_some_and(|s| !s.is_string()) {
+        return (400, json!({"error": "subject must be text"}));
+    }
     let subject = request["subject"].as_str().map(str::to_owned);
     if let Some(subject) = subject.as_deref()
         && !crate::dialogue::valid_subject(subject)
     {
-        return (
-            400,
-            json!({"error": "subject must be 1-64 chars of [A-Za-z0-9._-]"}),
-        );
+        return (400, json!({"error": crate::dialogue::SUBJECT_ERROR}));
     }
     let limit =
         usize::try_from(request["limit"].as_u64().unwrap_or(24).clamp(1, 200)).unwrap_or(24);
@@ -111,15 +119,19 @@ pub fn memory(shared: &Shared, request: &Value) -> (u16, Value) {
         );
     }
     let key = format!("{}\x1f{limit}", subject.as_deref().unwrap_or(""));
-    {
-        let cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((cached_key, at, body)) = cache.as_ref()
+    let version = {
+        let cache = shared
+            .memory_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some((cached_key, at, body)) = cache.last.as_ref()
             && *cached_key == key
             && at.elapsed() < CACHE_TTL
         {
             return (200, body.clone());
         }
-    }
+        cache.version
+    };
     let dir = config.dir.to_string_lossy().into_owned();
     let limit_arg = limit.to_string();
     let mut args = vec![
@@ -156,17 +168,17 @@ pub fn memory(shared: &Shared, request: &Value) -> (u16, Value) {
                 json!({"error": "memory report timed out or could not start"}),
             );
         }
-        Err(ReportFailure::Child(output)) => {
-            let tail: Vec<&str> = output.stderr.lines().rev().take(5).collect();
-            let tail: Vec<String> = tail.into_iter().rev().map(str::to_owned).collect();
-            return (
-                502,
-                json!({"error": "memory report failed", "stderr_tail": tail}),
-            );
+        Err(ReportFailure::Snapshot | ReportFailure::Child(_)) => {
+            return (502, json!({"error": "memory report failed"}));
         }
     };
     report["cached_for_secs"] = json!(CACHE_TTL.as_secs());
-    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    *cache = Some((key, Instant::now(), report.clone()));
+    let mut cache = shared
+        .memory_cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if cache.version == version {
+        cache.last = Some((key, Instant::now(), report.clone()));
+    }
     (200, report)
 }

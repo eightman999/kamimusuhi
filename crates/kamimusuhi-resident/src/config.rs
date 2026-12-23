@@ -109,6 +109,13 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeedConfig {
+    /// No timer or automatic generation on a brief edit. Explicit requests
+    /// remain available. Older configurations keep their scheduled feed.
+    #[serde(default)]
+    pub manual_only: bool,
+    /// Avoid even looking for local mounts or asking peers for backups.
+    #[serde(default)]
+    pub disable_muse_backup: bool,
     /// Optional paths to Muse memory backups on NAS or local disk. Each entry
     /// may point to a `.tar.gz` archive, a directory containing `latest.tar.gz`,
     /// or an extracted backup directory (`MEMORY.md` / `USER.md` / `memory/`).
@@ -1427,7 +1434,7 @@ pub struct LibraryConfig {
 }
 
 /// Dialogue with the individual itself (Persona Core + memory), served by
-/// running `kamimusuhi-runtime talk` against the canonical runtime directory.
+/// reusing subject-scoped `kamimusuhi-runtime chat --quiet` processes.
 /// Only the continuity node, which owns that directory, enables this.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1560,6 +1567,23 @@ impl Config {
         if !id_ok(&self.node.id) {
             return Err("node.id must be 1-64 chars of [A-Za-z0-9_-]".to_owned());
         }
+        // Check syntax without resolving DNS or opening a socket. Port 0
+        // remains valid for callers requesting an ephemeral listener.
+        if self.node.listen.parse::<std::net::SocketAddr>().is_err()
+            && !self
+                .node
+                .listen
+                .rsplit_once(':')
+                .is_some_and(|(host, port)| {
+                    !host.is_empty()
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+                        && port.parse::<u16>().is_ok()
+                })
+        {
+            return Err("node.listen must be host:port or [IPv6]:port".to_owned());
+        }
         if !self.paths.root.is_absolute() {
             return Err("paths.root must be absolute".to_owned());
         }
@@ -1584,6 +1608,16 @@ impl Config {
             }
             kamimusuhi_resource_http::Endpoint::parse(&tier.base_url, "/chat/completions")
                 .map_err(|e| format!("tier {}: {e}", tier.name))?;
+            if tier.model.trim().is_empty() || tier.model.chars().any(char::is_control) {
+                return Err(format!("tier {}: invalid model id", tier.name));
+            }
+            if tier
+                .auth_env
+                .as_deref()
+                .is_some_and(|s| s.trim().is_empty() || s.contains(['=', '\0']))
+            {
+                return Err(format!("tier {}: invalid auth_env name", tier.name));
+            }
             if tier.timeout_secs == 0 || tier.probe_interval_secs == 0 {
                 return Err(format!("tier {}: intervals must be positive", tier.name));
             }
@@ -1815,12 +1849,23 @@ impl Config {
                 }
             }
         }
-        if self
-            .dialogue
-            .as_ref()
-            .is_some_and(|d| d.max_concurrent == 0)
-        {
-            return Err("dialogue.max_concurrent must be positive".to_owned());
+        if let Some(d) = &self.dialogue {
+            if d.max_concurrent == 0 || d.timeout_secs == 0 {
+                return Err("dialogue.max_concurrent and timeout_secs must be positive".to_owned());
+            }
+            if d.dir.as_os_str().is_empty() || d.runtime_binary.as_os_str().is_empty() {
+                return Err("dialogue.dir and runtime_binary must be specified".to_owned());
+            }
+            if d.privacy
+                .replace('-', "_")
+                .parse::<kamimusuhi_core::routing::PrivacyConstraint>()
+                .is_err()
+            {
+                return Err(
+                    "dialogue.privacy must be local-only, no-external-service or unconstrained"
+                        .to_owned(),
+                );
+            }
         }
         let cm = &self.commitments;
         if cm.enabled
@@ -1875,6 +1920,37 @@ impl Config {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn validates_local_listener_tier_and_dialogue_before_boot() {
+        let sample = json!({
+            "node":{"id":"test","role":"continuity","listen":"[::1]:7860"},
+            "paths":{"root":"/test"},
+            "tiers":[{"name":"local","model":"local-test","base_url":"http://127.0.0.1:11434/v1","billing":"local"}],
+            "dialogue":{"dir":"/test/data","runtime_binary":"/test/bin","privacy":"local-only"}
+        });
+        let parse = |raw| serde_json::from_value::<Config>(raw).unwrap().validate();
+        parse(sample.clone()).unwrap();
+        for (field, value) in [
+            ("/node/listen", json!("http://localhost:90")),
+            ("/node/listen", json!("localhost:65536")),
+            ("/node/listen", json!(":80")),
+            ("/tiers/0/model", json!("  ")),
+            ("/dialogue/dir", json!("")),
+            ("/dialogue/runtime_binary", json!("")),
+            ("/dialogue/privacy", json!("internet")),
+        ] {
+            let mut raw = sample.clone();
+            *raw.pointer_mut(field).unwrap() = value;
+            assert!(parse(raw).is_err(), "should reject {field}");
+        }
+        let mut raw = sample;
+        raw["node"]["listen"] = json!("localhost:0");
+        raw["dialogue"]["privacy"] = json!("no_external_service");
+        parse(raw.clone()).unwrap();
+        raw["dialogue"]["timeout_secs"] = json!(0);
+        assert!(parse(raw).is_err());
+    }
 
     #[test]
     fn provider_capacity_and_tiers_accept_pre_wave8_shapes() {

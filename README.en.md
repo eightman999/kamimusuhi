@@ -1,16 +1,72 @@
+![Kamimusuhi](./.github/banner.svg)
+
 # Kamimusuhi / かみむすび
 
 [Mio's 3D stage and authoring tools (Japanese)](./scripts/mio_humanoit/README.md)
 
-[日本語](./README.md) | **English (this page)**
+[日本語](./README.md) · **English** · [Wiki (Japanese)](./deepwiki/README.md) · [HTTP and CLI](./deepwiki/03-api-reference.md) · [V1 checklist](./deepwiki/11-v1-readiness.md)
 
-**Kamimusuhi** is an experimental architecture for a **persistent, developing artificial cognitive individual / information-space artificial lifeform** that is not confined to one model and may place bounded sensory organs, cognitive organs, and compute resources on multiple computers.
+## A 30-second overview
 
-The goal is not a chatbot with a long system prompt. The goal is a system that can preserve **the same individual's self, history, relationships, authority, and lineage** across sessions, model changes, device changes, and inference infrastructure changes.
+**What survives when a process stops and a different model takes over?** Kamimusuhi is an experimental Rust and SQLite system for tracking identity, memories, evidence and authority across restarts. An *individual* is the continuing identity associated with a particular history of changes.
 
-The project is named after **Kamimusuhi-no-Kami (神産巣日神)**, one of the *Zōka Sanshin* in the Kojiki, using generation, relation, and continued formation as a project metaphor.
+Imagine telling an assistant that you like roasted green tea. Kamimusuhi records the source and checks a proposed change to memory. A later process can retrieve the accepted relationship record, identify its evidence and tell it apart from an external document. The first demo checks this example.
 
-> **Knowledge may live outside. Computation may live outside. Even powerful reasoning may be borrowed. But the question of who continues must not be delegated to an external service.**
+## Your first two minutes
+
+From the repository root, use Python 3.9 or later and Rust through `rustup`. The [pinned toolchain](./rust-toolchain.toml) is 1.92.0. Allow extra time for the initial dependency download and build.
+
+```bash
+python3 scripts/demo-local.py
+```
+
+The demo uses a temporary directory, two real binaries and a loopback HTTP fixture. It needs no API key, model download or second machine.
+
+1. **Handoff.** A new process switches from Fake A to Fake B and checks the individual ID, saved commit, relationship evidence and Library passage.
+2. **Dialogue.** After a resident restart, the same conversation receives its evidence-backed history. A different conversation stays isolated. A stateless fixture checks each request and returns scripted text.
+
+Look for `PASS  Temporary local demo complete.` Temporary data is cleaned up on exit. To try the browser interface, run `python3 scripts/demo-local.py --interactive` and open the printed URL. Press Ctrl+C to stop.
+
+## Use an existing local model
+
+The local provider must already serve OpenAI-compatible HTTP at `http://127.0.0.1:11434/v1`. Check `GET /v1/models` for the exact ID, set `MODEL` in your shell and choose a fresh directory. The demo above builds both executables. With Cargo's default target directory, run the following in the first terminal.
+
+```bash
+unset KAMIMUSUHI_LLM_PROVIDER
+K=./target/debug/kamimusuhi
+ROOT="$PWD/.local/my-local"
+export KAMIMUSUHI_CONFIG="$ROOT/config/resident.json"
+"$K" setup --root "$ROOT" --model "${MODEL:?Set MODEL to the local model id}" &&
+  "$K" doctor && "$K" serve
+```
+
+From the same repository in a second terminal, check three different paths.
+
+```bash
+K=./target/debug/kamimusuhi
+export KAMIMUSUHI_CONFIG="$PWD/.local/my-local/config/resident.json"
+"$K" status --json
+"$K" ask "Reply with OK"
+"$K" talk --subject local-user --json "I like roasted green tea."
+```
+
+`status` reports node health. `ask` exercises the model proxy. `talk` uses the individual's conversation and returns a task ID and `history_saved`. A false value means the reply arrived but the resident journal write failed. Save the reply and review the task before retrying. A subject separates conversations within one trusted node. It provides no access control.
+
+Open [chat](http://127.0.0.1:7860/) or the [operator dashboard](http://127.0.0.1:7860/admin). To resume, use the existing configuration with `doctor` and `serve`. Run `setup` only once. Review model or endpoint changes before accepting a new declaration. See the [quickstart](./deepwiki/02-quickstart.md) and [recovery guide](./deepwiki/09-operations.md).
+
+## Implementation scope
+
+The workspace version is **0.1.0**. The first V1 milestone covers a single machine, from creation through recovery.
+
+| Stage | Scope | Evidence |
+|---|---|---|
+| Automated | Continuity, writer fencing, typed memory, Library, HTTP dialogue and process restarts | [Store](./crates/kamimusuhi-store-sqlite/src) · [Demo](./scripts/demo-local.py) |
+| Implemented, environment-specific validation | Model quality, peer routing, approved tools, self-model updates, sleep and dream processing, external services | [Individual](./deepwiki/05-individual.md) · [Tools](./deepwiki/07-tasks-tools.md) · [Clients](./deepwiki/08-surfaces.md) |
+| Research goals | Long-term autonomy, continual weight updates and integrated perception and speech | [Specification](./spec.en.md) · [Research](./docs/README.md) |
+
+Run `bash scripts/ci-local.sh` to reproduce local checks. Scripted responses establish transport and persistence behavior. Model quality and production deployments require separate evidence.
+
+The project takes its name from Kamimusuhi-no-Kami (神産巣日神) in the Kojiki. The following sections describe research goals and design history.
 
 ## What we are trying to build
 
@@ -383,25 +439,11 @@ The continuity slice above is implemented and reproducible from a clean checkout
 
 This runs **two separate processes sequentially** against one runtime directory as a restart / handoff demo. Process B is handed nothing but the directory path — no transcript, no prompt buffer, no shared memory. It does not run as an independently acting peer of process A; instead it resumes the same lineage from canonical state and answers with a different cognitive resource.
 
-Step by step:
-
-```bash
-cargo run -p kamimusuhi-runtime -- init            --dir .local/demo --resource fake-a --seed 1
-cargo run -p kamimusuhi-runtime -- demo-continuity --dir .local/demo --phase first  --resource fake-a --seed 10
-cargo run -p kamimusuhi-runtime -- demo-continuity --dir .local/demo --phase resume --resource fake-b --seed 20
-cargo run -p kamimusuhi-runtime -- inspect         --dir .local/demo
-```
-
-`inspect` is read-only: it claims no writer epoch and changes no canonical row. The operational trace is written as JSONL to `.local/demo/trace.jsonl` and is a separate thing from the canonical audit inside the database.
+This script uses a new directory at `.local/demo` by default. To repeat it, pass a new path as the first argument. The operational trace lives beside the canonical SQLite database.
 
 ### Trying a real Persona Core
 
-The demo above runs on deterministic fixtures. To have an actual model speak:
-
-```bash
-# start any OpenAI-compatible endpoint (llama.cpp, Ollama, LM Studio), then
-./scripts/persona-smoke.sh http://127.0.0.1:11434/v1 llama3.2
-```
+Follow [Use an existing local model](#use-an-existing-local-model) for a fresh individual. The local setup registers the persona and routing declaration together. Changing either on an existing individual can require operator review.
 
 A Persona Core is what speaks as the individual; a cognitive resource is
 something a turn delegates a subtask to. They are separate namespaces —
@@ -420,34 +462,17 @@ For authentication, put the environment variable's *name*, not its value, in
 Legacy configurations without locality default to `external`, not an implicit
 permission to export under `local-only`.
 
-```bash
-# Reuse .local/demo from the demo above. Declare only an endpoint you control locally.
-cargo run -p kamimusuhi-runtime -- demo-continuity --dir .local/demo --phase resume \
-  --id-seed 30 --persona openai-compatible \
-  --persona-url http://127.0.0.1:11434/v1 --persona-model llama3.2 \
-  --persona-locality local-host --privacy local-only
-```
-
 `--persona-locality` accepts `local-host`, `local-network`, or `external`.
 It is an **operator declaration**, not measurement or attestation. Persist it
 as `persona.provider.locality` (`local_host`, etc.). Changing the Persona URL
 no longer inherits the old endpoint's credentials, private CA, or locality;
 configure these explicitly for the new destination.
 
-**Verification scope:** automated tests exercise scripted HTTP/TLS endpoints
-and real process boundaries, not an actual LLM server. Real-model smoke runs
-and capability/persona evaluations remain unrecorded. See the [audit](./docs/implementation/2026-09-10-spec-implementation-audit.md)
-for transport limits and the synchronous-DNS caveat.
+The [original transport audit](./docs/implementation/2026-09-10-spec-implementation-audit.md) records historical limits. Use the [current verification checklist](./deepwiki/11-v1-readiness.md) for this checkout.
 
-Tests and lints (GitHub Actions runs this same script):
+## Milestones
 
-```bash
-./scripts/ci-local.sh
-```
-
-## Status
-
-**Alpha — the v0.1 continuity slice is implemented.** The ten steps above are implemented in Rust + SQLite and covered by tests. Waves W0–W7:
+The original continuity slice included the following steps.
 
 - W0–W1: Cargo workspace; canonical continuity (single writer, atomic activation, writer fencing, restart recovery, failpoint coverage)
 - W2: canonical evidence and durable episodic/relationship memory; correction/supersession; domain separation
@@ -456,8 +481,6 @@ Tests and lints (GitHub Actions runs this same script):
 - W5: a real HTTP OpenAI-compatible adapter; timeout/retry/error classification; no stored secrets
 - W6: a deterministic cognitive-resource router (capability metadata, privacy constraints, reasoned decisions) and TLS via `rustls`
 - W7: Persona Core boundary hardening — an OpenAI-compatible backend, a typed input envelope, and external material kept separate from the final expression; privacy, transport, and attribution hardened on 2026-09-10
-
-Everything else remains design: Persona Core training, K-Nerve, persistent background cognition, sleep/dream, voice, multi-device embodiment, self-domain mutation, retention/deletion, K-Edge/K-Core. See [`docs/implementation/phase-1-implementation-result.md`](./docs/implementation/phase-1-implementation-result.md) (v0.1) and [`docs/implementation/phase-2-implementation-plan.md`](./docs/implementation/phase-2-implementation-plan.md) (W6), the [W7 result](./docs/implementation/w7-persona-core-plan.md), and the [2026-09-10 audit](./docs/implementation/2026-09-10-spec-implementation-audit.md) for demonstrated behavior and known limits.
 
 Recent design and research are continuously captured under `docs/`. External results, Kamimusuhi interpretations, design hypotheses, and future experiments are deliberately kept distinct.
 
@@ -480,4 +503,4 @@ Key documents:
 
 ## License
 
-MIT. See [`LICENSE`](./LICENSE).
+[MIT License](./LICENSE) · [Scope](./LICENSING.md) · [Third-party notices](./THIRD_PARTY_NOTICES.md) · [Sponsor @eightman999](https://github.com/sponsors/eightman999)

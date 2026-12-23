@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use kamimusuhi_core::continuity::ContinuityError;
-use kamimusuhi_core::ids::{IdGenerator, SchemaVersion};
-use kamimusuhi_core::time::Clock;
-use rusqlite::Connection;
+use kamimusuhi_core::continuity::{ContinuityError, ContinuityHead, ContinuityStore, Individual};
+use kamimusuhi_core::ids::{IdGenerator, RandomIdGenerator, SchemaVersion};
+use kamimusuhi_core::time::{Clock, Clocks};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::error::map_sqlite;
 use crate::failpoints::{Failpoint, FailpointHook};
@@ -53,6 +53,43 @@ impl fmt::Debug for SqliteStore {
 }
 
 impl SqliteStore {
+    /// Inspect a single-individual store without running migrations, creating
+    /// a database or claiming a writer epoch. Keep the normal recovery checks
+    /// in one SQLite snapshot, even when the resident is handling a turn.
+    pub fn inspect_continuity(
+        path: &Path,
+    ) -> Result<(Individual, ContinuityHead), ContinuityError> {
+        let snapshot = Self::open_read_snapshot(path)?;
+        let [individual] = snapshot.individuals()?[..] else {
+            return Err(ContinuityError::Corrupt {
+                detail: "expected exactly one individual".to_owned(),
+            });
+        };
+        let head = snapshot.load_head(individual.individual_id)?;
+        Ok((individual, head))
+    }
+
+    /// Hold one read transaction until this store is dropped. For short
+    /// reports only: a long-lived reader would delay WAL checkpointing.
+    pub fn open_read_snapshot(path: &Path) -> Result<Self, ContinuityError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(map_sqlite)?;
+        conn.execute_batch("BEGIN DEFERRED").map_err(map_sqlite)?;
+        let schema_version = migrations::current_version(&conn)?;
+        if schema_version != migrations::SUPPORTED_SCHEMA_VERSION {
+            return Err(ContinuityError::Backend {
+                message: "diagnostics require a database matching this build".to_owned(),
+            });
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+            clock: Clocks::system().wall,
+            ids: Arc::new(RandomIdGenerator),
+            schema_version,
+            failpoint_hook: None,
+        })
+    }
+
     /// Open (creating if needed) and migrate a database file.
     ///
     /// Fails closed if the file records a schema newer than this build, if the

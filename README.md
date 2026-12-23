@@ -1,60 +1,60 @@
-![Banner](./.github/banner.svg)
+![Kamimusuhi](./.github/banner.svg)
 
 # かみむすび / Kamimusuhi
 
-**日本語（本ページ）** | [English](./README.en.md) | [澪の 3D ステージと制作ツール](./scripts/mio_humanoit/README.md)
+[澪の3Dステージと制作ツール](./scripts/mio_humanoit/README.md)
 
-> **知識は外にあってよい。計算も外にあってよい。強い推論さえ借りてよい。だが「誰が続いているのか」だけは外部サービス任せにしない。**
+**日本語** · [English](./README.en.md) · [Wiki](./deepwiki/README.md) · [動かし方](./deepwiki/02-quickstart.md) · [API](./deepwiki/03-api-reference.md) · [V1 の確認項目](./deepwiki/11-v1-readiness.md)
 
-**かみむすび（Kamimusuhi）**は、モデルやハードウェアを交換しても同じ個体として継続する、**永続・分散型の人工認知アーキテクチャ**です。名称は『古事記』の造化三神の一柱・**神産巣日神（カミムスヒノカミ）**に由来します。
+## 30 秒でわかるかみむすび
 
-## 従来の LLM エージェントとの違い
+**プロセスを止めて、別のモデルにつなぎ直したとき、誰の、どの記憶が、何を根拠に残っているか。** かみむすびはこれを追跡するための、Rust と SQLite で作った実験的な対話システムです。ひと続きの ID、記録、変更の履歴を持つ主体を「個体」と呼びます。
 
-- **個体は context の外にいる** — セッション・プロセス・モデル・端末が変わっても、同じ `individual_id` と canonical head が復元されます。
-- **正本は原証拠、要約は派生** — 記憶・関係・Library は由来と domain を保った `typed proposal → Mutation Policy → Continuity Kernel` の atomic commit で更新されます。要約や索引は再生成可能な下流表現です。
-- **認知資源は借りるが、委譲は記録する** — 外部 LLM・検索・ツール・peer node の結果は `EXTERNAL_RESOURCE_RESULT` として由来付きで workspace に入り、個体の信念や自伝へ自動昇格しません。
+たとえば「ほうじ茶が好き」と伝えます。個体は発言の出典を残し、記憶の変更案を検査します。別のプロセスが起動したとき、採用された関係の記録と、外部資料から検索した情報を区別して取り出せます。この例を次のデモで検証できます。
 
-## 実装状況（2026-11 時点）
+## 最初の 2 分
 
-> 「実装済み」は Rust crate と自動テストで確認できる範囲のみを指します。実モデルの応答品質や fleet の自律性は保証対象外です。
-
-| 区分 | 範囲 | 根拠（crates / tests / docs） |
-| --- | --- | --- |
-| **Implemented** | canonical continuity（single writer / writer fencing / atomic activation / restart 復元）、evidence・episodic/relationship memory、provenance 付き Library、domain separation、deterministic cognitive resource router（privacy / cost guard）、TLS adapter、resident の OpenAI 互換 API・対話・peer 委譲・MCP / 承認・K-CORE 監督、Commitment Engine、Task Plane、intercom、CLI / TUI / Desktop / Discord / Slack 接続面 | `kamimusuhi-core`、`kamimusuhi-store-sqlite`、`kamimusuhi-resource-http`、`kamimusuhi-resident`、`kamimusuhi-runtime` と各 `tests/`（例: `crates/kamimusuhi-store-sqlite/tests/continuity_activation.rs`、`crates/kamimusuhi-resource-http/tests/tls_provider.rs`、`crates/kamimusuhi-resident/tests/node_delegation.rs`） |
-| **Experimental / in progress** | Persona Core の実モデル境界評価、K-Nerve / 学習器官（H0/R0/S0/T0/O0 は Shadow のみ）、C0 replay / activation gate、idle cognition / 背景自律、computational embodiment テレメトリ、承認付きコード自己改善、複数ノード fleet 運用 | `kamimusuhi-persona-http`、`kamimusuhi-runtime/src/{organs,c0,idle_cognition,self_improvement}.rs`、`kamimusuhi-runtime/tests/{c0_lane,idle_cognition_cli,self_improvement}.rs`、`docs/implementation/experimental-organ-integration.md`、`deploy/resident/README.md` |
-| **Planned / research direction** | Persona Core の学習・重み更新、sleep/dream の consolidation、self domain の mutation、retention/deletion の強制、音声・感覚・アクチュエータ、K-Edge / K-CORE の認知階層としての実装（現在は supervisor のみ）、multi-writer / split-brain 耐性、完全な自律性・人工生命 | `spec.md`、`architecture.md`、`docs/implementation/phase-1-implementation-result.md` の Known limits、`docs/` の研究記録（未実装） |
-
-## クイックスタート
+リポジトリのルートで、Rust を `rustup` で利用できる環境と Python 3.9 以降を用意します。[指定ツールチェーン](./rust-toolchain.toml) は Rust 1.92.0 です。初回の依存取得とビルドには別途時間がかかります。
 
 ```bash
-cargo test --workspace   # workspace 全体のテスト（CI と同一）
-kamimusuhi status        # 稼働中 resident の健全性確認（0=healthy / 1=degraded / 2=unreachable）
+python3 scripts/demo-local.py
 ```
 
-`kamimusuhi status` には常設ノード上の resident（設定と認証トークン）が必要です。fleet 構成は [`deploy/resident/README.md`](./deploy/resident/README.md) を参照してください。
+デモが一時領域に個体を作り、次の二つを照合します。API キー、実モデル、別の端末は不要です。
 
-## 研究上の狙い
+1. **記憶の引き継ぎ**　模擬資源 A から B へ切り替えても、同じ個体 ID、保存済みの変更、関係の証拠、Library の資料を参照できる。
+2. **対話の再開**　常駐サービスを再起動しても、同じ会話には根拠付きの履歴が入り、別の会話には混ざらない。推論先はこのリクエストに含まれる履歴だけを検査する固定応答サーバーです。
 
-長い system prompt を持つチャットボットではなく、次の要素を**由来・権限・系譜を壊さずに一つの発達する個体へ統合する**ことを目指しています。
+最後に `PASS  Temporary local demo complete.` と表示されたら正常終了です。一時データは終了時に片付けます。画面を触る場合は `python3 scripts/demo-local.py --interactive` を実行し、表示された URL を開きます。終了は Ctrl+C です。
 
-- 持続する自己モデルと自伝的履歴／人ごとに分離された関係モデル
-- 外部文書・Web・コード・DB からなる Library と、ローカル・外部 LLM や検索などの認知資源
-- 反射・背景認知・作業空間・可変深度の熟考、および睡眠・再生・統合・忘却・夢に相当するオフライン処理
-- 複数端末へ配置できる人工感覚系・音声運動系・認知器官と、自身の稼働計算資源を把握する computational embodiment
-- モデルやハードウェア交換を跨いで追跡可能な continuity lineage
+## 目的から選ぶ
 
-## 詳細ドキュメント
+| やりたいこと | 入口 | 確かめる点 |
+|---|---|---|
+| 自分の PC で個体と話す | [ローカルモデルの接続](./deepwiki/02-quickstart.md) | `setup` で新規作成し、`doctor` で事前確認。再開時は同じ設定で `serve` |
+| アプリから使う | [HTTP と CLI](./deepwiki/03-api-reference.md) | `ask` はモデルへの問い合わせ、`talk` は個体との一往復 |
+| 何を覚えたか調べる | [記憶と出典](./deepwiki/05-individual.md) | 原証拠、対話履歴、長期記憶、自己メモ、外部資料の違い |
+| 応答が返らない、履歴が見えない | [診断と復旧](./deepwiki/09-operations.md) | 保存先を保全し、受付・生成・保存のどこで止まったかを確認 |
+| 研究・実装に参加する | [全体図](./deepwiki/01-overview.md) · [検証手順](./deepwiki/11-v1-readiness.md) | `bash scripts/ci-local.sh` でローカル CI を再現 |
 
-本ページは要約版です。詳細仕様・履歴・実験記録の全文は [docs/README-full.md](docs/README-full.md) にまとめています。
+## どこまで動くか
 
-| 分野 | セクション |
-| --- | --- |
-| 概要・思想 | [何を作ろうとしているのか](docs/README-full.md#何を作ろうとしているのか) · [基本命題](docs/README-full.md#基本命題) · [現在の全体像](docs/README-full.md#現在の全体像) · [「一個体、多数の認知面」](docs/README-full.md#一個体多数の認知面) |
-| 記憶・認知 | [正典の証拠と「記憶」を分ける](docs/README-full.md#正典の証拠と記憶を分ける) · [メモリは一つの DB ではない](docs/README-full.md#メモリは一つの-db-ではない) · [Persona Core](docs/README-full.md#persona-core) · [反射・背景認知・熟考](docs/README-full.md#反射背景認知熟考) |
-| 身体・分散 | [人工感覚系と発話](docs/README-full.md#人工感覚系と発話) · [Computational Embodiment](docs/README-full.md#computational-embodiment) · [分散構成と個体境界](docs/README-full.md#分散構成と個体境界) · [実行・副作用も状態機械として扱う](docs/README-full.md#実行副作用も状態機械として扱う) |
-| 方針・原則 | [実装方針](docs/README-full.md#実装方針) · [科学的な節度](docs/README-full.md#科学的な節度) · [設計原則](docs/README-full.md#設計原則) · [コード自己改善と Web 操作](docs/README-full.md#コード自己改善とweb操作) |
-| 検証・状況 | [v0.1: 最初に証明すること](docs/README-full.md#v01-最初に証明すること) · [v0.1 demo を動かす](docs/README-full.md#v01-demo-を動かす) · [現在の状態](docs/README-full.md#現在の状態) · [License](docs/README-full.md#license) |
+現在のワークスペースは **0.1.0** です。V1 に向けた最初の検証対象を、1 台での作成、対話、記録、再起動、復旧に絞っています。
 
----
+| 段階 | 対象 | 根拠 |
+|---|---|---|
+| 自動検証 | 個体と更新履歴の復元、書き手の排他、根拠付き記憶、Library、ローカル HTTP 対話 | [継続性の実装](./crates/kamimusuhi-store-sqlite/src) · [再現デモ](./scripts/demo-local.py) |
+| 実装あり・条件別に検証 | 実モデルの応答品質、複数ノード、承認付きツール、自己モデル更新、睡眠・夢の処理、外部サービスとの接続 | [個体の仕組み](./deepwiki/05-individual.md) · [タスクと承認](./deepwiki/07-tasks-tools.md) · [接続面](./deepwiki/08-surfaces.md) |
+| 研究目標 | 長期の自律性、継続的な重み更新、多様な感覚・発話の統合 | [仕様](./spec.md) · [研究資料](./docs/README.md) |
 
-**Sponsor:** If this project is useful to you, consider [sponsoring @eightman999](https://github.com/sponsors/eightman999).
+モデルや送信先を変えると、個体の構成に関する再確認が必要になる場合があります。`subject` は会話を区別する名前です。ノードの操作権限を分離する機能はありません。初回はループバック限定で使い、個人情報を入力する前に [送信先と認証の境界](./deepwiki/04-resident.md) を確認してください。
+
+## 設計と資料
+
+- [日本語仕様](./spec.md) · [English specification](./spec.en.md) · [Architecture](./architecture.md)
+- [日本語の設計解説と開発履歴](./docs/README-full.md) · [最初の継続性実験](./docs/implementation/phase-1-implementation-result.md) · [検証記録](./docs/verification)
+- [常設ノードの構成資料](./deploy/resident/README.md) · [研究ノート索引](./docs/README.md)
+
+名前は『古事記』の神産巣日神に由来します。知識や計算を外部から借りながら、ひとつの個体の経験と権限の系譜を保つことが研究の軸です。
+
+[MIT License](./LICENSE) · [適用範囲](./LICENSING.md) · [第三者の権利表示](./THIRD_PARTY_NOTICES.md) · [Sponsor @eightman999](https://github.com/sponsors/eightman999)
