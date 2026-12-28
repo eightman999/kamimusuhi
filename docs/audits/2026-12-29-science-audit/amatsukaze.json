@@ -1,0 +1,217 @@
+{
+  "freeze_n": 98,
+  "missing": [
+    "crates/amatsukaze/src/avatar/glb.rs",
+    "crates/amatsukaze/src/avatar/mod.rs",
+    "crates/amatsukaze/src/avatar/motion.rs",
+    "crates/amatsukaze/src/avatar/parts.rs",
+    "crates/amatsukaze/src/avatar/publish.rs",
+    "crates/amatsukaze/src/avatar/viewer.rs",
+    "crates/amatsukaze/src/ui.rs",
+    "crates/amatsukaze/statements/Cargo.toml",
+    "crates/amatsukaze/statements/src/lib.rs",
+    "crates/amatsukaze/statements/src/selector.rs",
+    "crates/kamimusuhi-local/src/bin/check-docs.rs",
+    "crates/kamimusuhi-local/src/bin/demo-local/fixture.rs",
+    "crates/kamimusuhi-local/src/bin/demo-local/main.rs",
+    "crates/kamimusuhi-local/src/bin/demo-local/ui.rs",
+    "crates/kamimusuhi-local/src/browser.rs",
+    "crates/kamimusuhi-resident/Cargo.toml",
+    "crates/kamimusuhi-resident/src/research_tool.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/chain.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/documents.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/feed.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/mod.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/net.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/reports.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/tests.rs",
+    "crates/kamimusuhi-resident/src/research_tool/imozuru/watch.rs",
+    "crates/kamimusuhi-runtime/src/c0.rs",
+    "crates/kamimusuhi-runtime/src/dialogue.rs",
+    "crates/kamimusuhi-runtime/src/dialogue_recall.rs",
+    "crates/kamimusuhi-testkit/examples/native-peer/main.rs",
+    "crates/kamimusuhi-testkit/examples/native-peer/provider.rs",
+    "crates/kamimusuhi-testkit/examples/native-peer/rpc.rs",
+    "crates/kamimusuhi-testkit/src/lib.rs",
+    "scripts/check-docs",
+    "scripts/demo-local"
+  ],
+  "different": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/amatsukaze/Cargo.toml",
+    "crates/amatsukaze/build.rs",
+    "crates/amatsukaze/src/agent.rs",
+    "crates/amatsukaze/src/assets.rs",
+    "crates/amatsukaze/src/envelope.rs",
+    "crates/amatsukaze/src/evaluation.rs",
+    "crates/amatsukaze/src/main.rs",
+    "crates/amatsukaze/src/models.rs",
+    "crates/amatsukaze/src/retrieval.rs",
+    "crates/amatsukaze/src/rpc.rs",
+    "crates/amatsukaze/src/tokens.rs",
+    "crates/kamimusuhi-local/Cargo.toml",
+    "crates/kamimusuhi-local/src/lib.rs",
+    "crates/kamimusuhi-local/src/wire.rs",
+    "scripts/Amatsukaze.command",
+    "scripts/amatsukaze",
+    "scripts/ci-local.sh",
+    "scripts/fusion/lci.json",
+    "scripts/fusion/sources.lock.json"
+  ],
+  "audit": {
+    "sha": true,
+    "head_sha": true,
+    "fusion": {
+      "miss": 10,
+      "ok": 55,
+      "wrong": 7
+    },
+    "verified": {
+      "miss": 12,
+      "lost": 2,
+      "ok": 58,
+      "unknown": 22,
+      "exact": 20,
+      "paraphrase": 16,
+      "wrong": 2,
+      "fixed": 5
+    }
+  },
+  "blind": {
+    "sha": true,
+    "head_sha": true,
+    "fusion": {
+      "ok": 33,
+      "miss": 3
+    },
+    "verified": {
+      "ok": 30,
+      "exact": 12,
+      "miss": 6,
+      "lost": 3,
+      "unknown": 12,
+      "paraphrase": 6
+    }
+  },
+  "external": {
+    "sha": true,
+    "head_sha": true,
+    "fusion": {
+      "ok": 68,
+      "miss": 4
+    },
+    "verified": {
+      "ok": 67,
+      "exact": 23,
+      "paraphrase": 20,
+      "unknown": 24,
+      "miss": 5,
+      "lost": 1
+    }
+  },
+  "heldout": {
+    "sha": true,
+    "head_sha": true,
+    "fusion": {
+      "ok": 34,
+      "miss": 2
+    },
+    "verified": {
+      "ok": 33,
+      "exact": 12,
+      "paraphrase": 9,
+      "unknown": 12,
+      "miss": 3,
+      "lost": 1
+    }
+  },
+  "arms": {
+    "fusion": {
+      "miss": 19,
+      "ok": 190,
+      "wrong": 7
+    },
+    "fusion_unguarded": {
+      "ok": 169,
+      "wrong": 33,
+      "miss": 14
+    },
+    "lexical": {
+      "ok": 130,
+      "wrong": 11,
+      "miss": 75
+    },
+    "lexical_same_guard": {
+      "ok": 140,
+      "wrong": 0,
+      "miss": 76
+    },
+    "miidu": {
+      "ok": 131,
+      "wrong": 16,
+      "miss": 69
+    },
+    "miidu_multiview": {
+      "ok": 140,
+      "wrong": 20,
+      "miss": 56
+    },
+    "miidu_same_guard": {
+      "ok": 149,
+      "wrong": 2,
+      "miss": 65
+    },
+    "without_babelea": {
+      "ok": 183,
+      "wrong": 4,
+      "miss": 29
+    },
+    "without_miidu": {
+      "ok": 158,
+      "wrong": 2,
+      "miss": 56
+    },
+    "without_swarm": {
+      "ok": 183,
+      "wrong": 5,
+      "miss": 28
+    },
+    "verified": {
+      "miss": 26,
+      "lost": 7,
+      "ok": 188,
+      "unknown": 70,
+      "exact": 67,
+      "paraphrase": 51,
+      "wrong": 2,
+      "fixed": 5
+    }
+  },
+  "pair_stats": [
+    1,
+    28
+  ],
+  "native-conversation": {
+    "exact_cited": 24,
+    "paraphrase_miss": 10,
+    "paraphrase_cited": 14,
+    "unknown_withheld": 24
+  },
+  "baseline/native-conversation-v1": {
+    "exact_cited": 24,
+    "paraphrase_miss": 12,
+    "paraphrase_outside_recall": 2,
+    "paraphrase_cited": 10,
+    "unknown_withheld": 20,
+    "unknown_outside_recall": 4
+  },
+  "baseline/native-conversation-v2": {
+    "exact_cited": 24,
+    "paraphrase_miss": 9,
+    "paraphrase_cited": 14,
+    "paraphrase_outside_recall": 1,
+    "unknown_withheld": 21,
+    "unknown_outside_recall": 3
+  }
+}

@@ -250,7 +250,7 @@ Rüttgers et al., ICLR 2026:
 
 - https://proceedings.iclr.cc/paper_files/paper/2026/hash/6d8910336fe8a0eee83f2fa660347147-Abstract-Conference.html
 
-The work identifies training/scaling problems in the original parametrization and proposes a reparametrization. For binary inputs the authors report about 4x smaller model parameter size, up to 1.86x faster backward passes, and convergence in up to 8.5x fewer training steps in their experiments.
+The work identifies training/scaling problems in the original parametrization and proposes a reparametrization. For binary inputs the authors report about 4x smaller model parameter size and convergence in up to 8.5x fewer training steps in their experiments. In §5.5, the 80-layer, batch-size-one experiment reports 1.86x speedup for the backward pass and 1.11x for the forward pass. A latency budget for a deployed reflex would require measurements of the forward path on its target device.
 
 **Why it matters:** logic-gate learning is an active architecture/training problem rather than only a fixed 2022 curiosity.
 
@@ -268,7 +268,7 @@ DWN uses interconnected lookup tables rather than conventional weighted neurons.
 
 Review:
 
-- Lee & Abdul Halim, *Stochastic computing in convolutional neural network implementation: a review* (2021): https://pmc.ncbi.nlm.nih.gov/articles/PMC7924419/
+- Lee & Abdul Halim, [*Stochastic computing in convolutional neural network implementation: a review*](https://pmc.ncbi.nlm.nih.gov/articles/PMC7924419/), PeerJ Computer Science 6:e309 (2020). [Publisher copy](https://doi.org/10.7717/peerj-cs.309).
 
 Stochastic Computing represents values by bit-stream statistics. For example, in the unipolar representation the proportion of `1` bits represents a value in `[0,1]`, and simple gates can implement arithmetic relationships under appropriate independence/correlation assumptions.
 

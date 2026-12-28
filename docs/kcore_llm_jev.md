@@ -56,8 +56,17 @@ TYPESAFE_API_KEY=
 再現実験では `TYPESAFE_DEFAULT_MODEL=jev-1.13.0` としてversioned IDへ固定できる。
 質問は `type: "choice"` と候補・criteriaを明示し、`invocation_gate` は
 `SPEAK / WAIT / OBSERVE_MORE`、候補別 `response_gate_i` は `ACCEPT / RETRY / REJECT`
-だけを受け付ける。返却の `choice`、`confidence`、確率分布はスキーマと意味の
-両方を検証し、壊れた応答は1回だけ再試行する。
+だけを受け付ける。[応答の検査](../crates/kamimusuhi-runtime/src/llm_jev.rs)は
+選択肢の語彙、`confidence` の範囲、確率ラベルと分布を確認する。
+形式が壊れた応答は1回だけ再試行する。
+
+この検査を通っても、モデルが選択肢の定義を正しく解釈したかは分からない。
+[選択肢名と定義を交換した実験の表1・6](https://arxiv.org/pdf/2609.26758v3#page=4)では、
+回答反転率の対照との差がLayaで+70.4ポイント、Jevで+30.4ポイントだった。
+この値は上記の発話・回答判定での誤り率には換算できない。
+判定器を比較するときは、同一入力で名前と定義の対応だけを変え、選んだ定義が変わる率を
+形式エラー率と分けて測る。現在の[ホスト側の照合](../crates/kamimusuhi-runtime/src/llm_jev/assessment.rs)
+が検出できるのは、例えば根拠不足という判定と `ACCEPT` の矛盾である。
 
 最短経路では発話前preparation 1回 + 最初のresponse assessment 1回となる。
 品質NGでraceを続ける場合は完了batchごとにassessmentを追加し、全候補後の理由付きrepairを

@@ -289,11 +289,11 @@ Prefer architecture-neutral contracts so experimental components can be swapped 
 
 The 2026-09-09 daily survey produced a cluster of results that are more useful when tracked together than as isolated papers. Their durable architectural synthesis is [`runtime-authority-learning-boundaries.md`](./runtime-authority-learning-boundaries.md).
 
-### 10.1 Gander / Omni Interaction Agent
+### 10.1 Gander / Multimodal Duplex Interaction Agent
 
 References:
 
-- Orantqing et al., *Omni Interaction Agent Technical Report*, arXiv:2609.08977 — https://arxiv.org/abs/2609.08977
+- Orantqing et al., [*Multimodal Duplex Interaction Agent* (v3)](https://arxiv.org/abs/2609.08977v3), previously [*Omni Interaction Agent Technical Report*](https://arxiv.org/abs/2609.08977v2).
 - project summary — https://huggingface.co/papers/2609.08977
 
 Why to watch:
@@ -303,7 +303,7 @@ Why to watch:
 - `Cerebellum-Brain` fast/slow collaboration;
 - agentic reasoning while maintaining conversational timing.
 
-Kamimusuhi use: comparison target for K-Nerve/K-Edge vs K-Core scheduling. Do not import its model-centric identity assumptions.
+Compare K-Nerve/K-Edge and K-Core scheduling against the reported split. The authors focus on tool-assisted evaluation and use internal human ratings. Measure interruption latency and cancellation locally before setting a timing target. Keep identity independent of the model.
 
 Watch items:
 

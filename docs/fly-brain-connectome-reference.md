@@ -46,7 +46,9 @@ The FlyWire adult Drosophila connectome provides a whole-brain wiring resource a
 
 Shiu et al. built a whole-brain **leaky integrate-and-fire (LIF)** model from connectivity and predicted neurotransmitter identity. They used computational activation of sensory and internal neurons to predict downstream responses relevant to feeding and grooming, and tested predictions experimentally.
 
-Across 164 predictions that the authors could test empirically, **91% were consistent with the empirical results**. The paper also reports 84% when a large split-GAL4 optogenetic experiment dominated by negative cases is excluded. These numbers are about the tested sensorimotor predictions in that study; they are not a general "91% accurate fly brain" score.
+The authors found agreement for **150 of 164 tested sensorimotor predictions (91.46%)**. A single split-GAL4 experiment dominated by negative cases accounts for 101 of the 150 agreements. Omitting that experiment leaves **49 of 58 (84.48%)**. Neither proportion measures whole-brain fidelity or predicts Kamimusuhi's accuracy.
+
+For the calculation, use [Supplementary Table 10 in the published workbook](https://pmc-oa-opendata.s3.amazonaws.com/PMC11446845.1/41586_2024_7763_MOESM2_ESM.xlsx). Sum columns C and D separately over rows 2–11, then repeat without row 5 (Fig. 2A). The article points to Table 9 for the first total, but sheets 9A and 9B contain behavioral data.
 
 - Shiu et al., **A Drosophila computational brain model reveals sensorimotor processing**, Nature 634, 210–219 (2024). DOI: https://doi.org/10.1038/s41586-024-07763-9
 - Open-access article: https://pmc.ncbi.nlm.nih.gov/articles/PMC11446845/

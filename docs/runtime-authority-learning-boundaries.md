@@ -160,9 +160,9 @@ immediate social output     K-Core
 
 The fast path may emit timing-sensitive, non-canonical behavior without waiting for K-Core completion, but it must not silently become identity or authority owner.
 
-### 3.2 Borrowed comparison: Gander / Omni Interaction Agent
+### 3.2 Borrowed comparison: Gander / Multimodal Duplex Interaction Agent
 
-Gander's reported `Cerebellum-Brain` collaboration provides a useful external comparison: a fast omni-interaction component handles low-latency conversation while a slower component handles complex reasoning and agentic tasks.
+Gander's reported `Cerebellum-Brain` collaboration pairs a fast conversational component with a slower reasoning component. [Revision 3](https://arxiv.org/abs/2609.08977v3) describes internal human evaluations and tool-assisted tasks. Use it to design interruption and scheduling comparisons. Long-running continuity and performance on our devices remain untested by that work.
 
 Kamimusuhi should preserve a stronger separation than a model-centric unified system:
 
@@ -395,6 +395,8 @@ The findings above are not normative until Kamimusuhi-specific tests support the
 
 Construct paired scenarios where planner-visible memory is identical but the true runtime authority differs.
 
+In [Li et al. v4](https://arxiv.org/abs/2609.08472v4), both raw and typed evidence solved 32/32 authority cases. Under fixed intents, enforcement blocked six unsafe proposals and ran twelve eligible actions. The counts refer to that replay. For our own gate, report missed revocations and rejected valid actions separately, including cases where approval changes after planning.
+
 Cases:
 
 - valid grant vs current revocation;
@@ -535,8 +537,8 @@ As of this promotion, the strongest authority result reinforces the existing aut
 
 ## 13. External references promoted from the survey
 
-- Yang Li et al., *Beyond Agent Harnesses: Cross-Substrate Authority for Multi-Agent Systems*, arXiv:2609.08472 — https://arxiv.org/abs/2609.08472
-- Orantqing et al., *Omni Interaction Agent Technical Report* / Gander, arXiv:2609.08977 — https://arxiv.org/abs/2609.08977
+- Yang Li et al., [*From Evidence to Effect: Authority Semantics and Runtime Infrastructure for Stateful Agents* (v4)](https://arxiv.org/abs/2609.08472v4). The survey used the earlier title [*Beyond Agent Harnesses*](https://arxiv.org/abs/2609.08472v1).
+- Orantqing et al., [*Multimodal Duplex Interaction Agent* (Gander, v3)](https://arxiv.org/abs/2609.08977v3). The survey used [*Omni Interaction Agent Technical Report*](https://arxiv.org/abs/2609.08977v2).
 - Gander project summary — https://huggingface.co/papers/2609.08977
 - Gaoyuan Li et al., *SkillAdam: Stable and Efficient Skill Evolution for Agents*, arXiv:2609.08944 — https://arxiv.org/abs/2609.08944
 - NeoHorse Team et al., *NeoHorse-1: Towards Recursive Self-Improvement via Agentic Post-Training with Routing Harness*, arXiv:2609.08183 — https://arxiv.org/abs/2609.08183

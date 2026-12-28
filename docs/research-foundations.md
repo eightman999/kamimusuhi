@@ -280,17 +280,19 @@ Recent persistent-agent work has begun to address a problem central to distribut
 
 This work explicitly separates a continuity-bearing substrate containing identity, durable memory, and versioned software body from replaceable reasoner/harness/host and interaction surfaces.
 
-- Zhao & Zhao, *Runtime-Independent Persistent Agents: Preserving Identity, Memory, and Code Across Models, Harnesses, and Servers*, 2026. https://arxiv.org/abs/2609.00546
+- Zhao & Zhao, [*Runtime-Independent Persistent Agents*](https://arxiv.org/abs/2609.00546v2), 2026. Section 9 limits the evidence to one evolving lineage and bounded workflows. The supervised handoffs leave behavioral equivalence and unattended recovery open.
 
 ### Transactional Continuity Kernel
 
 The Continuity Kernel proposal argues that long-lived agents need explicit activation semantics so stale workers, tools, and background processes cannot silently overwrite canonical state.
 
-- He & Yu, *Beyond Memory: A Transactional Continuity Kernel for Long-Lived AI Agents*, 2026. https://arxiv.org/abs/2608.11632
+- He & Yu, [*Beyond Memory: A Transactional Continuity Kernel for Long-Lived AI Agents*](https://arxiv.org/abs/2608.11632v1), 2026. The zero violations cover 2,808,230 reachable states and 5,526,474 transitions in a bounded model. Kamimusuhi must establish its own behavior under retries, stale writers and restarts.
 
 ### Kamimusuhi interpretation
 
 This motivates a canonical predecessor/head and transactional activation gate. Multiple devices may run simultaneously, but "same identity" cannot simply mean "all processes loaded a copy of the same JSON file."
+
+The local [activation tests](../crates/kamimusuhi-store-sqlite/tests/continuity_activation.rs) check receipt reuse and conflicting idempotency keys. These checks cover database commits. External actions need their own delivery and recovery evidence.
 
 Network partitions raise an actual identity question:
 
